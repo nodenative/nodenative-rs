@@ -32,9 +32,11 @@ work. Start with `doc/README.md`: the design, the status, and what differs from 
 
 ## Checks before a commit
 
+CI (`.github/workflows/ci.yml`) runs the same on every PR. Run them before pushing: a red CI costs a round trip.
+
 ```bash
 cargo fmt --all && cargo test -q --workspace           # all tests and doctests
-cargo +nightly clippy -q --workspace --all-targets     # the pinned 1.100.1 has no clippy; the system nightly has
+cargo clippy -q --workspace --all-targets -- -D warnings   # the pinned version, as CI: nightly's lints differ
 RUSTDOCFLAGS=-Dwarnings cargo doc -q --workspace --no-deps
 # Concurrency or unsafe code changed:
 RUSTFLAGS=-Zsanitizer=thread cargo +nightly test -Zbuild-std --target x86_64-apple-darwin -p <crate> --test <test>
