@@ -57,6 +57,8 @@ the threads.
   definition, e.g. `detail::alignedBytes` is in `src/util/SpscRing.cpp`.
 - Same cases, sizes and harness in both languages. Never a `%` in the loop of a harness: a division costs more than
   what is measured. Find the next index with a compare.
+- The C++ Disruptor uses its `SpscRing` for one publisher and one subscriber, not its slots: build `bench/cpp/ring.cpp`
+  with `-DNN_RING_SLOTS` to compare the same design (`bench/README.md`). Check what C++ really runs in each case.
 - When Rust is slower, look at the code first: `#[unsafe(no_mangle)] #[inline(never)]` probe in the bench, then
   `cargo rustc --release -p <crate> --bench <b> -- --emit asm` into a scratch `CARGO_TARGET_DIR`. Found so far: a
   `%` by a runtime value, bounds checks of slices in a hot loop, a function that didn't inline.
@@ -74,6 +76,9 @@ the threads.
   cache lines and doubled the round trip.
 - A handle that publishes in `commit(self)` holds a raw pointer and a length, not `&mut [u8]`: Miri found UB.
 - Memory that several threads read and write: only through atomics (`AtomicU64` words), even for a seqlock copy.
+- Between threads the ring's reader spins (about 130 ns a round trip); tokio's threads sleep (about 9 µs). The
+  `wait` of a thread (`spin`, `yield`, `sleep`) is the user's choice. tokio fits the network and HTTP nodes, not the
+  path between nodes, and stays a dev-dependency of the benches until a node needs it.
 
 ## Tests
 
