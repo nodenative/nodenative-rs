@@ -105,36 +105,49 @@ an operation as each thread sees it, while the others run as fast as they can.
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
-| write a cell | 10.0 | 7.7 | 5.4 | 4.5 |
-| read a cell | 19.2 | 14.2 | 6.5 | 6.6 |
-| write 1000 cells in turn | 6.9 | 6.5 | 5.7 | 5.4 |
-| read 10000 cells in turn | 18.9 | 15.3 | 7.3 | 6.7 |
-| read a cell that another thread writes | 695 | 840 | 84.7 | 81.1 |
-| 4 readers, 1 writer, 100 cells | 27.4 | 25.0 | 16.8 | 16.4 |
-| write a cell that 3 threads read | 40.2 | 41.3 | 40.3 | 47.5 |
-| 3 writers of 1 cell | 39.7 | 40.3 | 35.2 | 48.1 |
+| write a cell | 4.2 | 3.9 | 4.8 | 4.0 |
+| read a cell | 5.2 | 4.7 | 5.9 | 6.3 |
+| write 1000 cells in turn | 4.7 | 4.3 | 5.9 | 5.0 |
+| read 10000 cells in turn | 6.4 | 6.1 | 7.4 | 6.0 |
+| read a cell that another thread writes | 126 | 81.3 | 142 | 92.8 |
+| 4 readers, 1 writer, 100 cells | 15.7 | 15.7 | 16.3 | 14.6 |
+| write a cell that 3 threads read | 37.1 | 36.8 | 40.3 | 41.2 |
+| 3 writers of 1 cell | 32.4 | 32.6 | 34.1 | 38.5 |
 
-Median of 5 rounds, 2026-12-21, on the same machine with nodenative at `b7aaf9b`. The machine was busy during part of
-the run (load 3 to 11), and its rounds differ by up to 2 times: take the differences below 30% as noise.
+Median of 5 rounds, 2026-12-21, on the same machine with nodenative at `d8a27bb` (its PR 14), load 2.7 to 2.9. Raw
+results: [2026-12-21-i9-9980HK-lvc-d8a27bb.tsv](../bench/results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv). With several
+threads the rounds differ by up to 2 times: take the differences below 30% there as noise.
 
 ### What it says
 
-**Reads are about twice as fast in Rust.** The same algorithm: the state, the sequence of the copy, the words, the
-sequence again. C++ copies each word with a `memcpy` of `min(8, length - i * 8)` bytes, and Rust copies the whole words,
-then the rest once.
+**The two are now the same algorithm, and cost about the same.** The state, the sequence of the copy, the words, the
+sequence again; a write takes the next copy with a comparison, not a division.
 
-**A reader of a cell that a thread keeps writing: 80 ns in Rust, about 700 in C++.** The writer writes the same cell
-all the time, so with 2 copies a reader is disturbed when it reads for longer than one write takes, and reads again.
-The C++ reader, slower, is disturbed more often, which makes it slower again. In one round of each C++ program the
-writer started late, and the reader read an empty cell: 0.1 ns. The median leaves them out.
+**A read of one cell is about 1.5 ns slower in Rust: 6.2 against 4.7 ns with LTO, in every round.** It is not
+explained yet; reading the generated code of both is the next step.
 
-**Writes cost the same.** The first Rust version took twice as long as C++: a division (`% copies`) to find the next
-copy, and bounds checks on each word. A comparison takes the place of the division, and the words are reached by
-pointers, within cells whose size `LastValueCache::new` checked.
+**A reader of a cell that a thread keeps writing: about 100 ns in both.** The writer writes the same cell all the time,
+so with 2 copies a reader is disturbed when it reads for longer than one write takes, and reads again.
 
 **Several writers: the same.** They take the lock of the cell, a spin lock in both, which waits in the same way. The
 engine has several writers when several threads publish a name, and they wait for each other only when they write the
 same symbol at once.
+
+### Before nodenative PR 14
+
+Against nodenative at `b7aaf9b`, the C++ cache found the next copy with `% copies`, and copied each word with a `memcpy`
+of `min(8, length - i * 8)` bytes, which compilers don't turn into a move. Rust did neither, and was faster:
+
+| Case | C++ LTO | Rust LTO |
+|---|---:|---:|
+| write a cell | 7.7 | 4.5 |
+| read a cell | 14.2 | 6.6 |
+| read a cell that another thread writes | 840 | 81.1 |
+| 4 readers, 1 writer, 100 cells | 25.0 | 16.4 |
+
+The slower C++ reader of a cell being written was disturbed more often, which made it slower again. nodenative PR 14
+took both changes. Raw results: [2026-12-21-i9-9980HK-lvc.tsv](../bench/results/2026-12-21-i9-9980HK-lvc.tsv), with
+load 3 to 11.
 
 The harnesses find the next cell without a division too: it took longer than a write.
 
