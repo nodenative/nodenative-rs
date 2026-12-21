@@ -83,7 +83,7 @@ impl FeedNode {
         self.publisher
             .publish(symbol, &QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 10 * seq as i64 + 1 })
             .unwrap();
-        if seq % 10 == 0 {
+        if seq.is_multiple_of(10) {
             let mut book = self.book.borrow_mut();
             book.clear();
             book.seq = seq;
