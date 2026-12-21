@@ -33,8 +33,6 @@ pub enum EngineError {
     Node { node: String, phase: &'static str, source: Box<dyn std::error::Error + Send + Sync> },
     #[error("no publisher for these messages:{0}")]
     NoPublisher(String),
-    #[error("message {message} is published on two threads, {first} and {second}: only one can")]
-    TwoThreads { message: String, first: String, second: String },
     #[error(
         "message {message} is published on the thread {from} and subscribed on the thread {to}, by {nodes}: add a node \
          of type Disruptor that carries it"

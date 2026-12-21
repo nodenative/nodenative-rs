@@ -247,7 +247,7 @@ impl Local {
         for (name, kind) in messages {
             let message = &self.messages[&name];
             let (info, publisher, report) = (message.info(), publisher.clone(), report.clone());
-            message.subscribe_raw_first(Some(disruptor), move |symbol, record| {
+            message.subscribe_forward(Some(disruptor), move |symbol, record| {
                 let record = record.bytes();
                 let size = info.compact_size(record);
                 let mut publisher = publisher.borrow_mut();
@@ -267,7 +267,8 @@ impl Local {
         Ok(())
     }
 
-    /// Publishes on this thread what comes from a ring: `messages` has the name for each kind that is subscribed here
+    /// Publishes on this thread what comes from a ring: `messages` has the name for each kind that is subscribed here.
+    /// They don't go into the rings of this thread again: the threads that need them get them from their publisher.
     pub(crate) fn add_input(
         &mut self,
         disruptor: &str,
@@ -276,7 +277,7 @@ impl Local {
         batch: usize,
     ) -> Result<(), EngineError> {
         let target = |name: Option<String>| {
-            name.map(|name| self.messages[&name].raw_publisher(Some(disruptor))).transpose()
+            name.map(|name| self.messages[&name].relay_publisher(Some(disruptor))).transpose()
         };
         let targets = messages.into_iter().map(target).collect::<Result<_, _>>()?;
         self.inputs.push(Input { subscriber, targets, batch });

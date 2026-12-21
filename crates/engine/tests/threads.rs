@@ -190,11 +190,31 @@ impl StrategyNode {
     }
 }
 
+/// Counts the orders and books it gets, from any feed
+#[derive(Default)]
+struct TallyNode {
+    orders: Cell<u64>,
+    ids: Cell<u64>,
+    books: Cell<u64>,
+}
+
+impl Node for TallyNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Orders", |node: &Self, _, order: &OrderMsg| {
+            node.orders.set(node.orders.get() + 1);
+            node.ids.set(node.ids.get() + order.order_id);
+        })?;
+        ctx.subscribe("Book", |node: &Self, _, _: &Flex<BookMsg>| node.books.set(node.books.get() + 1))?;
+        Ok(Self::default())
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry.add_message::<OrderMsg>().unwrap().add_message::<OrderV2Msg>().unwrap();
     registry.add_message::<Flex<BookMsg>>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<StrategyNode>("Strategy").unwrap();
+    registry.add_node::<TallyNode>("Tally").unwrap();
     registry
 }
 
@@ -312,6 +332,42 @@ nodes:
     assert_eq!((orders.len(), wrong), (3000, 0));
 }
 
+/// Two threads publish the same names: every subscriber gets the messages of both, once
+#[test]
+fn a_name_published_on_two_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let config = "
+nodes:
+  - { type: Feed, name: feed-a, thread: a, params: { orders: 1000 } }
+  - { type: Feed, name: feed-b, thread: b, params: { orders: 1000 } }
+  - { type: Tally, name: on-a, thread: a }
+  - { type: Tally, name: on-c, thread: c }
+  - { type: Tally, name: on-engine }
+  - { type: Disruptor, name: to-a, params: { capacity: 16, messages: [Orders, Book], threads: [a] } }
+  - { type: Disruptor, name: to-others, params: { capacity: 16, messages: [Orders, Book], threads: [c, engine] } }
+";
+    let mut engine = engine(config);
+    engine.start().unwrap();
+    let to_a = engine.disruptor("to-a").unwrap().ring().unwrap();
+    assert_eq!((to_a.publishers(), to_a.subscribers()), (&["b".into()][..], &["a".into()][..]));
+    let others = engine.disruptor("to-others").unwrap().ring().unwrap();
+    assert_eq!(others.publishers(), ["a", "b"]);
+    assert_eq!(others.subscribers(), ["engine", "c"]);
+    let fed =
+        |engine: &mut Engine, feed: &str| engine.with_node(feed, |feed: &FeedNode| feed.sent.get()).unwrap();
+    while fed(&mut engine, "feed-a") < 1000 || fed(&mut engine, "feed-b") < 1000 {
+        engine.poll();
+    }
+    engine.stop().unwrap();
+    for node in ["on-a", "on-c", "on-engine"] {
+        let got = engine
+            .with_node(node, |node: &TallyNode| (node.orders.get(), node.ids.get(), node.books.get()))
+            .unwrap();
+        // The messages that thread a gets from b don't go back into to-others
+        assert_eq!(got, (2000, 2 * 999 * 1000 / 2, 200), "{node}");
+    }
+}
+
 #[test]
 fn a_panic_on_a_thread_ends_run() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -369,8 +425,12 @@ fn errors() {
          itself. Use two disruptors, or the param threads"
     );
     assert_eq!(
-        start_error("nodes:\n  - { type: Feed, thread: a }\n  - { type: Feed, name: b, thread: b }"),
-        "message Book is published on two threads, a and b: only one can"
+        start_error(
+            "nodes:\n  - { type: Feed, thread: a }\n  - { type: Feed, name: b, thread: b }\n  - { type: Tally, thread: a }\n  \
+             - { type: Tally, name: c, thread: c }\n  - { type: Disruptor, name: bus, params: { capacity: 8, messages: ['/.*/'] } }"
+        ),
+        "disruptor bus: the thread a publishes into it and receives from it: when the ring is full, it would wait for \
+         itself. Use two disruptors, or the param threads"
     );
     assert_eq!(
         start_error(&bus("capacity: 1, messages: [Orders]")),
