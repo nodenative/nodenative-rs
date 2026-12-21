@@ -359,7 +359,7 @@ fn raw_records() {
     let (keep, seen) = (frames.clone(), order.clone());
     from.subscribe::<Flex<BookV2Msg>, _>(None, move |_, _| seen.borrow_mut().push("node")).unwrap();
     let (info, seen) = (from.info(), order.clone());
-    from.subscribe_raw_first(Some("bus"), move |symbol, record| {
+    from.subscribe_forward(Some("bus"), move |symbol, record| {
         seen.borrow_mut().push("bus");
         let mut frame = vec![u64::MAX; info.compact_size(record.bytes()) / 8];
         info.compact(record.bytes(), bytemuck::cast_slice_mut(&mut frame));
@@ -373,9 +373,17 @@ fn raw_records() {
         keep.borrow_mut().push((symbol, book.instrument_id, prices));
     })
     .unwrap();
+    // What forwards the messages of `to` elsewhere doesn't get those that came from elsewhere
+    let forwarded = Rc::new(Cell::new(0));
+    let count = forwarded.clone();
+    to.subscribe_forward(Some("out"), move |_, _| count.set(count.get() + 1)).unwrap();
     let publisher = from.publisher::<Flex<BookMsg>>(None).unwrap();
-    let raw = to.raw_publisher(Some("bus")).unwrap();
-    assert_eq!(to.to_string(), "Book (md.Book v2): published by bus; subscribed by (no node) v1");
+    let raw = to.relay_publisher(Some("bus")).unwrap();
+    let local = to.publisher::<Flex<BookMsg>>(Some("here")).unwrap();
+    assert_eq!(
+        to.to_string(),
+        "Book (md.Book v2): published by bus, here v1; subscribed by out, (no node) v1"
+    );
     from.start().unwrap();
     to.start().unwrap();
 
@@ -391,4 +399,7 @@ fn raw_records() {
         unsafe { raw.publish(*symbol, bytes.into()) }.unwrap();
     }
     assert_eq!(*received.borrow(), [(SymbolId(3), 7, vec![100])]);
+    assert_eq!(forwarded.get(), 0, "a relayed message is not forwarded again");
+    local.publish(SymbolId(4), &BookMsg::boxed(4, 8)).unwrap();
+    assert_eq!((received.borrow().len(), forwarded.get()), (2, 1), "a message of this thread is");
 }

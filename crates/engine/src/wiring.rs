@@ -85,19 +85,11 @@ fn graphs(engine: &mut Engine) -> Result<Vec<Graph>, EngineError> {
     Ok(graphs.into_values().collect())
 }
 
-/// Finds the disruptor to each thread that subscribes the name and doesn't publish it
+/// Finds the disruptor to each thread that subscribes the name and where another thread publishes it. A thread that
+/// publishes it too gets its own messages directly, and those of the others through the disruptor.
 fn route(engine: &Engine, graph: &mut Graph) -> Result<(), EngineError> {
-    let mut threads = graph.publishers.keys().copied();
-    let from = threads.next().expect("a name has a publisher");
-    if let Some(second) = threads.next() {
-        // Two orders of the same messages, and two threads for one subscriber
-        return Err(EngineError::TwoThreads {
-            message: graph.name.clone(),
-            first: engine.thread_name(from).into(),
-            second: engine.thread_name(second).into(),
-        });
-    }
-    for (&to, nodes) in graph.subscribers.iter().filter(|(to, _)| **to != from) {
+    for (&to, nodes) in &graph.subscribers {
+        let Some(&from) = graph.publishers.keys().find(|&&from| from != to) else { continue };
         let thread = engine.thread_name(to);
         let mut carriers =
             (0..engine.disruptors.len()).filter(|&at| engine.disruptors[at].carries(&graph.name, thread));
@@ -124,6 +116,13 @@ fn route(engine: &Engine, graph: &mut Graph) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// The threads that publish a name into a disruptor: those whose messages another thread gets through it
+fn senders(graph: &Graph, at: usize) -> impl Iterator<Item = usize> + '_ {
+    let to = graph.through.iter().filter(move |(_, through)| **through == at).map(|(to, _)| *to);
+    let to: Vec<usize> = to.collect();
+    graph.publishers.keys().copied().filter(move |from| to.iter().any(|to| to != from))
+}
+
 /// Creates the ring of a disruptor, and gives its ends to the threads
 fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), EngineError> {
     let error = |engine: &Engine, reason: String| EngineError::Disruptor {
@@ -139,8 +138,7 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
             format!("carries no message: no subscriber on another thread than the publisher needs {filter}");
         return Err(error(engine, reason));
     }
-    let publisher = |graph: &Graph| *graph.publishers.keys().next().expect("checked by route()");
-    let from = unique(carried.iter().map(|graph| publisher(graph)).collect());
+    let from = unique(carried.iter().flat_map(|graph| senders(graph, at)).collect());
     let to = carried.iter().flat_map(|graph| &graph.through);
     let to = unique(to.filter(|(_, through)| **through == at).map(|(to, _)| *to).collect());
     if let Some(both) = from.iter().find(|thread| to.contains(thread)) {
@@ -168,7 +166,8 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
     info!("{}", engine.disruptors[at]);
     let batch = engine.disruptors[at].batch();
     for (&thread, publisher) in from.iter().zip(handles.publishers) {
-        let messages = carried.iter().enumerate().filter(|(_, graph)| graph.publishers.contains_key(&thread));
+        let messages =
+            carried.iter().enumerate().filter(|(_, graph)| senders(graph, at).any(|from| from == thread));
         let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
         let (name, report) = (engine.disruptors[at].name().to_string(), handles.report.clone());
         engine.call(thread, move |local| local.add_output(&name, publisher, messages, report))??;
