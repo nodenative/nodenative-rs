@@ -104,7 +104,7 @@ impl FeedNode {
         self.orders
             .publish(SymbolId(id % 5), &OrderV2Msg { order_id: id, price: 10 * id as i64, flags: 1 })
             .unwrap();
-        if id % 10 == 0 {
+        if id.is_multiple_of(10) {
             let mut book = self.book.borrow_mut();
             book.clear();
             book.seq = id;
