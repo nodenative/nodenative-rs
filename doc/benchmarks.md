@@ -6,6 +6,9 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Rings](#rings): a frame between threads through a Disruptor
 - [LVC](#lvc): the latest value of a cell, written and read by several threads
 - [Symbols](#symbols): finding and adding symbols in a table
+- [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
+
+The code, the scripts and all results are in [bench](../bench/README.md).
 
 ## Dispatcher
 
@@ -170,6 +173,57 @@ and [symbols.cpp](../bench/cpp/symbols.cpp).
 The same run as the rings. Both hash the key and probe an open-addressing index; Rust hashes with
 [foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once show that readers don't slow each other
 down, in both.
+
+## Tokio
+
+The same work with nodenative and with [tokio](https://tokio.rs) 1.55, the async runtime of Rust: an order of 24 bytes
+to handlers that add its price. In ns for one message: [tokio.rs](../crates/nodenative/benches/tokio.rs).
+
+On one thread, `Dispatcher::publish()` calls each subscriber. With tokio, a task for each subscriber receives from a
+channel: the sender lets them take each message before the next (with `yield_now()`, or with channels of one message),
+or sends until a channel is full (in bulk).
+
+| One thread | 1 subscriber | 4 subscribers |
+|---|---:|---:|
+| dispatcher | 4.6 | 10.5 |
+| tokio mpsc, 1 by 1 with `yield_now()` | 296 | 796 |
+| tokio mpsc, channels of 1 | 347 | 852 |
+| tokio broadcast, 1 by 1 with `yield_now()` | 303 | 707 |
+| tokio mpsc, in bulk | 97 | 395 |
+
+Between two threads, the ring of slots and a reader that spins, against tokio channels between tasks: on a runtime of
+two threads, which puts the tasks where it wants, or on two runtimes of one thread each.
+
+| Two threads | |
+|---|---:|
+| round trip: ring, spinning | 136 |
+| round trip: tokio mpsc, runtime of 2 threads | 11061 |
+| round trip: tokio mpsc, 2 runtimes of 1 thread | 8809 |
+| 1 to 1: ring, spinning | 17.4 |
+| 1 to 1: tokio mpsc, 2 runtimes of 1 thread | 157 |
+
+Median of 3 runs, 2026-12-21, on the same machine (load about 4). The runs differ by less than 10%. The ring here
+carries 24 bytes with the harness of this bench: compare it with the tokio lines, not with the [ring](#rings) table.
+
+### What it says
+
+**On one thread, a subscriber of the dispatcher is a function call; a tokio task is a message through a channel and a
+turn of the scheduler.** Each message goes through the channel, which is made for several threads, so it takes atomic
+operations even on one; then the waker puts the task in the queue of the runtime, which polls its future. That costs 70
+to 300 ns for each task and message, 20 to 70 times the dispatcher. Sending in bulk spreads the turns of the scheduler
+over many messages, but tokio still makes a task give back its thread after 128 operations (its cooperative budget).
+
+**Between threads, the ring spins, and tokio sleeps.** A tokio thread with nothing to do sleeps in the kernel, and the
+thread that sends to it wakes it up: a round trip pays two wake-ups, about 4 µs each on macOS. A reader of the ring
+looks at the next slot all the time, and the frame costs only the cache lines that move between the cores: 60 times
+faster, but the reader takes a whole core even when nothing comes. The threads of the engine choose with
+[`wait`](threads.md#waiting): `spin`, `yield`, or `sleep`, which spins first and sleeps after about a millisecond without
+messages. tokio has no such choice.
+
+**Each for its job.** tokio is made for many tasks that mostly wait for the network or for timers, with little CPU each;
+there its cost per message doesn't matter, and the network and HTTP nodes of nodenative could use it. Between the nodes
+of a strategy, where a message must reach its handlers in a few nanoseconds, a function call and a spinning ring are
+what make it fast.
 
 ## Run it
 

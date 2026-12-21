@@ -18,7 +18,9 @@ nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
 
 [dev-dependencies]
+bytemuck.workspace = true
 serde.workspace = true
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
 tracing.workspace = true
 
 [[example]]
@@ -28,6 +30,10 @@ required-features = ["runner"]
 
 [[bench]]
 name = "dispatcher"
+harness = false
+
+[[bench]]
+name = "tokio"
 harness = false
 
 [lints]

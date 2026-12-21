@@ -21,7 +21,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Config](config.md) | Config files, interpolation, the command line |
-| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC and the symbol tables, in Rust and C++ |
+| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC and the symbol tables, in Rust and C++; against tokio |
 
 ## Crates
 
