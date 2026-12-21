@@ -27,4 +27,6 @@ mod doc {
     mod config {}
     #[doc = include_str!("../../../doc/threads.md")]
     mod threads {}
+    #[doc = include_str!("../../../doc/lvc.md")]
+    mod lvc {}
 }

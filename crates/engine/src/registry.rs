@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use nodenative_core::{MainSymbol, Message, Record, RecordId, RecordInfo, Symbol};
 
-use crate::disruptor;
 use crate::error::EngineError;
 use crate::local::Local;
 use crate::node::{AnyNode, Node, NodeContext, NodeInfo, NodeResult, create};
+use crate::{disruptor, lvc};
 
 /// Registrations that don't fit together, e.g. two types with one ID
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -100,7 +100,7 @@ impl Registry {
         name: &str,
         new: impl Fn(&mut NodeContext<'_, N>) -> NodeResult<N> + Send + Sync + 'static,
     ) -> Result<&mut Self, RegistryError> {
-        if name == disruptor::TYPE {
+        if name == disruptor::TYPE || name == lvc::TYPE {
             return Err(RegistryError(format!("node {name} is a type of nodenative")));
         }
         if self.nodes.contains_key(name) {

@@ -19,8 +19,9 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Symbols](symbols.md) | Symbol tables and `get_index()`, parents |
 | [Nodes](nodes.md) | `Node`, `NodeContext`, phases, the registry and the engine |
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
+| [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Config](config.md) | Config files, interpolation, the command line |
-| [Benchmarks](benchmarks.md) | The dispatcher, the ring and the symbol tables, in Rust and C++ |
+| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC and the symbol tables, in Rust and C++ |
 
 ## Crates
 
@@ -39,7 +40,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | Hash of symbols | [foldhash](https://docs.rs/foldhash), the hash of `hashbrown` |
 | Mutex for new symbols | [parking_lot](https://docs.rs/parking_lot) |
 | Cache lines, backoff of waiting loops | [crossbeam-utils](https://docs.rs/crossbeam-utils) |
-| The `messages` of a Disruptor node | [regex-lite](https://docs.rs/regex-lite) |
+| The `messages` of a Disruptor or an LVC node | [regex-lite](https://docs.rs/regex-lite) |
 | Registration without a list in `main()` | [inventory](https://docs.rs/inventory) |
 | YAML 1.2 with positions | [saphyr-parser](https://docs.rs/saphyr-parser) |
 | JSON with comments | [jsonc-parser](https://docs.rs/jsonc-parser), of dprint and Deno |
@@ -72,13 +73,14 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Records, messages, arrays, conversion between versions | done |
 | Dispatcher on one thread, `Publisher`, raw subscribers | done |
 | Threads of the nodes, Disruptor nodes between them | done |
+| LVC nodes | done, without shared memory |
 | Symbol tables, hierarchies, views by a parent or an older version, any thread | done |
 | Registry, `register_*!` | done |
 | Nodes: context, phases, roles, `on_message_name` | done |
 | Config: YAML, JSON with comments, interpolation, durations | done |
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`), MsgPrinter | next |
-| LVC, ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
+| ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
 | JSON Schema of the config, tables of reference data | planned |
 | Network, shared memory, HTTP server | planned |
 

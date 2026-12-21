@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::error::EngineError;
 use crate::local::Local;
+use crate::lvc::LvcReader;
 
 /// The result of what a node does at the start and stop. `?` works with any error.
 pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -268,6 +269,13 @@ impl<N: Node> NodeContext<'_, N> {
             dispatcher.subscribe(Some(&info.name), handler)
         }));
         Ok(())
+    }
+
+    /// A reader of the latest messages of a name, which an `LVC` node of the config keeps: the node can keep it, clone
+    /// it, and read it on any thread once the engine started. `M` is the type of the name, in its version or an older
+    /// one. The start fails if no `LVC` or two keep the name, or it has another type.
+    pub fn lvc<M: Message + ?Sized>(&mut self, message: &str) -> LvcReader<M> {
+        self.local.shared.lvc_reader(&self.info.name, message)
     }
 
     /// Calls a method of the node with the bytes of each message, in the version of the dispatcher: for a node that

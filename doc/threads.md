@@ -137,4 +137,6 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | One publisher and one subscriber use an `SpscRing` | Always the ring of slots | The slots were faster in both languages, see [benchmarks](benchmarks.md#rings) |
 | `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait }]` | There is no event loop yet. `cpu` (pinning) comes later. |
 
-Not there yet: ThrottleDisruptor, ConflatedDisruptor and LVC nodes, Disruptor nodes in shared memory.
+Not there yet: ThrottleDisruptor and ConflatedDisruptor nodes, Disruptor nodes in shared memory.
+
+The latest message of each symbol, without every message: an [LVC node](lvc.md).

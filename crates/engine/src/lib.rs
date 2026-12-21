@@ -5,13 +5,16 @@
 //! - [`Node`], [`NodeContext`]: a part of an application, and how it gets its params, publishers and subscriptions
 //! - [`Engine`]: symbol tables, message names and nodes, and the phases of their start and stop
 //! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
+//! - [`LvcNode`], [`LvcReader`]: the latest message of each symbol, for nodes of any thread
 //! - [`run`]: the `main()` of an application (feature `runner`)
 
 mod configure;
 mod disruptor;
 mod engine;
 mod error;
+mod filter;
 mod local;
+mod lvc;
 mod node;
 mod registry;
 #[cfg(feature = "runner")]
@@ -22,6 +25,7 @@ mod wiring;
 pub use disruptor::DisruptorNode;
 pub use engine::Engine;
 pub use error::EngineError;
+pub use lvc::{LvcNode, LvcReader};
 pub use node::{Node, NodeContext, NodeInfo, NodeResult};
 pub use registry::{Registry, RegistryError};
 #[cfg(feature = "runner")]

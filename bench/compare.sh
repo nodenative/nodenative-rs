@@ -3,7 +3,7 @@
 #
 #   bench/compare.sh [ROUNDS] [RESULTS.tsv]
 #
-# BENCHES chooses them: "dispatcher ring symbols" without. NODENATIVE is the folder of the C++ sources, ../nodenative
+# BENCHES chooses them: "dispatcher ring lvc symbols" without. NODENATIVE is the folder of the C++ sources, ../nodenative
 # without. Builds four programs for each, and runs them in turns, so that a change of the machine's speed hits all of
 # them. Prints the median of the rounds' medians, in nanoseconds for one operation. Refuses a busy machine: it gives
 # wrong numbers. FORCE=1 runs anyway. CASE=text runs only the cases with the text.
@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 rounds=${1:-7}
 results=${2:-}
-benches=${BENCHES:-dispatcher ring symbols}
+benches=${BENCHES:-dispatcher ring lvc symbols}
 cpp=${NODENATIVE:-../nodenative}
 cxx=${CXX:-c++}
 openssl=${OPENSSL_ROOT_DIR:-$(brew --prefix openssl 2>/dev/null || echo /usr)}
@@ -24,6 +24,7 @@ sources() {
   case $1 in
   dispatcher) echo "$cpp/src/engine/Dispatcher.cpp $cpp/src/engine/Record.cpp" ;;
   ring) echo "$cpp/src/util/Disruptor.cpp $cpp/src/util/Endpoints.cpp $cpp/src/util/SpscRing.cpp" ;;
+  lvc) echo "$cpp/src/util/LastValueCache.cpp $cpp/src/util/Endpoints.cpp $cpp/src/util/SpscRing.cpp" ;;
   symbols) echo "$cpp/src/engine/Symbol.cpp $cpp/src/engine/Record.cpp $cpp/src/engine/SharedMemory.cpp \
     $cpp/src/util/MappedFile.cpp" ;;
   *) echo "unknown benchmark $1" >&2 && exit 2 ;;
@@ -32,7 +33,7 @@ sources() {
 package() {
   case $1 in
   dispatcher) echo nodenative ;;
-  ring) echo nodenative-channel ;;
+  ring | lvc) echo nodenative-channel ;;
   symbols) echo nodenative-core ;;
   esac
 }

@@ -1,0 +1,161 @@
+bench	program	case	fastest	median	p99
+lvc	cpp-lto	write a cell	7.69	7.71	11.10
+lvc	cpp-lto	read a cell	12.89	21.67	62.34
+lvc	cpp-lto	write 1000 cells in turn	6.23	9.96	12.48
+lvc	cpp-lto	read 10000 cells in turn	16.83	23.79	35.14
+lvc	cpp-lto	read a cell that another thread writes	0.07	0.13	681.13
+lvc	cpp-lto	4 readers, 1 writer, 100 cells	0.22	32.47	61.90
+lvc	cpp-lto	write a cell that 3 threads read	0.11	41.65	71.58
+lvc	cpp-lto	3 writers of 1 cell	17.70	50.38	141.82
+lvc	rust	write a cell	8.77	11.17	15.30
+lvc	rust	read a cell	8.15	13.54	17.13
+lvc	rust	write 1000 cells in turn	8.07	13.87	27.31
+lvc	rust	read 10000 cells in turn	8.41	15.81	65.24
+lvc	rust	read a cell that another thread writes	0.11	83.44	325.56
+lvc	rust	4 readers, 1 writer, 100 cells	15.32	17.06	21.36
+lvc	rust	write a cell that 3 threads read	34.46	57.13	90.22
+lvc	rust	3 writers of 1 cell	53.06	63.55	218.75
+lvc	rust-lto	write a cell	5.75	8.69	12.35
+lvc	rust-lto	read a cell	8.02	8.62	14.40
+lvc	rust-lto	write 1000 cells in turn	6.94	11.64	23.16
+lvc	rust-lto	read 10000 cells in turn	8.85	16.83	91.90
+lvc	rust-lto	read a cell that another thread writes	41.85	75.50	109.06
+lvc	rust-lto	4 readers, 1 writer, 100 cells	15.44	20.59	28.96
+lvc	rust-lto	write a cell that 3 threads read	32.07	48.81	64.47
+lvc	rust-lto	3 writers of 1 cell	43.32	50.42	133.56
+lvc	cpp	write a cell	9.72	11.50	635.75
+lvc	cpp	read a cell	25.38	29.13	128.41
+lvc	cpp	write 1000 cells in turn	6.81	9.83	15.01
+lvc	cpp	read 10000 cells in turn	16.14	21.86	31.05
+lvc	cpp	read a cell that another thread writes	0.11	217.86	1101.85
+lvc	cpp	4 readers, 1 writer, 100 cells	24.39	34.62	75.33
+lvc	cpp	write a cell that 3 threads read	30.09	41.48	54.28
+lvc	cpp	3 writers of 1 cell	38.57	40.84	51.35
+lvc	rust	write a cell	5.08	5.41	9.18
+lvc	rust	read a cell	5.74	6.50	11.91
+lvc	rust	write 1000 cells in turn	6.40	6.65	11.38
+lvc	rust	read 10000 cells in turn	7.57	11.79	21.97
+lvc	rust	read a cell that another thread writes	53.77	98.21	240.46
+lvc	rust	4 readers, 1 writer, 100 cells	15.66	17.27	47.17
+lvc	rust	write a cell that 3 threads read	26.31	46.04	137.35
+lvc	rust	3 writers of 1 cell	38.70	42.36	47.45
+lvc	rust-lto	write a cell	3.86	5.89	8.46
+lvc	rust-lto	read a cell	6.17	8.08	12.47
+lvc	rust-lto	write 1000 cells in turn	4.98	7.10	10.39
+lvc	rust-lto	read 10000 cells in turn	5.82	7.60	10.68
+lvc	rust-lto	read a cell that another thread writes	37.90	81.53	140.78
+lvc	rust-lto	4 readers, 1 writer, 100 cells	13.87	16.57	56.45
+lvc	rust-lto	write a cell that 3 threads read	27.15	47.47	434.18
+lvc	rust-lto	3 writers of 1 cell	44.83	49.46	60.48
+lvc	cpp	write a cell	7.63	10.14	14.64
+lvc	cpp	read a cell	13.77	19.20	26.63
+lvc	cpp	write 1000 cells in turn	6.19	8.99	13.52
+lvc	cpp	read 10000 cells in turn	18.10	27.83	52.35
+lvc	cpp	read a cell that another thread writes	0.07	0.15	506.41
+lvc	cpp	4 readers, 1 writer, 100 cells	0.20	33.01	61.74
+lvc	cpp	write a cell that 3 threads read	0.09	40.15	51.19
+lvc	cpp	3 writers of 1 cell	36.65	39.67	47.35
+lvc	cpp-lto	write a cell	8.73	8.74	10.00
+lvc	cpp-lto	read a cell	14.61	24.33	122.70
+lvc	cpp-lto	write 1000 cells in turn	5.94	6.53	12.19
+lvc	cpp-lto	read 10000 cells in turn	15.07	15.32	16.18
+lvc	cpp-lto	read a cell that another thread writes	0.07	444.18	3337.03
+lvc	cpp-lto	4 readers, 1 writer, 100 cells	18.90	26.25	39.98
+lvc	cpp-lto	write a cell that 3 threads read	28.16	41.28	48.04
+lvc	cpp-lto	3 writers of 1 cell	36.53	40.33	48.20
+lvc	rust-lto	write a cell	4.48	4.48	9.18
+lvc	rust-lto	read a cell	6.50	6.64	14.10
+lvc	rust-lto	write 1000 cells in turn	5.30	5.40	10.90
+lvc	rust-lto	read 10000 cells in turn	6.45	6.65	13.32
+lvc	rust-lto	read a cell that another thread writes	39.40	76.12	122.07
+lvc	rust-lto	4 readers, 1 writer, 100 cells	13.43	16.43	23.37
+lvc	rust-lto	write a cell that 3 threads read	40.53	48.71	61.60
+lvc	rust-lto	3 writers of 1 cell	43.39	48.06	57.22
+lvc	cpp	write a cell	8.77	9.96	28.73
+lvc	cpp	read a cell	15.16	25.91	316.48
+lvc	cpp	write 1000 cells in turn	6.84	6.90	9.17
+lvc	cpp	read 10000 cells in turn	15.91	18.88	30.86
+lvc	cpp	read a cell that another thread writes	0.11	695.42	2160.87
+lvc	cpp	4 readers, 1 writer, 100 cells	18.35	26.02	35.96
+lvc	cpp	write a cell that 3 threads read	23.32	35.31	47.43
+lvc	cpp	3 writers of 1 cell	32.46	37.33	54.58
+lvc	cpp-lto	write a cell	7.69	7.69	10.52
+lvc	cpp-lto	read a cell	12.30	12.76	20.74
+lvc	cpp-lto	write 1000 cells in turn	5.27	5.29	8.34
+lvc	cpp-lto	read 10000 cells in turn	12.38	13.09	18.47
+lvc	cpp-lto	read a cell that another thread writes	207.31	886.58	4466.53
+lvc	cpp-lto	4 readers, 1 writer, 100 cells	18.93	25.02	34.38
+lvc	cpp-lto	write a cell that 3 threads read	23.47	39.26	54.23
+lvc	cpp-lto	3 writers of 1 cell	31.74	36.22	49.57
+lvc	rust	write a cell	4.37	4.39	6.13
+lvc	rust	read a cell	5.24	5.49	6.47
+lvc	rust	write 1000 cells in turn	5.20	5.22	10.09
+lvc	rust	read 10000 cells in turn	6.44	7.33	13.76
+lvc	rust	read a cell that another thread writes	40.17	114.67	321.56
+lvc	rust	4 readers, 1 writer, 100 cells	11.97	16.07	22.57
+lvc	rust	write a cell that 3 threads read	22.37	40.32	49.29
+lvc	rust	3 writers of 1 cell	31.83	35.22	57.92
+lvc	cpp	write a cell	7.33	7.33	9.14
+lvc	cpp	read a cell	12.25	12.68	17.68
+lvc	cpp	write 1000 cells in turn	5.70	6.25	10.70
+lvc	cpp	read 10000 cells in turn	13.40	15.49	33.73
+lvc	cpp	read a cell that another thread writes	229.19	998.69	2683.46
+lvc	cpp	4 readers, 1 writer, 100 cells	17.43	27.43	37.49
+lvc	cpp	write a cell that 3 threads read	29.74	41.39	55.15
+lvc	cpp	3 writers of 1 cell	32.09	39.70	55.71
+lvc	cpp-lto	write a cell	7.69	7.71	13.43
+lvc	cpp-lto	read a cell	12.89	14.22	21.67
+lvc	cpp-lto	write 1000 cells in turn	6.53	8.31	13.43
+lvc	cpp-lto	read 10000 cells in turn	13.33	15.82	27.92
+lvc	cpp-lto	read a cell that another thread writes	218.07	840.19	2243.83
+lvc	cpp-lto	4 readers, 1 writer, 100 cells	17.90	24.50	36.22
+lvc	cpp-lto	write a cell that 3 threads read	27.48	44.60	54.36
+lvc	cpp-lto	3 writers of 1 cell	35.09	43.85	65.10
+lvc	rust	write a cell	4.59	4.60	7.02
+lvc	rust	read a cell	5.47	5.74	10.35
+lvc	rust	write 1000 cells in turn	5.44	5.47	11.23
+lvc	rust	read 10000 cells in turn	6.68	6.95	10.94
+lvc	rust	read a cell that another thread writes	42.17	82.96	264.16
+lvc	rust	4 readers, 1 writer, 100 cells	13.42	16.80	22.86
+lvc	rust	write a cell that 3 threads read	21.72	39.51	55.02
+lvc	rust	3 writers of 1 cell	31.06	33.08	48.90
+lvc	rust-lto	write a cell	3.76	3.77	4.49
+lvc	rust-lto	read a cell	5.47	5.47	6.96
+lvc	rust-lto	write 1000 cells in turn	4.49	4.52	10.20
+lvc	rust-lto	read 10000 cells in turn	5.47	5.48	10.96
+lvc	rust-lto	read a cell that another thread writes	35.85	81.10	531.96
+lvc	rust-lto	4 readers, 1 writer, 100 cells	11.98	15.07	20.85
+lvc	rust-lto	write a cell that 3 threads read	21.92	42.09	60.12
+lvc	rust-lto	3 writers of 1 cell	33.40	36.21	48.76
+lvc	cpp-lto	write a cell	7.02	7.34	8.04
+lvc	cpp-lto	read a cell	11.28	12.20	19.67
+lvc	cpp-lto	write 1000 cells in turn	4.82	4.85	7.99
+lvc	cpp-lto	read 10000 cells in turn	11.86	12.06	20.15
+lvc	cpp-lto	read a cell that another thread writes	174.60	953.12	4253.60
+lvc	cpp-lto	4 readers, 1 writer, 100 cells	14.53	21.38	28.57
+lvc	cpp-lto	write a cell that 3 threads read	22.32	39.75	49.99
+lvc	cpp-lto	3 writers of 1 cell	30.97	36.23	58.25
+lvc	rust	write a cell	4.59	5.43	9.38
+lvc	rust	read a cell	5.74	6.53	10.01
+lvc	rust	write 1000 cells in turn	5.65	5.67	5.74
+lvc	rust	read 10000 cells in turn	6.71	7.00	18.84
+lvc	rust	read a cell that another thread writes	45.26	84.73	347.20
+lvc	rust	4 readers, 1 writer, 100 cells	12.67	15.91	43.47
+lvc	rust	write a cell that 3 threads read	21.00	35.06	53.23
+lvc	rust	3 writers of 1 cell	30.28	31.82	41.54
+lvc	rust-lto	write a cell	3.68	3.77	4.46
+lvc	rust-lto	read a cell	5.35	5.36	8.64
+lvc	rust-lto	write 1000 cells in turn	4.21	4.40	4.94
+lvc	rust-lto	read 10000 cells in turn	5.13	5.15	8.84
+lvc	rust-lto	read a cell that another thread writes	36.39	97.61	128.55
+lvc	rust-lto	4 readers, 1 writer, 100 cells	11.38	13.33	21.20
+lvc	rust-lto	write a cell that 3 threads read	21.62	39.13	46.57
+lvc	rust-lto	3 writers of 1 cell	37.76	45.89	56.70
+lvc	cpp	write a cell	7.68	8.73	12.80
+lvc	cpp	read a cell	12.25	13.37	15.21
+lvc	cpp	write 1000 cells in turn	5.64	5.89	7.22
+lvc	cpp	read 10000 cells in turn	12.25	12.95	18.43
+lvc	cpp	read a cell that another thread writes	241.99	1238.28	2884.47
+lvc	cpp	4 readers, 1 writer, 100 cells	13.91	22.49	36.29
+lvc	cpp	write a cell that 3 threads read	24.41	36.34	50.02
+lvc	cpp	3 writers of 1 cell	31.13	35.47	40.61

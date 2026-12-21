@@ -1,6 +1,6 @@
 [package]
 name = "nodenative-channel"
-description = "The Disruptor of nodenative: a lock-free ring of frames between threads"
+description = "The Disruptor and the LastValueCache of nodenative: frames and latest values between threads, without locks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,4 +16,8 @@ workspace = true
 
 [[bench]]
 name = "ring"
+harness = false
+
+[[bench]]
+name = "lvc"
 harness = false

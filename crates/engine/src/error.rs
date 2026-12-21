@@ -42,6 +42,10 @@ pub enum EngineError {
     TwoDisruptors { message: String, thread: String, first: String, second: String },
     #[error("disruptor {disruptor}: {reason}")]
     Disruptor { disruptor: String, reason: String },
+    #[error("lvc {lvc}: {reason}")]
+    Lvc { lvc: String, reason: String },
+    #[error("node {node} reads {message} from an LVC: {reason}")]
+    LvcReader { node: String, message: String, reason: String },
     #[error("can't start the thread {thread}: {source}")]
     Thread { thread: String, source: std::io::Error },
     #[error("the thread {0} panicked")]

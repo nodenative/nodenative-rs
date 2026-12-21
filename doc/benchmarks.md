@@ -4,6 +4,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 
 - [Dispatcher](#dispatcher): one `publish()` to the subscribers of a thread
 - [Rings](#rings): a frame between threads through a Disruptor
+- [LVC](#lvc): the latest value of a cell, written and read by several threads
 - [Symbols](#symbols): finding and adding symbols in a table
 
 ## Dispatcher
@@ -95,6 +96,46 @@ cache the position of the slowest subscriber, and publishers of several threads 
 Subscribers here store their position once per poll, not once per frame.
 
 **On one thread, the difference is a few instructions.** The two rings do the same work for a frame.
+
+## LVC
+
+The time of one write or one read of a `LastValueCache`, with values of 32 bytes and 2 copies of each cell, in ns:
+[lvc.rs](../crates/channel/benches/lvc.rs) and [lvc.cpp](../bench/cpp/lvc.cpp). With several threads, it is the time of
+an operation as each thread sees it, while the others run as fast as they can.
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| write a cell | 10.0 | 7.7 | 5.4 | 4.5 |
+| read a cell | 19.2 | 14.2 | 6.5 | 6.6 |
+| write 1000 cells in turn | 6.9 | 6.5 | 5.7 | 5.4 |
+| read 10000 cells in turn | 18.9 | 15.3 | 7.3 | 6.7 |
+| read a cell that another thread writes | 695 | 840 | 84.7 | 81.1 |
+| 4 readers, 1 writer, 100 cells | 27.4 | 25.0 | 16.8 | 16.4 |
+| write a cell that 3 threads read | 40.2 | 41.3 | 40.3 | 47.5 |
+| 3 writers of 1 cell | 39.7 | 40.3 | 35.2 | 48.1 |
+
+Median of 5 rounds, 2026-12-21, on the same machine with nodenative at `b7aaf9b`. The machine was busy during part of
+the run (load 3 to 11), and its rounds differ by up to 2 times: take the differences below 30% as noise.
+
+### What it says
+
+**Reads are about twice as fast in Rust.** The same algorithm: the state, the sequence of the copy, the words, the
+sequence again. C++ copies each word with a `memcpy` of `min(8, length - i * 8)` bytes, and Rust copies the whole words,
+then the rest once.
+
+**A reader of a cell that a thread keeps writing: 80 ns in Rust, about 700 in C++.** The writer writes the same cell
+all the time, so with 2 copies a reader is disturbed when it reads for longer than one write takes, and reads again.
+The C++ reader, slower, is disturbed more often, which makes it slower again. In one round of each C++ program the
+writer started late, and the reader read an empty cell: 0.1 ns. The median leaves them out.
+
+**Writes cost the same.** The first Rust version took twice as long as C++: a division (`% copies`) to find the next
+copy, and bounds checks on each word. A comparison takes the place of the division, and the words are reached by
+pointers, within cells whose size `LastValueCache::new` checked.
+
+**Several writers: the same.** They take the lock of the cell, a spin lock in both, which waits in the same way. The
+engine never does this: a message name has one publishing thread.
+
+The harnesses find the next cell without a division too: it took longer than a write.
 
 ## Symbols
 

@@ -7,13 +7,14 @@ use std::sync::{Arc, OnceLock};
 
 use nodenative_channel as channel;
 use nodenative_core::{
-    Dispatcher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
+    Dispatcher, Message, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
 };
 use parking_lot::{Mutex, RwLock};
 use tracing::error;
 
 use crate::disruptor::FullReport;
 use crate::error::EngineError;
+use crate::lvc::{LvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 
@@ -24,6 +25,8 @@ pub(crate) struct Shared {
     names: Mutex<Names>,
     /// The first thread that panicked
     pub panicked: OnceLock<String>,
+    /// Of the `LVC` nodes, until the start gives them their cells
+    lvc_readers: Mutex<Vec<Arc<ReaderSlot>>>,
 }
 
 #[derive(Default)]
@@ -42,7 +45,13 @@ pub(crate) struct Name {
 
 impl Shared {
     pub(crate) fn new(registry: Registry) -> Self {
-        Self { registry, symbols: RwLock::default(), names: Mutex::default(), panicked: OnceLock::new() }
+        Self {
+            registry,
+            symbols: RwLock::default(),
+            names: Mutex::default(),
+            panicked: OnceLock::new(),
+            lvc_readers: Mutex::default(),
+        }
     }
 
     /// See [`Engine::symbol_table`](crate::Engine::symbol_table)
@@ -63,6 +72,30 @@ impl Shared {
             (None, None, _) => return Err(EngineError::NoTable(view.name)),
         };
         Ok(SymbolTable::new(store.clone())?)
+    }
+
+    /// The capacity of the table of a symbol type, by its name
+    pub(crate) fn symbol_capacity(&self, name: &str) -> Result<u64, String> {
+        let info = self.registry.symbol(name, None).map_err(|e| e.to_string())?;
+        let symbols = self.symbols.read();
+        let store = symbols.iter().find(|store| store.info().id == info.id);
+        store.map(|store| store.capacity()).ok_or_else(|| format!("symbol type {name} is not activated"))
+    }
+
+    /// A reader of a message name in an `LVC`, which the start connects
+    pub(crate) fn lvc_reader<M: Message + ?Sized>(&self, node: &str, message: &str) -> LvcReader<M> {
+        let slot = Arc::new(ReaderSlot {
+            node: node.into(),
+            message: message.into(),
+            info: M::INFO,
+            started: OnceLock::new(),
+        });
+        self.lvc_readers.lock().push(slot.clone());
+        LvcReader::new(slot)
+    }
+
+    pub(crate) fn lvc_readers(&self) -> Vec<Arc<ReaderSlot>> {
+        self.lvc_readers.lock().clone()
     }
 
     pub(crate) fn name(&self, name: &str) -> Option<Name> {
@@ -281,6 +314,36 @@ impl Local {
         };
         let targets = messages.into_iter().map(target).collect::<Result<_, _>>()?;
         self.inputs.push(Input { subscriber, targets, batch });
+        Ok(())
+    }
+
+    /// Keeps the latest message of each symbol of a message name that nodes of this thread publish
+    pub(crate) fn add_lvc(
+        &mut self,
+        lvc: &str,
+        name: &str,
+        writer: channel::Writer,
+    ) -> Result<(), EngineError> {
+        let message = &self.messages[name];
+        let info = message.info();
+        let cells = writer.cache().cells();
+        // Messages with arrays are compacted there first
+        let buffer = vec![0; if info.arrays.is_empty() { 0 } else { writer.cache().value_size() }];
+        let state = RefCell::new((writer, buffer));
+        message.subscribe_raw_first(Some(lvc), move |symbol, record| {
+            // A symbol of another table
+            let Some(cell) = usize::try_from(symbol.0).ok().filter(|&cell| cell < cells) else { return };
+            let (writer, buffer) = &mut *state.borrow_mut();
+            let record = record.bytes();
+            if info.arrays.is_empty() {
+                writer.write(cell, record);
+            } else {
+                // It fits: the dispatcher checked the capacities, and the cells have the largest
+                let size = info.compact_size(record);
+                info.compact(record, &mut buffer[..size]);
+                writer.write(cell, &buffer[..size]);
+            }
+        })?;
         Ok(())
     }
 

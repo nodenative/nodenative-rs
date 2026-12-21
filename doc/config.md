@@ -30,6 +30,9 @@ nodes:
   - type: Disruptor                  # carries messages between threads, see threads.md
     name: toRisk
     params: { capacity: 1024, messages: [Book] }
+  - type: LVC                        # the latest message of each symbol, see lvc.md
+    name: prices
+    params: { symbols: equity.Stock, messages: [Book] }
 ```
 
 | File | Format |

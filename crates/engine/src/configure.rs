@@ -8,11 +8,11 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tracing::warn;
 
-use crate::disruptor;
 use crate::engine::Engine;
 use crate::error::EngineError;
 use crate::node::NodeInfo;
 use crate::thread::Wait;
+use crate::{disruptor, lvc};
 
 /// The keys of the config. The sections are read from the `Value`, which knows where they are.
 #[derive(Deserialize)]
@@ -158,7 +158,8 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
 pub(crate) fn add_node(engine: &mut Engine, value: &Value) -> Result<bool, EngineError> {
     let entry: NodeEntry = value.to()?;
     let disruptor = entry.type_name == disruptor::TYPE;
-    if !disruptor && engine.registry().factory(&entry.type_name).is_none() {
+    let lvc = entry.type_name == lvc::TYPE;
+    if !disruptor && !lvc && engine.registry().factory(&entry.type_name).is_none() {
         let error = EngineError::UnknownType { kind: "node", name: entry.type_name };
         return Err(at(value.get("type"), error)); // also for a node that is not enabled
     }
@@ -181,7 +182,11 @@ pub(crate) fn add_node(engine: &mut Engine, value: &Value) -> Result<bool, Engin
         None => None,
     };
     let info = NodeInfo::new(name, entry.type_name, thread, value.clone());
-    let added = if disruptor { engine.add_disruptor(info) } else { engine.add_node_info(info) };
+    let added = match () {
+        _ if disruptor => engine.add_disruptor(info),
+        _ if lvc => engine.add_lvc(info),
+        _ => engine.add_node_info(info),
+    };
     added.map_err(|e| at(Some(value), e))?;
     Ok(true)
 }

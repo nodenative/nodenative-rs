@@ -55,12 +55,12 @@ nodes:
 
 ## Status
 
-The core of the engine, and the threads of its nodes. [doc/README.md](doc/README.md) explains how it works, lists
+The core of the engine, the threads of its nodes, and LVC nodes. [doc/README.md](doc/README.md) explains how it works, lists
 what is done and what the C++ version has that is missing here, and why some things are different in Rust.
 
 ## Performance
 
-The dispatcher, the ring between threads and the symbol tables, compared with the C++ version:
+The dispatcher, the ring between threads, the LVC and the symbol tables, compared with the C++ version:
 [doc/benchmarks.md](doc/benchmarks.md).
 
 ## Build
@@ -85,5 +85,5 @@ ThreadSanitizer on the channel and the engine, and Miri on the core and the chan
 | [`nodenative-core`](crates/core) | The hot path: records, messages, symbols, the dispatcher |
 | [`nodenative-macros`](crates/macros) | `#[message]`, `#[symbol]`, `#[element]` |
 | [`nodenative-config`](crates/config) | YAML and JSON with comments, each value with its location, interpolation, `serde` |
-| [`nodenative-channel`](crates/channel) | The Disruptor: a lock-free ring between threads |
+| [`nodenative-channel`](crates/channel) | The Disruptor, a ring between threads, and the LastValueCache, the latest value of each cell: no locks |
 | [`nodenative-engine`](crates/engine) | The registry, nodes, their threads, the engine, and `run()` |
