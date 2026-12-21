@@ -1,0 +1,97 @@
+use std::marker::PhantomData;
+use std::ptr::NonNull;
+
+use bytemuck::Pod;
+
+use super::{Dim, RecordInfo};
+
+/// A record without its Rust type: a pointer to its bytes and their number, arrays included.
+///
+/// Its bytes are initialized plain data, but nothing says that they are a record of some type: who reads them as one
+/// has to know.
+#[derive(Clone, Copy, Debug)]
+pub struct RawRecord<'a> {
+    ptr: NonNull<u8>,
+    len: usize,
+    _record: PhantomData<&'a [u8]>,
+}
+
+impl<'a> RawRecord<'a> {
+    #[inline(always)]
+    pub fn of_fixed<T: Pod>(record: &'a T) -> Self {
+        Self { ptr: NonNull::from(record).cast(), len: size_of::<T>(), _record: PhantomData }
+    }
+
+    /// # Safety
+    /// `ptr` points to `len` initialized bytes without interior mutability, which nobody writes during `'a`.
+    #[inline(always)]
+    pub unsafe fn from_parts(ptr: NonNull<u8>, len: usize) -> Self {
+        Self { ptr, len, _record: PhantomData }
+    }
+
+    #[inline(always)]
+    pub fn as_ptr(self) -> NonNull<u8> {
+        self.ptr
+    }
+
+    /// The bytes of the record, e.g. to send it to another process
+    #[inline(always)]
+    pub fn bytes(self) -> &'a [u8] {
+        // SAFETY: from_parts() and of_fixed() promise len initialized bytes for 'a
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+
+    /// # Safety
+    /// The record has the layout of `T`, or one that [reads as](RecordInfo::reads_as) it.
+    #[inline(always)]
+    pub unsafe fn as_fixed<T: Pod>(self) -> &'a T {
+        debug_assert!(self.len >= size_of::<T>() && self.ptr.cast::<T>().is_aligned());
+        // SAFETY: long enough and aligned by the caller's promise, and any bytes are a valid T: Pod
+        unsafe { self.ptr.cast::<T>().as_ref() }
+    }
+
+    /// The descriptors of the arrays
+    ///
+    /// # Safety
+    /// The record has the layout of `info`, or one that reads as it.
+    #[inline(always)]
+    pub(crate) unsafe fn dims(self, info: &RecordInfo) -> &'a [Dim] {
+        // SAFETY: with_arrays() checked that the descriptors are aligned; they are inside the struct
+        unsafe {
+            std::slice::from_raw_parts(
+                self.ptr.as_ptr().add(info.dims_offset as usize).cast(),
+                info.arrays.len(),
+            )
+        }
+    }
+}
+
+/// Bytes that were a record: from another thread or process
+impl<'a> From<&'a [u8]> for RawRecord<'a> {
+    #[inline(always)]
+    fn from(bytes: &'a [u8]) -> Self {
+        Self { ptr: NonNull::from(bytes).cast(), len: bytes.len(), _record: PhantomData }
+    }
+}
+
+/// Plain data with a name, a version and a known layout: a struct declared with `#[message]` or `#[symbol]`, or a
+/// [`Flex`](super::Flex) of one with arrays.
+///
+/// # Safety
+/// `INFO` describes the layout of the type, and `raw()` gives all its bytes. The macros implement it.
+pub unsafe trait Record: 'static {
+    /// The struct: `Self`, or the `H` of a `Flex<H>`
+    type Header: Pod;
+    const INFO: &'static RecordInfo;
+
+    fn header(&self) -> &Self::Header;
+    fn raw(&self) -> RawRecord<'_>;
+
+    /// # Safety
+    /// `raw` was written as a type whose layout [reads as](RecordInfo::reads_as) `INFO`.
+    unsafe fn from_raw(raw: RawRecord<'_>) -> &Self;
+
+    /// # Safety
+    /// As [`from_raw`](Self::from_raw), for `len` bytes at `ptr`, and nothing else accesses them during `'a`.
+    unsafe fn from_raw_mut<'a>(ptr: *mut u8, len: usize) -> &'a mut Self;
+}

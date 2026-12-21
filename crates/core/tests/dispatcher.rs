@@ -1,0 +1,394 @@
+extern crate nodenative_core as nodenative;
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use common::*;
+use nodenative::{DispatchError, Dispatcher, Flex, PublishError, Publisher, SymbolId, element, message};
+
+/// The symbol of a message, its content, and where it was
+type Seen<T> = (SymbolId, T, *const T);
+
+/// What a subscriber received
+struct Received<T> {
+    messages: Rc<RefCell<Vec<Seen<T>>>>,
+}
+
+impl<T: nodenative::Message + Copy> Received<T> {
+    fn new(dispatcher: &Dispatcher) -> Self {
+        let messages = Rc::new(RefCell::new(Vec::<Seen<T>>::new()));
+        let keep = messages.clone();
+        dispatcher
+            .subscribe::<T, _>(None, move |symbol, message| {
+                keep.borrow_mut().push((symbol, *message, message))
+            })
+            .unwrap();
+        Self { messages }
+    }
+    fn len(&self) -> usize {
+        self.messages.borrow().len()
+    }
+    fn at(&self, index: usize) -> Seen<T> {
+        self.messages.borrow()[index]
+    }
+}
+
+#[test]
+fn names_of_one_type() {
+    let trading = Dispatcher::of::<BoolMsg>("TradingStatus", &[]).unwrap();
+    let connection = Dispatcher::of::<BoolMsg>("ConnectionStatus", &[]).unwrap();
+    let trading_received = Received::<BoolMsg>::new(&trading);
+    let connection_received = Received::<BoolMsg>::new(&connection);
+    let on = BoolMsg::ON;
+    assert_eq!(trading.publish(SymbolId(0), &on), Err(PublishError::NotStarted));
+    trading.start().unwrap();
+    connection.start().unwrap();
+
+    trading.publish(SymbolId(5), &on).unwrap();
+    trading.publish(SymbolId::UNDEFINED, &on).unwrap();
+    connection.publish(SymbolId(2), &BoolMsg::default()).unwrap();
+    assert_eq!((trading_received.len(), connection_received.len()), (2, 1), "only the messages of its name");
+    assert_eq!(trading_received.at(0), (SymbolId(5), on, &raw const on), "same version: no copy");
+    assert_eq!(trading_received.at(1).0, SymbolId::UNDEFINED);
+    assert_eq!(trading.publish(SymbolId(0), &OrderMsg::default()), Err(PublishError::WrongType));
+}
+
+#[test]
+fn newer_publisher_older_subscriber() {
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    let v1 = Received::<OrderMsg>::new(&orders);
+    let v2 = Received::<OrderV2Msg>::new(&orders);
+    let publisher = orders.publisher::<OrderV2Msg>(None).unwrap();
+    orders.start().unwrap();
+    let order = OrderV2Msg { order_id: 1, flags: 3, ..Default::default() };
+    publisher.publish(SymbolId(0), &order).unwrap();
+    assert_eq!(v1.at(0).2, (&raw const order).cast(), "a newer message is read as it is");
+    assert_eq!(v1.at(0).1.order_id, 1);
+    assert_eq!(v2.at(0).1.flags, 3);
+}
+
+#[test]
+fn older_publisher_newer_subscriber() {
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    let v2 = Received::<OrderV2Msg>::new(&orders);
+    let old = orders.publisher::<OrderMsg>(None).unwrap();
+    orders.start().unwrap();
+    old.publish(SymbolId(7), &OrderMsg { order_id: 4, price: -2, ..Default::default() }).unwrap();
+    let (symbol, order, _) = v2.at(0);
+    assert_eq!(symbol, SymbolId(7));
+    assert_eq!(order, OrderV2Msg { order_id: 4, price: -2, ..Default::default() }, "the new field is 0");
+}
+
+#[test]
+fn versions_with_arrays() {
+    #[derive(Default)]
+    struct Seen {
+        flags: Cell<u64>,
+        prices: RefCell<Vec<i64>>,
+        orders: RefCell<Vec<u32>>,
+        sides: RefCell<Vec<u32>>,
+    }
+    let books = Dispatcher::of::<Flex<BookV2Msg>>("Book", &[4, 2]).unwrap();
+    let (v1, v2) = (Rc::new(Seen::default()), Rc::new(Seen::default()));
+    let seen = v1.clone();
+    let on_v1 = move |_: SymbolId, book: &Flex<BookMsg>| {
+        *seen.prices.borrow_mut() = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
+        *seen.sides.borrow_mut() = book.array(BookMsg::TRADES).iter().map(|trade| trade.side).collect();
+    };
+    let seen = v2.clone();
+    let on_v2 = move |_: SymbolId, book: &Flex<BookV2Msg>| {
+        seen.flags.set(book.flags);
+        *seen.prices.borrow_mut() = book.array(BookV2Msg::LEVELS).iter().map(|level| level.price).collect();
+        *seen.orders.borrow_mut() = book.array(BookV2Msg::LEVELS).iter().map(|level| level.orders).collect();
+        *seen.sides.borrow_mut() = book.array(BookV2Msg::TRADES).iter().map(|trade| trade.side).collect();
+    };
+    books.subscribe(None, on_v1).unwrap();
+    books.subscribe(None, on_v2).unwrap();
+    let new_publisher = books.publisher::<Flex<BookV2Msg>>(None).unwrap();
+    let old_publisher = books.publisher::<Flex<BookMsg>>(None).unwrap();
+    books.start().unwrap();
+
+    let mut old = BookMsg::boxed(4, 2);
+    for price in 1..=3 {
+        old.array_mut(BookMsg::LEVELS).push(level(price)).unwrap();
+    }
+    old.array_mut(BookMsg::TRADES).push(TradeItem { side: 2, ..Default::default() }).unwrap();
+    old_publisher.publish(SymbolId(0), &old).unwrap();
+    assert_eq!(*v1.prices.borrow(), [1, 2, 3]);
+    assert_eq!(*v2.prices.borrow(), [1, 2, 3]);
+    assert_eq!(*v2.orders.borrow(), [0, 0, 0], "new element fields are 0");
+    assert_eq!(*v2.sides.borrow(), [2]);
+
+    let mut book = BookV2Msg::boxed(4, 2);
+    book.flags = 8;
+    book.array_mut(BookV2Msg::LEVELS)
+        .push(BookLevelV2 { price: 50, orders: 6, ..Default::default() })
+        .unwrap();
+    new_publisher.publish(SymbolId(0), &book).unwrap();
+    assert_eq!(*v1.prices.borrow(), [50]);
+    assert_eq!((v2.flags.get(), &*v2.orders.borrow()), (8, &vec![6]));
+}
+
+/// Elements whose sizes are not a multiple of 8, and an odd number of them
+#[test]
+fn versions_with_small_elements() {
+    #[element]
+    struct Tick {
+        qty: u32,
+    }
+    #[element]
+    struct TickV2 {
+        qty: u32,
+        venue: u16,
+        side: u16,
+        id: u32,
+    }
+    #[message("md.Ticks", version = 1, arrays(ticks: Tick, more: Tick))]
+    struct TicksMsg {
+        seq: u64,
+    }
+    #[message("md.Ticks", version = 2, arrays(ticks: TickV2, more: Tick))]
+    struct TicksV2Msg {
+        seq: u64,
+    }
+    let ticks = Dispatcher::of::<Flex<TicksV2Msg>>("Ticks", &[3, 3]).unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let keep = seen.clone();
+    let on_ticks = move |_: SymbolId, message: &Flex<TicksV2Msg>| {
+        let new = |tick: &TickV2| (tick.qty, u32::from(tick.venue) + u32::from(tick.side) + tick.id);
+        keep.borrow_mut().extend(message.array(TicksV2Msg::TICKS).iter().map(new));
+        keep.borrow_mut().extend(message.array(TicksV2Msg::MORE).iter().map(|tick| (tick.qty, 0)));
+    };
+    ticks.subscribe(None, on_ticks).unwrap();
+    let old = ticks.publisher::<Flex<TicksMsg>>(None).unwrap();
+    ticks.start().unwrap();
+    let mut message = TicksMsg::boxed(3, 3);
+    for qty in 1..=3 {
+        message.array_mut(TicksMsg::TICKS).push(Tick { qty }).unwrap();
+        message.array_mut(TicksMsg::MORE).push(Tick { qty: qty + 3 }).unwrap();
+    }
+    for _ in 0..2 {
+        seen.borrow_mut().clear();
+        old.publish(SymbolId(0), &message).unwrap();
+        assert_eq!(*seen.borrow(), [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0)]);
+        message.array_mut(TicksMsg::TICKS).get_mut(0).unwrap().qty = 1;
+    }
+}
+
+#[test]
+fn capacities() {
+    let small = Dispatcher::of::<Flex<BookMsg>>("Book.Small", &[2, 1]).unwrap();
+    let large = Dispatcher::of::<Flex<BookMsg>>("Book.Large", &[3, 1]).unwrap();
+    let calls = Rc::new(Cell::new(0));
+    for dispatcher in [&small, &large] {
+        let calls = calls.clone();
+        dispatcher.subscribe::<Flex<BookMsg>, _>(None, move |_, _| calls.set(calls.get() + 1)).unwrap();
+        dispatcher.start().unwrap();
+    }
+    let mut book = BookMsg::boxed(3, 1);
+    for price in 0..3 {
+        book.array_mut(BookMsg::LEVELS).push(level(price)).unwrap();
+    }
+    assert_eq!(small.publish(SymbolId(0), &*book), Err(PublishError::Invalid), "3 levels, the name has 2");
+    large.publish(SymbolId(0), &*book).unwrap();
+    assert_eq!(calls.get(), 1);
+
+    // The descriptors of a larger record
+    let mut larger = BookMsg::boxed(100, 1);
+    larger.array_mut(BookMsg::LEVELS).push(level(1)).unwrap();
+    let mut tiny = BookMsg::boxed(0, 0);
+    **tiny = **larger;
+    assert_eq!(
+        large.publish(SymbolId(0), &*tiny),
+        Err(PublishError::Invalid),
+        "the array is outside the message"
+    );
+}
+
+#[test]
+fn nested_conversions() {
+    // A handler publishes again: each converted message keeps its own memory
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    let old: Publisher<OrderMsg> = orders.publisher(None).unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let deepest = Rc::new(Cell::new(Ok(())));
+    let (publisher, keep, result) = (old.clone(), seen.clone(), deepest.clone());
+    orders
+        .subscribe(None, move |symbol, order: &OrderV2Msg| {
+            let id = order.order_id;
+            if id > 1
+                && let Err(error) =
+                    publisher.publish(symbol, &OrderMsg { order_id: id - 1, ..Default::default() })
+            {
+                result.set(Err(error));
+            }
+            assert_eq!(order.order_id, id, "not overwritten by the nested message");
+            keep.borrow_mut().push(id);
+        })
+        .unwrap();
+    orders.start().unwrap();
+    old.publish(SymbolId(0), &OrderMsg { order_id: 3, ..Default::default() }).unwrap();
+    assert_eq!(*seen.borrow(), [1, 2, 3]);
+    assert_eq!(deepest.get(), Ok(()));
+
+    seen.borrow_mut().clear();
+    old.publish(SymbolId(0), &OrderMsg { order_id: 10, ..Default::default() }).unwrap();
+    assert_eq!(seen.borrow().len(), 4, "the limit");
+    assert_eq!(deepest.get(), Err(PublishError::TooDeep));
+    orders.close(); // the handler owns a publisher of its dispatcher
+}
+
+#[test]
+fn a_panic_in_a_handler_gives_its_memory_back() {
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    orders.subscribe(None, |_, order: &OrderV2Msg| assert!(order.order_id != 13)).unwrap();
+    let old = orders.publisher::<OrderMsg>(None).unwrap();
+    orders.start().unwrap();
+    for _ in 0..10 {
+        let publish = || old.publish(SymbolId(0), &OrderMsg { order_id: 13, ..Default::default() });
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(publish)).unwrap_err();
+    }
+    assert_eq!(old.publish(SymbolId(0), &OrderMsg::default()), Ok(()));
+}
+
+#[test]
+fn raw_subscribers() {
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let keep = sizes.clone();
+    orders.subscribe_raw(None, move |_, message| keep.borrow_mut().push(message.bytes().len())).unwrap();
+    let old = orders.publisher::<OrderMsg>(None).unwrap();
+    orders.start().unwrap();
+    old.publish(SymbolId(0), &OrderMsg::default()).unwrap();
+    orders.publish(SymbolId(0), &OrderV2Msg::default()).unwrap();
+    assert_eq!(*sizes.borrow(), [32, 32], "in the version of the dispatcher");
+}
+
+#[test]
+fn errors() {
+    let error = |result: Result<(), DispatchError>| result.unwrap_err().to_string();
+    assert_eq!(
+        error(Dispatcher::of::<Flex<BookMsg>>("Books", &[1, 2, 3]).map(drop)),
+        "message Books of type md.Book has 2 arrays, 3 capacities given"
+    );
+    let orders = Dispatcher::of::<OrderMsg>("Orders", &[]).unwrap();
+    assert_eq!(
+        error(orders.subscribe(None, |_, _: &BoolMsg| ())),
+        "message Orders has type trading.Order, not bool"
+    );
+    assert_eq!(
+        error(orders.publisher::<OrderV2Msg>(Some("risk")).map(drop)),
+        "node risk uses trading.Order version 2 (32 bytes), newer than message Orders, trading.Order version 1 (24 \
+         bytes)"
+    );
+    orders.start().unwrap();
+    assert_eq!(error(orders.publisher::<OrderMsg>(None).map(drop)), "message Orders is started");
+
+    let books = Dispatcher::of::<Flex<BookMsg>>("Book", &[]).unwrap();
+    assert_eq!(
+        error(books.start()),
+        "message Book has no capacity for its array levels: give it in the config or to the publisher"
+    );
+    books.add_capacities(&[10, 1]).unwrap();
+    books.add_capacities(&[4, 8]).unwrap();
+    assert_eq!(books.capacities(), [10, 8], "the largest of each array");
+    books.start().unwrap();
+    assert_eq!(error(books.add_capacities(&[1, 1])), "message Book is started");
+}
+
+#[test]
+fn describe() {
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    assert_eq!(orders.to_string(), "Orders (trading.Order v2)");
+    orders.subscribe(Some("risk"), |_, _: &OrderMsg| ()).unwrap();
+    assert_eq!(orders.to_string(), "Orders (trading.Order v2): subscribed by risk v1");
+    for _ in 0..2 {
+        orders.publisher::<OrderV2Msg>(Some("feed")).unwrap();
+    }
+    orders.publisher::<OrderMsg>(None).unwrap();
+    assert_eq!(
+        orders.to_string(),
+        "Orders (trading.Order v2): published by feed, (no node) v1; subscribed by risk v1"
+    );
+}
+
+#[test]
+fn close_drops_the_handlers() {
+    let owned = Rc::new(());
+    let orders = Rc::new(Dispatcher::of::<OrderMsg>("Orders", &[]).unwrap());
+    let (keep, itself) = (owned.clone(), orders.clone());
+    orders.subscribe(None, move |_, _: &OrderMsg| drop((keep.clone(), itself.clone()))).unwrap();
+    let publisher = orders.publisher::<OrderMsg>(None).unwrap();
+    orders.start().unwrap();
+    publisher.publish(SymbolId(0), &OrderMsg::default()).unwrap();
+    orders.close();
+    assert_eq!((Rc::strong_count(&owned), Rc::strong_count(&orders)), (1, 1), "no cycle");
+    assert_eq!(publisher.publish(SymbolId(0), &OrderMsg::default()), Err(PublishError::NotStarted));
+}
+
+#[test]
+fn close_while_publishing() {
+    let orders = Rc::new(Dispatcher::of::<OrderMsg>("Orders", &[]).unwrap());
+    let (itself, value) = (orders.clone(), Box::new(Cell::new(1)));
+    let seen = Rc::new(Cell::new(0));
+    let keep = seen.clone();
+    orders
+        .subscribe(None, move |_, _: &OrderMsg| {
+            itself.close();
+            value.set(value.get() + 1); // still there
+            keep.set(value.get());
+        })
+        .unwrap();
+    let publisher = orders.publisher::<OrderMsg>(None).unwrap();
+    orders.start().unwrap();
+    publisher.publish(SymbolId(0), &OrderMsg::default()).unwrap();
+    assert_eq!(seen.get(), 2);
+    orders.close(); // now nothing publishes: frees them
+    assert_eq!(Rc::strong_count(&orders), 1);
+}
+
+/// A message as bytes, to a dispatcher that is e.g. on another thread
+#[test]
+fn raw_records() {
+    let from = Dispatcher::of::<Flex<BookV2Msg>>("Book", &[4, 8]).unwrap();
+    let to = Dispatcher::of::<Flex<BookV2Msg>>("Book", &[4, 8]).unwrap();
+    let frames = Rc::new(RefCell::new(Vec::<(SymbolId, Vec<u64>)>::new()));
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let (keep, seen) = (frames.clone(), order.clone());
+    from.subscribe::<Flex<BookV2Msg>, _>(None, move |_, _| seen.borrow_mut().push("node")).unwrap();
+    let (info, seen) = (from.info(), order.clone());
+    from.subscribe_raw_first(Some("bus"), move |symbol, record| {
+        seen.borrow_mut().push("bus");
+        let mut frame = vec![u64::MAX; info.compact_size(record.bytes()) / 8];
+        info.compact(record.bytes(), bytemuck::cast_slice_mut(&mut frame));
+        keep.borrow_mut().push((symbol, frame));
+    })
+    .unwrap();
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let keep = received.clone();
+    to.subscribe(None, move |symbol, book: &Flex<BookMsg>| {
+        let prices: Vec<_> = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
+        keep.borrow_mut().push((symbol, book.instrument_id, prices));
+    })
+    .unwrap();
+    let publisher = from.publisher::<Flex<BookMsg>>(None).unwrap();
+    let raw = to.raw_publisher(Some("bus")).unwrap();
+    assert_eq!(to.to_string(), "Book (md.Book v2): published by bus; subscribed by (no node) v1");
+    from.start().unwrap();
+    to.start().unwrap();
+
+    let mut book = BookMsg::boxed(4, 8);
+    book.instrument_id = 7;
+    book.array_mut(BookMsg::LEVELS).push(level(100)).unwrap();
+    publisher.publish(SymbolId(3), &book).unwrap();
+    assert_eq!(*order.borrow(), ["bus", "node"]);
+    for (symbol, frame) in &*frames.borrow() {
+        let bytes: &[u8] = bytemuck::cast_slice(frame);
+        assert_eq!(bytes.len(), info.required_size(&[1, 0]).unwrap(), "compacted");
+        // SAFETY: compact() of the same type
+        unsafe { raw.publish(*symbol, bytes.into()) }.unwrap();
+    }
+    assert_eq!(*received.borrow(), [(SymbolId(3), 7, vec![100])]);
+}

@@ -1,0 +1,206 @@
+use std::any::TypeId;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nodenative_core::{MainSymbol, Message, Record, RecordId, RecordInfo, Symbol};
+
+use crate::disruptor;
+use crate::error::EngineError;
+use crate::local::Local;
+use crate::node::{AnyNode, Node, NodeContext, NodeInfo, NodeResult, create};
+
+/// Registrations that don't fit together, e.g. two types with one ID
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RegistryError(pub(crate) String);
+
+/// One `register_*!` of the program, run by [`Registry::collect`]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Registration(pub fn(&mut Registry) -> Result<(), RegistryError>);
+
+inventory::collect!(Registration);
+
+/// Creates a node of a type, on the thread that calls it
+pub(crate) type Factory =
+    Arc<dyn Fn(&mut Local, Arc<NodeInfo>) -> Result<Rc<dyn AnyNode>, EngineError> + Send + Sync>;
+
+struct NodeType {
+    rust_type: TypeId,
+    factory: Factory,
+}
+
+/// The types an engine can create from a config. [`Registry::collect`] has those the program registered with the
+/// `register_*!` macros; [`Registry::new`] only nodenative's own, for tests and explicit registration.
+pub struct Registry {
+    /// All versions
+    messages: Vec<&'static RecordInfo>,
+    symbols: Vec<&'static RecordInfo>,
+    nodes: BTreeMap<String, NodeType>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Registry {
+    /// Has nodenative's own types: [`MainSymbol`]
+    pub fn new() -> Self {
+        Self { messages: Vec::new(), symbols: vec![MainSymbol::INFO], nodes: BTreeMap::new() }
+    }
+
+    /// The types registered with [`register_message!`](crate::register_message),
+    /// [`register_symbol!`](crate::register_symbol) and [`register_node!`](crate::register_node) in the crates that
+    /// are linked. Lists every conflict.
+    pub fn collect() -> Result<Self, RegistryError> {
+        let mut registry = Self::new();
+        let mut errors = Vec::new();
+        for registration in inventory::iter::<Registration> {
+            if let Err(RegistryError(error)) = (registration.0)(&mut registry) {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            return Ok(registry);
+        }
+        errors.sort(); // the order of the registrations is the linker's
+        Err(RegistryError(format!("the registry has conflicts:\n  {}", errors.join("\n  "))))
+    }
+
+    /// Several versions of a type may be registered: the engine uses the newest, or the version of the config
+    pub fn add_message<M: Message + ?Sized>(&mut self) -> Result<&mut Self, RegistryError> {
+        add(&mut self.messages, M::INFO, "message")?;
+        Ok(self)
+    }
+
+    /// Also adds the parents of a derived symbol
+    pub fn add_symbol<S: Symbol + ?Sized>(&mut self) -> Result<&mut Self, RegistryError> {
+        for info in std::iter::successors(Some(S::INFO), |info| info.parent) {
+            add(&mut self.symbols, info, "symbol")?;
+        }
+        Ok(self)
+    }
+
+    /// A node type, under the name the config uses
+    pub fn add_node<N: Node>(&mut self, name: &str) -> Result<&mut Self, RegistryError> {
+        if self.nodes.get(name).is_some_and(|known| known.rust_type == TypeId::of::<N>()) {
+            return Ok(self);
+        }
+        self.add_node_with(name, N::new)
+    }
+
+    /// A node type created by a function instead of [`Node::new`], e.g. with more than the config has. It runs on the
+    /// thread of the node, so what it brings has to be `Send` and `Sync`; the node doesn't.
+    pub fn add_node_with<N: Node>(
+        &mut self,
+        name: &str,
+        new: impl Fn(&mut NodeContext<'_, N>) -> NodeResult<N> + Send + Sync + 'static,
+    ) -> Result<&mut Self, RegistryError> {
+        if name == disruptor::TYPE {
+            return Err(RegistryError(format!("node {name} is a type of nodenative")));
+        }
+        if self.nodes.contains_key(name) {
+            return Err(RegistryError(format!(
+                "node {name} is registered twice, with two types or functions"
+            )));
+        }
+        let factory: Factory = Arc::new(move |local, info| create(local, info, &new));
+        self.nodes.insert(name.into(), NodeType { rust_type: TypeId::of::<N>(), factory });
+        Ok(self)
+    }
+
+    /// A version of a message type, the newest for `None`
+    pub fn message(&self, name: &str, version: Option<u32>) -> Result<&'static RecordInfo, EngineError> {
+        find(&self.messages, "message", name, version)
+    }
+
+    pub fn symbol(&self, name: &str, version: Option<u32>) -> Result<&'static RecordInfo, EngineError> {
+        find(&self.symbols, "symbol", name, version)
+    }
+
+    /// The newest version of a message type
+    pub fn newest_message(&self, id: RecordId) -> Option<&'static RecordInfo> {
+        self.messages.iter().copied().filter(|info| info.id == id).max_by_key(|info| info.version)
+    }
+
+    pub(crate) fn factory(&self, node_type: &str) -> Option<Factory> {
+        self.nodes.get(node_type).map(|known| known.factory.clone())
+    }
+}
+
+fn add(
+    list: &mut Vec<&'static RecordInfo>,
+    info: &'static RecordInfo,
+    kind: &str,
+) -> Result<(), RegistryError> {
+    if let Some(conflict) = list.iter().find_map(|known| known.conflict(info)) {
+        return Err(RegistryError(format!("{kind} {conflict}")));
+    }
+    if !list.iter().any(|known| known.same_layout(info)) {
+        list.push(info);
+    }
+    Ok(())
+}
+
+fn find(
+    list: &[&'static RecordInfo],
+    kind: &'static str,
+    name: &str,
+    version: Option<u32>,
+) -> Result<&'static RecordInfo, EngineError> {
+    let versions = list.iter().copied().filter(|info| info.name == name);
+    let newest = versions.clone().max_by_key(|info| info.version);
+    let newest = newest.ok_or_else(|| EngineError::UnknownType { kind, name: name.into() })?;
+    let Some(version) = version else { return Ok(newest) };
+    let mut versions = versions.filter(|info| info.version == version);
+    versions.next().ok_or_else(|| EngineError::UnknownVersion { kind, name: name.into(), version })
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names =
+            |list: &[&'static RecordInfo]| list.iter().map(|info| info.to_string()).collect::<Vec<_>>();
+        f.debug_struct("Registry")
+            .field("messages", &names(&self.messages))
+            .field("symbols", &names(&self.symbols))
+            .field("nodes", &self.nodes.keys())
+            .finish()
+    }
+}
+
+/// Registers message types for [`Registry::collect`]: `register_message!(OrderMsg, Flex<BookMsg>);`
+///
+/// The linker drops a library crate that the program never names, and its registrations with it: write
+/// `use my_nodes as _;` in the program.
+#[macro_export]
+macro_rules! register_message {
+    ($($message:ty),+ $(,)?) => {$(
+        $crate::__private::inventory::submit! {
+            $crate::__private::Registration(|registry| registry.add_message::<$message>().map(drop))
+        }
+    )+};
+}
+
+/// Registers symbol types and their parents: `register_symbol!(VenueSym);`
+#[macro_export]
+macro_rules! register_symbol {
+    ($($symbol:ty),+ $(,)?) => {$(
+        $crate::__private::inventory::submit! {
+            $crate::__private::Registration(|registry| registry.add_symbol::<$symbol>().map(drop))
+        }
+    )+};
+}
+
+/// Registers node types, under the names of the Rust types: `register_node!(BookNode);`
+#[macro_export]
+macro_rules! register_node {
+    ($($node:ident),+ $(,)?) => {$(
+        $crate::__private::inventory::submit! {
+            $crate::__private::Registration(|registry| registry.add_node::<$node>(stringify!($node)).map(drop))
+        }
+    )+};
+}

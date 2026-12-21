@@ -1,0 +1,220 @@
+use std::fmt;
+
+use bytemuck::{Pod, Zeroable};
+
+use super::convert::convert;
+
+/// The most arrays a record can have
+pub const MAX_ARRAYS: usize = 8;
+
+/// The ID of a record type: the 64-bit FNV-1a hash of its name, never 0. The same in every process, and in the C++
+/// nodenative, so it can be sent with the data. The registry refuses two names with the same ID.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Pod, Zeroable)]
+pub struct RecordId(pub u64);
+
+impl RecordId {
+    pub const fn of(name: &str) -> Self {
+        let bytes = name.as_bytes();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut i = 0;
+        while i < bytes.len() {
+            hash = (hash ^ bytes[i] as u64).wrapping_mul(0x0100_0000_01b3);
+            i += 1;
+        }
+        Self(if hash == 0 { 1 } else { hash })
+    }
+}
+
+/// Where an array of a record is. `offset` is in bytes, from the start of the record.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct Dim {
+    pub offset: u32,
+    pub count: u32,
+    pub capacity: u32,
+    pub elem_size: u32,
+}
+
+/// An array of a record type
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrayInfo {
+    pub name: &'static str,
+    pub elem_size: u32,
+}
+
+impl ArrayInfo {
+    pub const fn of<E: Pod>(name: &'static str) -> Self {
+        assert!(size_of::<E>() > 0, "an element has a size");
+        assert!(align_of::<E>() <= 8, "elements are aligned to 8 bytes at most");
+        Self { name, elem_size: size_of::<E>() as u32 }
+    }
+}
+
+/// The layout of one version of a record type. The macros make it, as a constant.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordInfo {
+    pub id: RecordId,
+    pub name: &'static str,
+    pub version: u32,
+    /// Of the struct, without its arrays
+    pub size: u32,
+    pub align: u32,
+    /// Where the descriptors of the arrays are in the struct
+    pub dims_offset: u32,
+    pub arrays: &'static [ArrayInfo],
+    /// A derived symbol: the layout of its first field
+    pub parent: Option<&'static RecordInfo>,
+    /// A symbol: the type whose `Eq` and `Hash` tell symbols apart
+    pub identity: Option<RecordId>,
+}
+
+impl RecordInfo {
+    pub const fn of<T: Pod>(name: &'static str, version: u32) -> Self {
+        assert!(align_of::<T>() <= 8, "a record is aligned to 8 bytes at most");
+        assert!(size_of::<T>() > 0 && size_of::<T>() < u32::MAX as usize, "a record has a size, in 32 bits");
+        Self {
+            id: RecordId::of(name),
+            name,
+            version,
+            size: size_of::<T>() as u32,
+            align: align_of::<T>() as u32,
+            dims_offset: 0,
+            arrays: &[],
+            parent: None,
+            identity: None,
+        }
+    }
+
+    pub const fn with_arrays(mut self, dims_offset: usize, arrays: &'static [ArrayInfo]) -> Self {
+        assert!(!arrays.is_empty(), "inherit_arrays: the parent has no arrays");
+        assert!(arrays.len() <= MAX_ARRAYS, "a record has 8 arrays at most");
+        assert!(
+            self.size.is_multiple_of(8),
+            "a record with arrays has a multiple of 8 bytes: add a padding field"
+        );
+        assert!(dims_offset.is_multiple_of(align_of::<Dim>()));
+        self.dims_offset = dims_offset as u32;
+        self.arrays = arrays;
+        self
+    }
+
+    pub const fn with_parent(mut self, parent: &'static RecordInfo) -> Self {
+        if !parent.arrays.is_empty() {
+            assert!(!self.arrays.is_empty(), "the parent has arrays: add inherit_arrays");
+            assert!(self.dims_offset == parent.dims_offset, "only one type of a hierarchy declares arrays");
+        }
+        self.parent = Some(parent);
+        self
+    }
+
+    pub const fn with_identity(mut self, identity: RecordId) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    /// Bytes for a record with these capacities, one for each array. `None` for another number of capacities, or a
+    /// record of 4 GB or more.
+    pub fn required_size(&self, capacities: &[u32]) -> Option<usize> {
+        if capacities.len() != self.arrays.len() {
+            return None;
+        }
+        let mut size = u64::from(self.size).next_multiple_of(8);
+        for (array, &capacity) in self.arrays.iter().zip(capacities) {
+            // Can't overflow: size has 32 bits here, and the product of two u32 leaves room for it in 64
+            size += (u64::from(capacity) * u64::from(array.elem_size)).checked_next_multiple_of(8)?;
+            if size > u64::from(u32::MAX) {
+                return None;
+            }
+        }
+        usize::try_from(size).ok()
+    }
+
+    /// Bytes for a copy of `record`, which has this layout, with its arrays compacted: capacity = count. A multiple of 8.
+    #[inline]
+    pub fn compact_size(&self, record: &[u8]) -> usize {
+        let mut size = (self.size as usize).next_multiple_of(8);
+        for (k, array) in self.arrays.iter().enumerate() {
+            size += (self.dim(record, k).count as usize * array.elem_size as usize).next_multiple_of(8);
+        }
+        size
+    }
+
+    /// Copies `record`, which has this layout, with its arrays compacted. `out` has
+    /// [`compact_size`](Self::compact_size) bytes. Panics for a record or `out` that is too small.
+    #[inline]
+    pub fn compact(&self, record: &[u8], out: &mut [u8]) {
+        convert(self.size as usize, self, record, out);
+    }
+
+    /// The descriptor of an array of a record. They are at the same place in all versions.
+    #[inline(always)]
+    pub(crate) fn dim(&self, record: &[u8], array: usize) -> Dim {
+        let at = self.dims_offset as usize + array * size_of::<Dim>();
+        bytemuck::pod_read_unaligned(&record[at..at + size_of::<Dim>()])
+    }
+
+    /// Whether a reader of `to` can read a record written as `self` as it is: `self` is the same or a newer version
+    pub fn reads_as(&self, to: &RecordInfo) -> bool {
+        self.size >= to.size
+            && self.align >= to.align
+            && self.arrays.len() == to.arrays.len()
+            && self.dims_offset == to.dims_offset
+            && self.arrays.iter().zip(to.arrays).all(|(from, to)| from.elem_size >= to.elem_size)
+    }
+
+    /// Whether both describe the same version with the same layout
+    pub fn same_layout(&self, other: &RecordInfo) -> bool {
+        self.id == other.id
+            && self.version == other.version
+            && self.size == other.size
+            && self.align == other.align
+            && self.arrays == other.arrays
+    }
+
+    /// The level of a symbol, itself or one of its parents, with this type
+    pub fn level(&self, id: RecordId) -> Option<&RecordInfo> {
+        std::iter::successors(Some(self), |info| info.parent).find(|info| info.id == id)
+    }
+
+    /// Why two layouts can't be versions of one type: one ID with two names, different arrays or parents, a newer
+    /// version that doesn't only add fields at the end. `None` if they can, or are two types.
+    pub fn conflict(&self, other: &RecordInfo) -> Option<String> {
+        let (a, b) = (self, other);
+        if a.id != b.id {
+            return None;
+        }
+        if a.name != b.name {
+            return Some(format!("same ID, different types: {a} and {b}"));
+        }
+        if a.arrays.len() != b.arrays.len() || a.dims_offset != b.dims_offset {
+            return Some(format!("versions with different arrays: {a} and {b}"));
+        }
+        let same_parent = match (a.parent, b.parent) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_layout(b),
+            _ => false,
+        };
+        if !same_parent {
+            let parent =
+                |info: &RecordInfo| info.parent.map_or("no parent".into(), |p| format!("parent {p}"));
+            return Some(format!(
+                "versions of a derived type must have the same parent, the fields after it would move: {a} has {}, \
+                 {b} has {}",
+                parent(a),
+                parent(b)
+            ));
+        }
+        let (older, newer) = if a.version <= b.version { (a, b) } else { (b, a) };
+        let fits =
+            if older.version == newer.version { older.same_layout(newer) } else { newer.reads_as(older) };
+        (!fits).then(|| format!("a newer version must only add fields at the end: {older} and {newer}"))
+    }
+}
+
+/// `trading.Order version 1 (24 bytes)`
+impl fmt::Display for RecordInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} version {} ({} bytes)", self.name, self.version, self.size)
+    }
+}

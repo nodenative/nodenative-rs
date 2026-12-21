@@ -1,0 +1,36 @@
+//! Nodes, the parts of an application, and the engine that creates them from a config and runs them.
+//!
+//! - [`Registry`]: the types a config can name, registered by [`register_message!`], [`register_symbol!`] and
+//!   [`register_node!`]
+//! - [`Node`], [`NodeContext`]: a part of an application, and how it gets its params, publishers and subscriptions
+//! - [`Engine`]: symbol tables, message names and nodes, and the phases of their start and stop
+//! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
+//! - [`run`]: the `main()` of an application (feature `runner`)
+
+mod configure;
+mod disruptor;
+mod engine;
+mod error;
+mod local;
+mod node;
+mod registry;
+#[cfg(feature = "runner")]
+mod runner;
+mod thread;
+mod wiring;
+
+pub use disruptor::DisruptorNode;
+pub use engine::Engine;
+pub use error::EngineError;
+pub use node::{Node, NodeContext, NodeInfo, NodeResult};
+pub use registry::{Registry, RegistryError};
+#[cfg(feature = "runner")]
+pub use runner::{Args, load_config, run, run_with};
+pub use thread::Wait;
+
+/// For the code the macros generate
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::registry::Registration;
+    pub use inventory;
+}

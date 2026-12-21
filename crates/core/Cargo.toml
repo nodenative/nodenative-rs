@@ -1,0 +1,25 @@
+[package]
+name = "nodenative-core"
+description = "Records, messages, symbols and the dispatcher: the hot path of nodenative"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+foldhash.workspace = true
+nodenative-macros.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+bytemuck.workspace = true
+
+[[bench]]
+name = "symbols"
+harness = false

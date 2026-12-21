@@ -1,0 +1,19 @@
+{
+  // The same as engine.yaml
+  "vars": { "venue": "${env:VENUE:-XLON}" },
+  "logging": { "level": "info" },
+  "symbols": [{ "type": "main", "capacity": 100 }],
+  "messages": [{ "name": "VenueStatus", "type": "sample.Status" }],
+  "threads": [{ "name": "venues" }],
+  "nodes": [
+    {
+      "name": "status",
+      "type": "StatusNode",
+      "thread": "venues",
+      "publish": { "status": "VenueStatus" },
+      "params": { "venue": "${var:venue}" },
+    },
+    { "name": "printer", "type": "PrinterNode", "subscribe": { "status": "VenueStatus" } },
+    { "name": "toPrinter", "type": "Disruptor", "params": { "capacity": 64, "messages": ["VenueStatus"] } },
+  ],
+}

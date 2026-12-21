@@ -1,0 +1,30 @@
+#![doc = include_str!("../../../README.md")]
+
+pub use nodenative_channel as channel;
+pub use nodenative_config as config;
+pub use nodenative_core::*;
+pub use nodenative_engine::*;
+
+/// For the code the macros generate
+#[doc(hidden)]
+pub mod __private {
+    pub use nodenative_core::__private::*;
+    pub use nodenative_engine::__private::*;
+}
+
+/// Compiles and runs the code of the documentation
+#[cfg(doctest)]
+mod doc {
+    #[doc = include_str!("../../../doc/records.md")]
+    mod records {}
+    #[doc = include_str!("../../../doc/messages.md")]
+    mod messages {}
+    #[doc = include_str!("../../../doc/symbols.md")]
+    mod symbols {}
+    #[doc = include_str!("../../../doc/nodes.md")]
+    mod nodes {}
+    #[doc = include_str!("../../../doc/config.md")]
+    mod config {}
+    #[doc = include_str!("../../../doc/threads.md")]
+    mod threads {}
+}

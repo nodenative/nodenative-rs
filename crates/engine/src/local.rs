@@ -1,0 +1,346 @@
+//! What one thread of an engine has: its nodes, and its part of the message names
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+
+use nodenative_channel as channel;
+use nodenative_core::{
+    Dispatcher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
+};
+use parking_lot::{Mutex, RwLock};
+use tracing::error;
+
+use crate::disruptor::FullReport;
+use crate::error::EngineError;
+use crate::node::{AnyNode, NodeInfo, Phase};
+use crate::registry::Registry;
+
+/// What all threads of an engine see
+pub(crate) struct Shared {
+    pub registry: Registry,
+    pub symbols: RwLock<Vec<Arc<SymbolStore>>>,
+    names: Mutex<Names>,
+    /// The first thread that panicked
+    pub panicked: OnceLock<String>,
+}
+
+#[derive(Default)]
+struct Names {
+    known: BTreeMap<String, Name>,
+    /// Those with a publisher, in the order they got it
+    announced: Vec<String>,
+}
+
+/// What the dispatchers of a message name have in common on all threads
+#[derive(Clone)]
+pub(crate) struct Name {
+    pub info: &'static RecordInfo,
+    pub capacities: Vec<u32>,
+}
+
+impl Shared {
+    pub(crate) fn new(registry: Registry) -> Self {
+        Self { registry, symbols: RwLock::default(), names: Mutex::default(), panicked: OnceLock::new() }
+    }
+
+    /// See [`Engine::symbol_table`](crate::Engine::symbol_table)
+    pub(crate) fn symbol_table<S: Symbol + ?Sized>(&self) -> Result<SymbolTable<S>, EngineError> {
+        let view = S::INFO;
+        let symbols = self.symbols.read();
+        let own = symbols.iter().find(|store| store.info().id == view.id);
+        let mut derived = symbols.iter().filter(|store| store.info().level(view.id).is_some());
+        let store = match (own, derived.next(), derived.next()) {
+            (Some(store), ..) | (None, Some(store), None) => store,
+            (None, Some(first), Some(second)) => {
+                return Err(EngineError::ManyTables {
+                    parent: view.name,
+                    first: first.info().name,
+                    second: second.info().name,
+                });
+            }
+            (None, None, _) => return Err(EngineError::NoTable(view.name)),
+        };
+        Ok(SymbolTable::new(store.clone())?)
+    }
+
+    pub(crate) fn name(&self, name: &str) -> Option<Name> {
+        self.names.lock().known.get(name).cloned()
+    }
+
+    /// Adds a name, or raises its capacities: each array gets the largest
+    pub(crate) fn add_name(&self, name: &str, info: &'static RecordInfo, capacities: &[u32]) {
+        let mut names = self.names.lock();
+        let new = || Name { info, capacities: vec![0; info.arrays.len()] };
+        let known = names.known.entry(name.into()).or_insert_with(new);
+        for (known, &given) in known.capacities.iter_mut().zip(capacities) {
+            *known = given.max(*known);
+        }
+    }
+
+    pub(crate) fn announce(&self, name: &str) {
+        let mut names = self.names.lock();
+        if !names.announced.iter().any(|known| known == name) {
+            names.announced.push(name.into());
+        }
+    }
+
+    pub(crate) fn announced(&self, index: usize) -> Option<String> {
+        self.names.lock().announced.get(index).cloned()
+    }
+}
+
+/// A ring that a thread reads
+struct Input {
+    subscriber: channel::Subscriber,
+    /// By kind of the frame: `None` for a message that nobody on this thread subscribes
+    targets: Box<[Option<RawPublisher>]>,
+    batch: usize,
+}
+
+impl Input {
+    /// Publishes the messages that are there, up to a batch, on this thread
+    #[inline]
+    fn receive(&mut self) -> usize {
+        self.subscriber.poll(self.batch, |frame| {
+            let Some(target) = &self.targets[frame.kind as usize] else { return };
+            let (symbol, record) = frame.bytes.split_at(size_of::<SymbolId>());
+            // SAFETY: Local::add_output() writes a record with the layout of the message name behind the symbol. The
+            // name has one RecordInfo on all threads (Shared). A frame is aligned to 8.
+            let result =
+                unsafe { target.publish(bytemuck::pod_read_unaligned(symbol), RawRecord::from(record)) };
+            if let Err(e) = result {
+                error!("a message from another thread: {e}");
+            }
+        })
+    }
+}
+
+/// Who publishes and subscribes a message name on a thread
+pub(crate) struct Endpoints {
+    pub name: String,
+    pub publishers: Vec<String>,
+    pub subscribers: Vec<String>,
+}
+
+pub(crate) type Poller = Box<dyn Fn() -> bool>;
+
+/// Its nodes and dispatchers never leave the thread, so they need no lock and can have any state. The engine reaches
+/// them by sending functions to the thread.
+pub(crate) struct Local {
+    pub shared: Arc<Shared>,
+    /// By name
+    messages: BTreeMap<String, Rc<Dispatcher>>,
+    nodes: Vec<Rc<dyn AnyNode>>,
+    pub pollers: Vec<Poller>,
+    inputs: Vec<Input>,
+    /// Takes messages from other threads
+    pub receiving: bool,
+    /// Calls the pollers of the nodes
+    pub publishing: bool,
+}
+
+impl Local {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            messages: BTreeMap::new(),
+            nodes: Vec::new(),
+            pollers: Vec::new(),
+            inputs: Vec::new(),
+            receiving: false,
+            publishing: false,
+        }
+    }
+
+    // Set up
+
+    /// The dispatcher of a message name on this thread. The first call for a name, on any thread, says its type and
+    /// version: the newest of the registry. The next ones can only raise its capacities.
+    pub(crate) fn message(
+        &mut self,
+        name: &str,
+        info: &'static RecordInfo,
+        capacities: &[u32],
+    ) -> Result<Rc<Dispatcher>, EngineError> {
+        let dispatcher = match self.messages.get(name) {
+            Some(known) => known.clone(),
+            None => {
+                let newest = self.shared.registry.newest_message(info.id);
+                let newest = newest.filter(|newest| newest.version >= info.version).unwrap_or(info);
+                let info = self.shared.name(name).map_or(newest, |known| known.info);
+                Rc::new(Dispatcher::new(name, info, &[])?)
+            }
+        };
+        if dispatcher.info().id != info.id {
+            dispatcher.check(info, None)?; // the error says both types
+        }
+        dispatcher.add_capacities(capacities)?;
+        self.shared.add_name(name, dispatcher.info(), capacities);
+        self.messages.entry(name.into()).or_insert_with(|| dispatcher.clone());
+        Ok(dispatcher)
+    }
+
+    pub(crate) fn messages(&self) -> &BTreeMap<String, Rc<Dispatcher>> {
+        &self.messages
+    }
+
+    /// Creates a node, and returns its index
+    pub(crate) fn create(&mut self, info: Arc<NodeInfo>) -> Result<usize, EngineError> {
+        let factory = self.shared.registry.factory(&info.node_type);
+        let unknown = || EngineError::UnknownType { kind: "node", name: info.node_type.clone() };
+        let factory = factory.ok_or_else(unknown)?;
+        let node = factory(self, info)?;
+        self.nodes.push(node);
+        Ok(self.nodes.len() - 1)
+    }
+
+    pub(crate) fn node(&self, index: usize) -> &Rc<dyn AnyNode> {
+        &self.nodes[index]
+    }
+
+    pub(crate) fn init(&mut self, node: usize) -> Result<(), EngineError> {
+        self.nodes[node].clone().init(self)
+    }
+
+    /// Tells a node about a message name that got a publisher, on any thread
+    pub(crate) fn tell(&mut self, node: usize, name: &str) -> Result<(), EngineError> {
+        let info = self.shared.name(name).expect("a name is added before it is announced").info;
+        let message = self.message(name, info, &[])?;
+        self.nodes[node].clone().on_message_name(self, &message)
+    }
+
+    pub(crate) fn phase(&self, node: usize, phase: Phase) -> Result<(), EngineError> {
+        self.nodes[node].phase(phase)
+    }
+
+    pub(crate) fn endpoints(&self) -> Vec<Endpoints> {
+        let endpoints = self.messages.values().map(|message| {
+            let names = |list: Vec<nodenative_core::Endpoint>| {
+                let name = |endpoint: &nodenative_core::Endpoint| {
+                    let node = endpoint.node.as_deref().unwrap_or("(no node)");
+                    let version = endpoint.info.version;
+                    if version == message.info().version { node.into() } else { format!("{node} v{version}") }
+                };
+                list.iter().map(name).collect()
+            };
+            Endpoints {
+                name: message.name().into(),
+                publishers: names(message.publishers()),
+                subscribers: names(message.subscribers()),
+            }
+        });
+        endpoints.collect()
+    }
+
+    /// Forwards messages that nodes of this thread publish into a ring: `messages` has the name and the kind of each
+    pub(crate) fn add_output(
+        &mut self,
+        disruptor: &str,
+        publisher: channel::Publisher,
+        messages: Vec<(String, u32)>,
+        report: Option<Arc<FullReport>>,
+    ) -> Result<(), EngineError> {
+        const SYMBOL: usize = size_of::<SymbolId>();
+        let publisher = Rc::new(RefCell::new(publisher));
+        for (name, kind) in messages {
+            let message = &self.messages[&name];
+            let (info, publisher, report) = (message.info(), publisher.clone(), report.clone());
+            message.subscribe_raw_first(Some(disruptor), move |symbol, record| {
+                let record = record.bytes();
+                let size = info.compact_size(record);
+                let mut publisher = publisher.borrow_mut();
+                if let Some(report) = &report
+                    && publisher.is_full()
+                {
+                    report.full(&name);
+                }
+                // An error: every subscriber is gone, so nobody misses the message. It can't be too large, the
+                // dispatcher checked the capacities.
+                let Ok(mut claim) = publisher.claim(kind, SYMBOL + size) else { return };
+                claim[..SYMBOL].copy_from_slice(bytemuck::bytes_of(&symbol));
+                info.compact(record, &mut claim[SYMBOL..]);
+                claim.commit();
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Publishes on this thread what comes from a ring: `messages` has the name for each kind that is subscribed here
+    pub(crate) fn add_input(
+        &mut self,
+        disruptor: &str,
+        subscriber: channel::Subscriber,
+        messages: Vec<Option<String>>,
+        batch: usize,
+    ) -> Result<(), EngineError> {
+        let target = |name: Option<String>| {
+            name.map(|name| self.messages[&name].raw_publisher(Some(disruptor))).transpose()
+        };
+        let targets = messages.into_iter().map(target).collect::<Result<_, _>>()?;
+        self.inputs.push(Input { subscriber, targets, batch });
+        Ok(())
+    }
+
+    /// Starts the dispatchers, with the capacities that all threads asked for
+    pub(crate) fn start_messages(&self) -> Result<(), EngineError> {
+        for message in self.messages.values() {
+            let capacities = self.shared.name(message.name()).map(|name| name.capacities);
+            message.add_capacities(&capacities.unwrap_or_default())?;
+            message.start()?;
+        }
+        Ok(())
+    }
+
+    // Run
+
+    /// Whether `turn()` can have something to do
+    pub(crate) fn busy(&self) -> bool {
+        (self.receiving && !self.inputs.is_empty()) || (self.publishing && !self.pollers.is_empty())
+    }
+
+    /// Takes messages from other threads, a batch of each ring. Returns whether there were any.
+    #[inline]
+    pub(crate) fn receive(&mut self) -> bool {
+        let mut taken = 0;
+        if self.receiving {
+            for input in &mut self.inputs {
+                taken += input.receive();
+            }
+        }
+        taken != 0
+    }
+
+    /// Takes what is in the rings now. Returns whether there was anything.
+    pub(crate) fn drain(&mut self) -> bool {
+        let mut any = false;
+        for input in &mut self.inputs {
+            let batch = std::mem::replace(&mut input.batch, input.subscriber.slots());
+            any |= input.receive() != 0;
+            input.batch = batch;
+        }
+        any
+    }
+
+    /// One turn of the loop of a thread. Returns whether there was something to do.
+    #[inline]
+    pub(crate) fn turn(&mut self) -> bool {
+        let mut any = self.receive();
+        if self.publishing {
+            for poll in &self.pollers {
+                any |= poll();
+            }
+        }
+        any
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        // Nodes own publishers, and dispatchers own the nodes that subscribe: break the cycles
+        for message in self.messages.values() {
+            message.close();
+        }
+    }
+}

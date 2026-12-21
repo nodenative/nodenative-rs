@@ -1,0 +1,19 @@
+[package]
+name = "nodenative-channel"
+description = "The Disruptor of nodenative: a lock-free ring of frames between threads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-utils.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "ring"
+harness = false

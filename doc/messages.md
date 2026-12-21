@@ -1,0 +1,69 @@
+# Messages
+
+A message is a [record](records.md) that nodes send to each other, declared with `#[message]`.
+
+## Message names
+
+Messages have names. Several names can have the same type: `TradingStatus` and `ConnectionStatus` are both a `BoolMsg`.
+One name has one type, one version, the capacities of its arrays, and one `Dispatcher`, which the config, the publishers
+and the subscribers of the name share. The first of them creates it.
+
+- The version is the one of the config, or the newest registered. A publisher or subscriber of a newer version is
+  refused: it would read fields that nobody sets.
+- Each publisher gives the capacities it needs, and each array gets the largest. A message with more elements is
+  refused.
+- `Display` shows the graph: `Trades (md.Trade v1): published by feed; subscribed by book, risk`.
+
+## Publish and subscribe
+
+Nodes do it through their [context](nodes.md). Without an engine, e.g. in a test:
+
+```rust
+use nodenative::{Dispatcher, SymbolId, message};
+
+#[message("bool", version = 1)]
+struct BoolMsg { value: u64 }
+
+let trading = Dispatcher::of::<BoolMsg>("TradingStatus", &[])?;
+trading.subscribe(None, |symbol: SymbolId, status: &BoolMsg| println!("{symbol}: {}", status.value))?;
+let publisher = trading.publisher::<BoolMsg>(None)?;
+trading.start()?;
+
+publisher.publish(SymbolId(7), &BoolMsg { value: 1 })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- Subscribers and publishers are added before `start()`, which checks the versions and allocates everything.
+- `publish()` calls the subscribers before it returns, in the order they were added. It doesn't allocate or lock.
+- A message is published with the symbol it is about, or `SymbolId::UNDEFINED`.
+- Handlers are `Fn`, not `FnMut`: a handler may publish, and get another message before that returns. State is in a
+  `Cell` or `RefCell`.
+- `subscribe_raw()` gets the bytes of any type, for nodes that record or forward messages.
+
+A dispatcher and what belongs to it stay on one thread: they are not `Send`, so the compiler checks it.
+
+## Versions
+
+A `Publisher<M>` publishes the version `M`, and each subscriber gets its own:
+
+- the publisher's version is the same or newer: a reference to the message itself, without copy;
+- older: a copy with the new fields 0, in memory allocated by `start()`. A handler that publishes again gets its own
+  memory, up to 4 levels deep, then `PublishError::TooDeep`.
+
+## How publish() is fast
+
+`start()` builds one route for each version that is published: a list with a function pointer, its data and "copy or
+not" for each subscriber. A `Publisher` points to its route.
+
+```text
+Publisher ──> Route { info, targets: [ {call, data, convert}, ... ], capacities, scratch }
+                                          │     └──> the handler: Rc<node> and the method
+                                          └──> code made for this message type and handler
+```
+
+- The type is checked when the publisher is created, not for each message.
+- A function pointer and its data instead of `Box<dyn Fn>` saves the load of the vtable.
+- The list is in a `RefCell`, borrowed while its handlers run: two additions on memory that is in the cache anyway. It
+  makes dropping an engine safe, even in one of its own handlers.
+
+The numbers are in [benchmarks.md](benchmarks.md).

@@ -1,0 +1,43 @@
+//! The attribute macros of nodenative: `#[message]`, `#[symbol]` and `#[element]`.
+//!
+//! They make a struct plain data (`#[repr(C)]`, `Copy`, [`bytemuck::Pod`](https://docs.rs/bytemuck)) and describe its
+//! layout in a `RecordInfo`. `Pod` refuses a struct with padding bytes, so padding fields are explicit, and the layout
+//! is the same in every process.
+
+mod record;
+
+use proc_macro::TokenStream;
+use syn::{ItemStruct, parse_macro_input};
+
+/// Declares a message: `#[message("trading.Order", version = 1)]`.
+///
+/// With arrays, `#[message("md.Book", version = 1, arrays(levels: BookLevel, trades: TradeItem))]`, the struct gets
+/// the descriptors of its arrays as its first field, a key for each array (`BookMsg::LEVELS`) and
+/// `BookMsg::boxed(levels, trades)`. It is then the header of a `Flex<BookMsg>`, which is the message.
+#[proc_macro_attribute]
+pub fn message(args: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as record::Args);
+    let item = parse_macro_input!(item as ItemStruct);
+    record::expand(record::Kind::Message, args, item).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Declares a symbol: `#[symbol("equity.Stock", version = 1)]`.
+///
+/// A symbol adds attributes to the parent in its first field, marked with `#[parent]`, and has the identity of the
+/// parent. A symbol without parent implements `Eq` and `Hash`, which tell symbols apart; `own_identity` does the same
+/// for a symbol with a parent. `arrays(...)` works as in `#[message]`; a symbol whose parent has arrays says
+/// `inherit_arrays`.
+#[proc_macro_attribute]
+pub fn symbol(args: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as record::Args);
+    let item = parse_macro_input!(item as ItemStruct);
+    record::expand(record::Kind::Symbol, args, item).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Declares the element of an array of a message or symbol: plain data, `#[repr(C)]`, `Copy` and `Pod`.
+#[proc_macro_attribute]
+pub fn element(args: TokenStream, item: TokenStream) -> TokenStream {
+    let _ = parse_macro_input!(args as syn::parse::Nothing);
+    let item = parse_macro_input!(item as ItemStruct);
+    record::plain_data(&item).into()
+}

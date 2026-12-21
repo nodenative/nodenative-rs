@@ -1,0 +1,88 @@
+# How nodenative-rs works
+
+The engine runs nodes, the parts of an application, from a config file. The config says which symbols, message names and
+nodes exist. Nodes talk to each other only with messages: each message name has a dispatcher, and a message is
+published with the symbol it is about.
+
+```text
+config.yaml ──> Engine ──> symbol tables     (instruments, venues, ...)
+   Registry ──>        ──> message names     (one Dispatcher each)
+                       ──> nodes             (subscribe and publish)
+```
+
+The publish path is built for low latency: no allocation, no lock, no copy when the versions allow it.
+
+| Page | Content |
+|---|---|
+| [Records](records.md) | Plain data structs, IDs, versions, arrays (`Flex`) |
+| [Messages](messages.md) | Message names, dispatchers, publish and subscribe |
+| [Symbols](symbols.md) | Symbol tables and `get_index()`, parents |
+| [Nodes](nodes.md) | `Node`, `NodeContext`, phases, the registry and the engine |
+| [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
+| [Config](config.md) | Config files, interpolation, the command line |
+| [Benchmarks](benchmarks.md) | The dispatcher, the ring and the symbol tables, in Rust and C++ |
+
+## Crates
+
+```text
+nodenative ──> nodenative-engine ──> nodenative-core ──> nodenative-macros
+                      ├────────────> nodenative-config
+                      └────────────> nodenative-channel
+```
+
+`nodenative-core` knows nothing about configs, nodes or logs, so that the hot path stays small. An application depends
+on `nodenative` only: the macros generate paths that start with `::nodenative`.
+
+| Used for | Crate |
+|---|---|
+| Plain data, checked at compile time | [bytemuck](https://docs.rs/bytemuck) |
+| Hash of symbols | [foldhash](https://docs.rs/foldhash), the hash of `hashbrown` |
+| Mutex for new symbols | [parking_lot](https://docs.rs/parking_lot) |
+| Cache lines, backoff of waiting loops | [crossbeam-utils](https://docs.rs/crossbeam-utils) |
+| The `messages` of a Disruptor node | [regex-lite](https://docs.rs/regex-lite) |
+| Registration without a list in `main()` | [inventory](https://docs.rs/inventory) |
+| YAML 1.2 with positions | [saphyr-parser](https://docs.rs/saphyr-parser) |
+| JSON with comments | [jsonc-parser](https://docs.rs/jsonc-parser), of dprint and Deno |
+| Params as Rust types | [serde](https://serde.rs) |
+| Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
+
+## Different from the C++ version
+
+| C++ | Rust | Why |
+|---|---|---|
+| `NN_MSG("a", 1)` in the struct | `#[message("a", version = 1)]` on it | Also makes it `#[repr(C)]` and `Pod`. Padding bytes don't compile. |
+| `BookMsg` with `levels()` | `Flex<BookMsg>` with `.array(BookMsg::LEVELS)` | A `&BookMsg` may not read past the struct in Rust. See [Records](records.md#flex). |
+| `PublishResult` | `Result<(), PublishError>` | The compiler warns when it is ignored. |
+| `Publisher` of any type | `Publisher<M>` | A wrong type doesn't compile, so publishing doesn't check it. |
+| `hash()` and `operator==` | `Hash` and `Eq` | The traits of the standard library. |
+| `table.at(id).x = 1` | `table.get_index_with(key, \|symbol\| ...)` | Other threads read a symbol once it has an ID, so it is filled before, and never changes after. |
+| Constructor, then `init()` | `Node::new(ctx)`, and `init()` if needed | The publishers are fields that always exist, not `Publisher()` until `init()`. |
+| `registerMsg` after the start throws | Doesn't compile | The `NodeContext` only exists before the start. |
+| Virtual methods | A trait with defaults | |
+| `params()["depth"].asUnsigned(1000)` | `ctx.params::<Params>()` | A struct with `serde`. The errors have the file and line too. |
+| Exceptions | `Result` | |
+
+Kept as they are, so that both can exchange data later: the IDs of the types (FNV-1a of the name), the layout of
+records and of the descriptors of their arrays, and the rules for versions.
+
+## Status
+
+| Step | State |
+|---|---|
+| Records, messages, arrays, conversion between versions | done |
+| Dispatcher on one thread, `Publisher`, raw subscribers | done |
+| Threads of the nodes, Disruptor nodes between them | done |
+| Symbol tables, hierarchies, views by a parent or an older version, any thread | done |
+| Registry, `register_*!` | done |
+| Nodes: context, phases, roles, `on_message_name` | done |
+| Config: YAML, JSON with comments, interpolation, durations | done |
+| `run()`: command line, log, signals | done |
+| Text forms of records (`NN_FIELDS`), MsgPrinter | next |
+| LVC, ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
+| JSON Schema of the config, tables of reference data | planned |
+| Network, shared memory, HTTP server | planned |
+
+Threads are different too: see [Threads](threads.md#different-from-the-c-version).
+
+The log is [tracing](https://docs.rs/tracing), which formats on the thread that logs. The C++ version uses Quill, whose
+own thread formats: don't log on the hot path here.

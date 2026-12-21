@@ -1,0 +1,55 @@
+# Symbols
+
+A symbol is a [record](records.md) kept for the whole run, e.g. an instrument or a venue, declared with `#[symbol]`.
+The engine has one table for each symbol type of the config. `get_index()` gives the `SymbolId` of a symbol: a new one
+the first time, then always the same.
+
+```rust
+use std::sync::Arc;
+use nodenative::{MainSymbol, Record, SymbolStore, SymbolTable, symbol};
+
+#[symbol("equity.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u32,
+    lot_size: u32,
+}
+
+// The engine does this from the config: { type: equity.Stock, capacity: 5000 }
+let store = Arc::new(SymbolStore::new(StockSym::INFO, 5000, &[])?);
+let stocks = SymbolTable::<StockSym>::new(store.clone())?;
+let aapl = stocks.get_index(&StockSym { h: MainSymbol::new("AAPL")?, currency: 840, lot_size: 1 })?;
+assert_eq!(stocks.at(aapl).currency, 840);
+
+// The same table, for a node that only needs names
+let names = SymbolTable::<MainSymbol>::new(store)?;
+assert_eq!(names.find(&MainSymbol::new("AAPL")?), Some(aapl));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Base and derived symbols
+
+A symbol adds attributes to its parent, the first field, marked with `#[parent]`. `MainSymbol`, a name of up to 64
+bytes, is the usual base. Applications can write others, and derive on several levels.
+
+- What tells symbols apart is the `Eq` and `Hash` of the base. A symbol with a parent uses those of the parent, or its
+  own with `#[symbol("...", version = 1, own_identity)]`.
+- A table can be seen as its type, as a parent, or as an older version of them. A view that is newer than the table, or
+  tells symbols apart in another way, is refused.
+- `ctx.symbol_table::<MainSymbol>()` takes the table of `MainSymbol` if the config has one, otherwise the only table
+  derived from it.
+- One type of a hierarchy can declare arrays (`arrays(...)`); types derived from it say `inherit_arrays`. Such symbols
+  are seen as `Flex<T>`, and `maxDims` in the config gives the capacities.
+
+## Threads
+
+Any thread can use a table, and it is allocated once.
+
+- Looking up a symbol that is there takes no lock: the index never grows, and an entry gets its ID (release) after its
+  symbol is written.
+- Adding a symbol takes a mutex, which only the threads that add symbols wait for.
+- A symbol doesn't change once it has an ID. `get_index_with(key, |symbol| ...)` completes a new symbol, e.g. its
+  arrays, before others can see it.
+
+`get_index()` returns `TableFull` when the table has as many symbols as its capacity.

@@ -1,2 +1,85 @@
 # nodenative-rs
-A rust version of nodenative
+
+A Rust version of the engine of [nodenative](https://github.com/nodenative/nodenative): nodes, symbols and messages,
+created from a config file, and built for low latency.
+
+```rust
+use std::cell::Cell;
+
+use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, SymbolTable, message};
+
+#[message("md.Trade", version = 1)]
+pub struct TradeMsg { price: i64, qty: u64 }
+nodenative::register_message!(TradeMsg);
+
+#[message("md.Volume", version = 1)]
+pub struct VolumeMsg { qty: u64 }
+nodenative::register_message!(VolumeMsg);
+
+/// A part of an application: gets trades, and publishes their volume
+struct VolumeNode {
+    symbols: SymbolTable<MainSymbol>,
+    total: Cell<u64>,
+    volume: Publisher<VolumeMsg>,
+}
+
+impl Node for VolumeNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Trades", Self::on_trade)?;
+        Ok(Self { symbols: ctx.symbol_table()?, total: Cell::new(0), volume: ctx.publisher("Volume", &[])? })
+    }
+}
+
+impl VolumeNode {
+    fn on_trade(&self, symbol: SymbolId, trade: &TradeMsg) {
+        self.total.set(self.total.get() + trade.qty);
+        println!("{}: {}", self.symbols.at(symbol), self.total.get());
+        let _ = self.volume.publish(symbol, &VolumeMsg { qty: self.total.get() });
+    }
+}
+nodenative::register_node!(VolumeNode);
+
+fn main() -> std::process::ExitCode {
+    # if true { return std::process::ExitCode::SUCCESS; }
+    nodenative::run() // myengine -c engine.yaml
+}
+```
+
+```yaml
+symbols:
+  - { type: main, capacity: 5000 }
+nodes:
+  - { type: FeedNode, params: { file: trades.csv } }
+  - { type: VolumeNode }
+```
+
+## Status
+
+The core of the engine, and the threads of its nodes. [doc/README.md](doc/README.md) explains how it works, lists
+what is done and what the C++ version has that is missing here, and why some things are different in Rust.
+
+## Performance
+
+The dispatcher, the ring between threads and the symbol tables, compared with the C++ version:
+[doc/benchmarks.md](doc/benchmarks.md).
+
+## Build
+
+```bash
+cargo test --workspace
+cargo run --example engine -- -c crates/nodenative/examples/engine/engine.yaml -i demo --check
+cargo bench                  # the dispatcher
+bench/compare.sh             # the same against the C++ nodenative in ../nodenative
+cargo doc --no-deps --open   # the API
+```
+
+`rust-toolchain.toml` pins the version of Rust. The oldest that works is 1.95.
+
+| Crate | Content |
+|---|---|
+| [`nodenative`](crates/nodenative) | What an application uses: re-exports the others. The sample and the benchmark. |
+| [`nodenative-core`](crates/core) | The hot path: records, messages, symbols, the dispatcher |
+| [`nodenative-macros`](crates/macros) | `#[message]`, `#[symbol]`, `#[element]` |
+| [`nodenative-config`](crates/config) | YAML and JSON with comments, each value with its location, interpolation, `serde` |
+| [`nodenative-channel`](crates/channel) | The Disruptor: a lock-free ring between threads |
+| [`nodenative-engine`](crates/engine) | The registry, nodes, their threads, the engine, and `run()` |
