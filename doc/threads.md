@@ -52,8 +52,8 @@ Disruptor node whose `messages` match the name, and whose `threads` (all without
 
 A name can be published on several threads, by several nodes or by nodes of one type. A thread that subscribes gets
 the messages of its own thread directly, and those of the others through the ring, each thread's in the order it
-published them. What a thread takes from a ring goes to its nodes only, not into the rings of that thread, so that no
-message comes twice. The threads that need it get it from the thread that published it.
+published them. What a thread takes from a ring goes to its nodes only, not into the rings of that thread nor into an
+[LVC](lvc.md), so that no message comes twice. The threads that need it get it from the thread that published it.
 
 ```text
 thread feed                                   thread strategy

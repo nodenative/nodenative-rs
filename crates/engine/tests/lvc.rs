@@ -139,11 +139,25 @@ impl ReaderNode {
     }
 }
 
+/// Counts the quotes it gets
+#[derive(Default)]
+struct CountNode {
+    quotes: Cell<u64>,
+}
+
+impl Node for CountNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Quotes", |node: &Self, _, _: &QuoteMsg| node.quotes.set(node.quotes.get() + 1))?;
+        Ok(Self::default())
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry.add_message::<QuoteMsg>().unwrap().add_message::<QuoteV2Msg>().unwrap();
     registry.add_message::<Flex<BookMsg>>().unwrap().add_message::<ThingMsg>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<ReaderNode>("Reader").unwrap();
+    registry.add_node::<CountNode>("Count").unwrap();
     registry
 }
 
@@ -236,6 +250,51 @@ fn readers_on_other_threads() {
     assert!(outside.get(SymbolId(7)).is_none(), "never published");
     assert!(outside.get(SymbolId(100)).is_none(), "beyond the table");
     engine.stop().unwrap();
+}
+
+/// Two threads publish the quotes: each writes them into the cells, with the lock of the cell, and a thread that gets
+/// the quotes of the other one from a ring doesn't write them again
+#[test]
+fn writers_on_two_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let config = "
+symbols: [{ type: main, capacity: 8 }]
+nodes:
+  - { type: Feed, name: feed-a, thread: a, params: { quotes: 10000 } }
+  - { type: Feed, name: feed-b, thread: b, params: { quotes: 10000 } }
+  - { type: Count, name: count, thread: a }
+  - { type: Disruptor, name: to-a, params: { capacity: 64, messages: [Quotes], threads: [a] } }
+  - { type: LVC, name: prices, params: { symbols: main, messages: [Quotes] } }
+";
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    let quotes = engine.lvc_reader::<QuoteV2Msg>("Quotes").unwrap();
+    engine.start().unwrap();
+    assert_eq!(
+        engine.lvc("prices").unwrap().to_string(),
+        "lvc prices (symbols main, 8 cells, 2 copies): Quotes published by feed-a, feed-b, read by engine"
+    );
+    let fed =
+        |engine: &mut Engine, feed: &str| engine.with_node(feed, |feed: &FeedNode| feed.sent.get()).unwrap();
+    let mut last = [0; SYMBOLS as usize];
+    while fed(&mut engine, "feed-a") < 10000 || fed(&mut engine, "feed-b") < 10000 {
+        for symbol in 0..SYMBOLS {
+            if let Some((version, quote)) = quotes.get(SymbolId(symbol)) {
+                assert_eq!(
+                    (quote.seq % SYMBOLS, quote.bid, quote.ask),
+                    (symbol, 10 * quote.seq as i64, quote.bid + 1)
+                );
+                assert!(version >= last[symbol as usize]);
+                last[symbol as usize] = version;
+            }
+        }
+    }
+    engine.stop().unwrap();
+    assert_eq!(engine.with_node("count", |node: &CountNode| node.quotes.get()).unwrap(), 20000);
+    // Each feed wrote each symbol 2000 times: once each
+    for symbol in 0..SYMBOLS {
+        assert_eq!(quotes.version(SymbolId(symbol)), 4000);
+    }
 }
 
 #[test]

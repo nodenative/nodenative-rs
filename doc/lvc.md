@@ -69,10 +69,11 @@ panics.
 ## How
 
 When the engine starts, the LVC creates the cells of each name that matches and has a publisher: one cell for each
-symbol of the table, each large enough for the largest message, with the capacities of its arrays. On the thread of the
-publisher, the dispatcher of the name gets a subscriber that writes each message into the cell of its symbol, before the
+symbol of the table, each large enough for the largest message, with the capacities of its arrays. On each thread that
+publishes the name, its dispatcher gets a subscriber that writes each message into the cell of its symbol, before the
 other subscribers get it. A message with arrays is compacted first: the cell has only the elements there are. A message
-for a symbol beyond the table is not kept.
+for a symbol beyond the table is not kept. A thread doesn't write the messages that come from another thread through a
+ring: their own thread wrote them.
 
 The cells are a `LastValueCache` of the [channel](../crates/channel) crate:
 
@@ -85,8 +86,9 @@ The cells are a `LastValueCache` of the [channel](../crates/channel) crate:
   compiler or for ThreadSanitizer;
 - a reader never writes: any number of them don't slow down the writer, or each other. Cells are 128 bytes apart, so
   writing one doesn't slow down the readers of another;
-- a name has one publishing thread (see [threads](threads.md#how-messages-cross)), so writers take no lock. The
-  `LastValueCache` takes one for each cell when several threads write.
+- a name published on one thread has one writer, which takes no lock. A name published on several threads has a
+  writer on each, and a writer takes the lock of the cell while it writes it: a cell never has two writers at once.
+  Writers of different symbols take different locks. Readers never lock, with any number of writers.
 
 ## Errors of the start
 
@@ -108,7 +110,6 @@ lvc prices (symbols main, 1000 cells, 2 copies): Quotes published by feed, read 
 |---|---|---|
 | `engine.addLvcSubscriber(this, "Quotes")`, then `subscriber.get<QuoteMsg>(symbol, msg)` | `ctx.lvc::<QuoteMsg>("Quotes")`, then `reader.get(symbol)` | The type is checked once, at the start, not at each read |
 | A wrong type throws at the read | The start fails | |
-| A publisher on each thread locks the cell | One publishing thread for a name | The rule of the threads: see [threads](threads.md#how-messages-cross) |
 | Cells 64 bytes apart on x86 | 128 bytes | Intel CPUs fetch lines in pairs: two cells on one pair slow each other down |
 
 The benchmarks against the C++ `LastValueCache` are in [benchmarks](benchmarks.md#lvc).

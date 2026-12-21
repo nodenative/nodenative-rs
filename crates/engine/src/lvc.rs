@@ -130,21 +130,23 @@ impl LvcNode {
         self.kept.iter().find(|kept| kept.message == message).map(|kept| &kept.cache)
     }
 
-    /// Creates the cells of a message name, with `value_size` bytes each
+    /// Creates the cells of a message name, with `value_size` bytes each, and a writer for each publishing thread.
+    /// With several, a writer takes the lock of a cell while it writes it.
     pub(crate) fn keep(
         &mut self,
         message: String,
         value_size: usize,
+        threads: usize,
         publishers: Vec<String>,
         readers: Vec<String>,
-    ) -> Result<nodenative_channel::Writer, String> {
+    ) -> Result<Vec<nodenative_channel::Writer>, String> {
         if value_size > MAX_VALUE {
             return Err(format!("message {message} of {value_size} bytes, at most 1 GiB"));
         }
-        let (cache, mut writers) =
-            LastValueCache::new(self.cells, value_size, self.copies, 1).map_err(|e| e.to_string())?;
+        let (cache, writers) =
+            LastValueCache::new(self.cells, value_size, self.copies, threads).map_err(|e| e.to_string())?;
         self.kept.push(Kept { message, cache, publishers, readers });
-        Ok(writers.remove(0))
+        Ok(writers)
     }
 }
 

@@ -238,7 +238,6 @@ fn keep(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
         for graph in kept {
             let size = graph.info.required_size(&graph.capacities);
             let size = size.expect("Local::message() checked the capacities, and the sizes are below 4 GB");
-            let thread = *graph.publishers.keys().next().expect("checked by route()");
             let publishers = graph.publishers.values().flatten().cloned().collect();
             let here = readers.iter().filter(|slot| slot.message == graph.name);
             let mut names: Vec<String> = Vec::new();
@@ -247,12 +246,17 @@ fn keep(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
                     names.push(slot.node.clone());
                 }
             }
-            let writer = engine.lvcs[at].keep(graph.name.clone(), size, publishers, names).map_err(error)?;
+            let threads = graph.publishers.len();
+            let writers =
+                engine.lvcs[at].keep(graph.name.clone(), size, threads, publishers, names).map_err(error)?;
             for slot in here {
-                let _ = slot.started.set(Started { cache: writer.cache().clone() });
+                let _ = slot.started.set(Started { cache: writers[0].cache().clone() });
             }
-            let (lvc, message) = (lvc.clone(), graph.name.clone());
-            engine.call(thread, move |local| local.add_lvc(&lvc, &message, writer))??;
+            let threads: Vec<usize> = graph.publishers.keys().copied().collect();
+            for (thread, writer) in threads.into_iter().zip(writers) {
+                let (lvc, message) = (lvc.clone(), graph.name.clone());
+                engine.call(thread, move |local| local.add_lvc(&lvc, &message, writer))??;
+            }
         }
         info!("{}", engine.lvcs[at]);
     }

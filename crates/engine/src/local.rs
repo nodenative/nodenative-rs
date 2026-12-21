@@ -317,7 +317,8 @@ impl Local {
         Ok(())
     }
 
-    /// Keeps the latest message of each symbol of a message name that nodes of this thread publish
+    /// Keeps the latest message of each symbol of a message name that nodes of this thread publish. Not those that come
+    /// from other threads: their own thread keeps them.
     pub(crate) fn add_lvc(
         &mut self,
         lvc: &str,
@@ -330,7 +331,7 @@ impl Local {
         // Messages with arrays are compacted there first
         let buffer = vec![0; if info.arrays.is_empty() { 0 } else { writer.cache().value_size() }];
         let state = RefCell::new((writer, buffer));
-        message.subscribe_raw_first(Some(lvc), move |symbol, record| {
+        message.subscribe_forward(Some(lvc), move |symbol, record| {
             // A symbol of another table
             let Some(cell) = usize::try_from(symbol.0).ok().filter(|&cell| cell < cells) else { return };
             let (writer, buffer) = &mut *state.borrow_mut();

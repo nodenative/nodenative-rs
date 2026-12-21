@@ -133,7 +133,8 @@ copy, and bounds checks on each word. A comparison takes the place of the divisi
 pointers, within cells whose size `LastValueCache::new` checked.
 
 **Several writers: the same.** They take the lock of the cell, a spin lock in both, which waits in the same way. The
-engine never does this: a message name has one publishing thread.
+engine has several writers when several threads publish a name, and they wait for each other only when they write the
+same symbol at once.
 
 The harnesses find the next cell without a division too: it took longer than a write.
 
