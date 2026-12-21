@@ -1,0 +1,24 @@
+# The config of main.rs:
+#   cargo run --example engine -- -c crates/nodenative/examples/engine/engine.yaml -i demo
+vars:
+  venue: ${env:VENUE:-XLON}          # the environment variable VENUE, XLON without
+logging:
+  level: info
+symbols:
+  - { type: main, capacity: 100 }    # MainSymbol: a name
+messages:
+  - { name: VenueStatus, type: sample.Status }
+threads:
+  - { name: venues, wait: sleep }    # spin, yield or sleep (the default)
+nodes:
+  - name: status-${arg:instance}     # -i demo: status-demo
+    type: StatusNode
+    thread: venues                   # created, run and dropped on its own thread
+    publish: { status: VenueStatus }
+    params: { venue: "${var:venue}" }
+  - name: printer                    # on the engine's thread
+    type: PrinterNode
+    subscribe: { status: VenueStatus }
+  - name: toPrinter                  # carries the statuses from the thread venues to the engine's
+    type: Disruptor
+    params: { capacity: 64, messages: [VenueStatus] }

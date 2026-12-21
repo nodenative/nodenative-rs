@@ -1,0 +1,155 @@
+//! The threads of an engine. See `doc/threads.md`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crossbeam_utils::Backoff;
+use serde::Deserialize;
+
+use crate::error::EngineError;
+use crate::local::{Local, Shared};
+
+/// What a thread does while it has nothing to do
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wait {
+    /// Looks again at once: the lowest latency. Needs a core that nothing else uses.
+    Spin,
+    /// Looks again, and after a while lets other threads run between two looks. Always uses a core.
+    Yield,
+    /// The same, and after about a millisecond sleeps for 50 microseconds at a time: a message that comes then waits
+    /// that long. Uses little of a core.
+    #[default]
+    Sleep,
+}
+
+/// Counts the turns without anything to do
+pub(crate) struct Idle {
+    wait: Wait,
+    backoff: Backoff,
+    turns: u32,
+}
+
+impl Idle {
+    pub(crate) const SLEEP: Duration = Duration::from_micros(50);
+
+    pub(crate) fn new(wait: Wait) -> Self {
+        Self { wait, backoff: Backoff::new(), turns: 0 }
+    }
+
+    #[inline(always)]
+    pub(crate) fn reset(&mut self) {
+        self.turns = 0;
+        self.backoff.reset();
+    }
+
+    #[inline]
+    pub(crate) fn wait(&mut self) {
+        match self.wait {
+            Wait::Spin => std::hint::spin_loop(),
+            Wait::Sleep if self.turns >= 1000 => thread::park_timeout(Self::SLEEP),
+            Wait::Yield | Wait::Sleep => {
+                self.turns = self.turns.saturating_add(1);
+                self.backoff.snooze();
+            }
+        }
+    }
+}
+
+type Command = Box<dyn FnOnce(&mut Local) + Send>;
+
+/// A thread of an engine, for the engine's own thread. Dropping it ends the thread, and drops its nodes there.
+pub(crate) struct Worker {
+    pub name: String,
+    /// `None` when it is dropped
+    commands: Option<Sender<Command>>,
+    /// There is a command: the thread looks at this in each turn, which costs less than looking into the channel
+    ready: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub(crate) fn spawn(name: &str, shared: Arc<Shared>, wait: Wait) -> Result<Self, EngineError> {
+        let (commands, receiver) = channel();
+        let ready = Arc::new(AtomicBool::new(false));
+        let known = ready.clone();
+        let handle = thread::Builder::new()
+            .name(name.into())
+            .spawn(move || run(shared, &receiver, &known, wait))
+            .map_err(|source| EngineError::Thread { thread: name.into(), source })?;
+        Ok(Self { name: name.into(), commands: Some(commands), ready, handle: Some(handle) })
+    }
+
+    /// Runs a function on the thread, between two turns. Nothing comes back if the thread panicked.
+    pub(crate) fn send<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Local) -> R + Send + 'static,
+    ) -> Receiver<R> {
+        let (reply, receiver) = channel();
+        let command: Command = Box::new(move |local| {
+            let _ = reply.send(f(local));
+        });
+        // Fails if the thread ended: then the reply is dropped too
+        let _ = self.commands.as_ref().expect("until the drop").send(command);
+        self.wake();
+        receiver
+    }
+
+    fn wake(&self) {
+        self.ready.store(true, Ordering::Release);
+        if let Some(handle) = &self.handle {
+            handle.thread().unpark();
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.commands = None;
+        self.wake();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join(); // a panic is in Shared::panicked
+        }
+    }
+}
+
+/// Tells the engine when the thread panics
+struct Alarm(Arc<Shared>);
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let _ = self.0.panicked.set(thread::current().name().unwrap_or_default().into());
+        }
+    }
+}
+
+fn run(shared: Arc<Shared>, commands: &Receiver<Command>, ready: &AtomicBool, wait: Wait) {
+    let _alarm = Alarm(shared.clone());
+    // Dropped before the alarm: its subscribers leave the rings, so nobody waits for this thread
+    let mut local = Local::new(shared);
+    let mut idle = Idle::new(wait);
+    loop {
+        if !local.busy() {
+            match commands.recv() {
+                Ok(command) => command(&mut local),
+                Err(_) => return,
+            }
+        } else if ready.load(Ordering::Relaxed) && ready.swap(false, Ordering::Acquire) {
+            loop {
+                match commands.try_recv() {
+                    Ok(command) => command(&mut local),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+        } else if local.turn() {
+            idle.reset();
+        } else {
+            idle.wait();
+        }
+    }
+}

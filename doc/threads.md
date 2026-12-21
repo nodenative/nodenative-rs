@@ -1,0 +1,130 @@
+# Threads
+
+The config says on which thread each node runs. Nodes talk to each other with messages in the same way on any thread:
+the code of a node doesn't change when it moves to another thread. Between two threads, a **Disruptor** node of the
+config carries the messages, in a lock-free ring.
+
+```yaml
+threads:
+  - { name: feed, wait: spin }        # optional: what the thread does when it has nothing to do
+nodes:
+  - { type: FeedNode, name: feed, thread: feed }
+  - { type: StrategyNode, name: strategy, thread: strategy }
+  - { type: ReportNode, name: report }                 # no thread: the engine's own
+  - type: Disruptor
+    name: toStrategy
+    params:
+      capacity: 1024                    # slots in the ring
+      messages: [Orders, "/Book.*/"]    # message names, or regular expressions between slashes
+```
+
+## A thread owns its nodes
+
+The engine starts a thread for each `thread` name of the nodes. A node is created on its thread, all its phases and
+handlers run there, and it is dropped there. So a node doesn't need to be `Send` or `Sync`: it can keep an `Rc` or a
+`RefCell`, as on one thread. Each thread has its own dispatcher for each message name it uses, which calls the
+subscribers of the thread.
+
+| What | Where |
+|---|---|
+| `Node::new`, `init`, `on_message_name`, the phases, the handlers, the pollers, `Drop` | the thread of the node |
+| A `Publisher`, a `Dispatcher` | the thread that created it: they are not `Send` |
+| A `SymbolTable` | any thread |
+
+The engine's own thread, `engine` in the config, has the nodes without a `thread`. It is the thread that calls
+`Engine::start()`: [`run()`](config.md#the-main) runs its nodes until a signal, an application with its own loop calls
+`engine.poll()`.
+
+The engine runs each [phase](nodes.md#phases) of every node in the order of the config, as on one thread: it sends the
+phase to the thread of the node, and waits until it returns. `engine.with_node::<N>(name, |node| ...)` runs a function
+on the thread of a node, for tests.
+
+## How messages cross
+
+At the start, once every node ran `init`, the engine looks at each message name: on which thread it is published, and
+on which threads it is subscribed. For each thread that subscribes and doesn't publish, it looks for the Disruptor node
+whose `messages` match the name, and whose `threads` (all without) has the thread. Then:
+
+- on the thread of the publisher, the Disruptor node subscribes to the name first, before the nodes: each message goes
+  into the ring, with its symbol, in the version of the name and its arrays compacted;
+- on each thread that receives, it publishes what it takes from the ring to the dispatcher of the thread, whose
+  subscribers get the message as from a publisher there, in their own version.
+
+```text
+thread feed                                   thread strategy
+FeedNode ──publish──> Dispatcher Orders ──┐
+                         └──> nodes        └──> ring toStrategy ──poll──> Dispatcher Orders ──> StrategyNode
+```
+
+The log of the start shows the route of each name:
+
+```text
+message Orders (trading.Order v1): published by feed (thread feed); subscribed by strategy (thread strategy, through toStrategy)
+disruptor toStrategy: messages Book, Orders; from feed; to strategy; 1024 slots of 168 bytes
+```
+
+The start fails, with the name of the message, the threads and the nodes, if:
+
+- a message name is published on two threads: a subscriber would get two orders of the messages;
+- no Disruptor node carries a name to a thread that subscribes it, or two do;
+- a Disruptor node carries nothing, or a name of its `threads` has no node;
+- a thread publishes into a Disruptor node and receives from it: when the ring is full, it would wait for itself. Use a
+  Disruptor node for each direction, or `threads`.
+
+### Disruptor node
+
+| Param | |
+|---|---|
+| `capacity` | slots in the ring, 2 to 2^31, rounded up to a power of 2 |
+| `messages` | message names, or regular expressions between slashes that match the whole name: `/Book.*/` matches `BookUS`, not `MyBook` |
+| `threads` | optional: carries only to these threads |
+| `fullDisruptorReport` | optional: logs when a publisher finds the ring full, with the thread it waits for (default false) |
+| `fullDisruptorInterval` | optional: at most one such log in this interval (default `10m`, `0s` every time) |
+
+A slot holds the largest message of the names it carries, with the capacities of their arrays, and the symbol. The ring
+is the one of the [channel](../crates/channel) crate:
+
+- every thread that receives gets every message, in the order of the ring, at its own pace;
+- with one publishing thread, the publisher counts its slots itself; with several, each takes its slot with a
+  compare-and-swap, and none waits for another;
+- a thread that receives takes up to a quarter of the ring at a time (256 at most), and publishers can use the slots
+  again after each batch;
+- when the ring is full, the publisher waits (it spins, then yields) for the slowest thread. Messages are never lost.
+
+`engine.disruptor(name)` gives the ring of a Disruptor node, its message names, and `full_count()`.
+
+### The stop
+
+The engine stops the pollers of the nodes, runs the publish stop phases, then lets every thread take what is in the
+rings, then runs the receive stop phases. So a node gets every message published before the stop, also those of other
+threads. Messages that threads send in a circle may go on: the engine lets each one pass each thread once.
+
+## Waiting
+
+A thread runs its turns in a loop: it takes the messages of its rings, then calls the pollers of its nodes
+(`ctx.poll(Self::read)`, see [nodes](nodes.md#pollers)). When a turn finds nothing, it waits:
+
+| `wait` | |
+|---|---|
+| `spin` | looks again at once: the lowest latency. Needs a core that nothing else uses. |
+| `yield` | the same, and after a few rounds lets other threads run between two looks. Always uses a core. |
+| `sleep` | the default: the same, and after about a millisecond without anything, sleeps 50 µs at a time. A message that comes then waits that long, and the thread uses little of a core. |
+
+A thread without rings and without pollers sleeps until the engine sends it something: a phase, a stop.
+
+## Panics
+
+A thread whose node panics ends, and drops its nodes; the rings don't wait for it anymore. `Engine::run()` returns
+`the thread strategy panicked`, and the next calls to that thread return the same error, so `run()` and `stop()` end.
+
+## Different from the C++ version
+
+| C++ | Rust | Why |
+|---|---|---|
+| A node subscribes to a Disruptor node: `engine().addDisruptorSubscriber(this, "toStrategy")`, `subscribeMsg`, `poll()` | A node subscribes to the name, the engine finds the Disruptor node | The code of a node doesn't depend on the threads |
+| One subscriber of the ring for each node | One for each thread | A message crosses once, then the dispatcher of the thread calls its nodes |
+| A Disruptor node carries all the names that match | Only those that a thread needs | A message that no other thread wants costs nothing |
+| One publisher and one subscriber use an `SpscRing` | Always the ring of slots | The slots were faster in both languages, see [benchmarks](benchmarks.md#rings) |
+| `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait }]` | There is no event loop yet. `cpu` (pinning) comes later. |
+
+Not there yet: ThrottleDisruptor, ConflatedDisruptor and LVC nodes, Disruptor nodes in shared memory.

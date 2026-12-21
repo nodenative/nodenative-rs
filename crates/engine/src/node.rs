@@ -1,0 +1,423 @@
+use std::any::Any;
+use std::collections::BTreeSet;
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nodenative_config::{Kind, Value};
+use nodenative_core::{
+    DispatchError, Dispatcher, Message, Publisher, RawRecord, Symbol, SymbolId, SymbolTable,
+};
+use parking_lot::Mutex;
+use serde::de::DeserializeOwned;
+
+use crate::error::EngineError;
+use crate::local::Local;
+
+/// The result of what a node does at the start and stop. `?` works with any error.
+pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// A part of an application that the engine creates from the config. Several nodes can have one type, each with its
+/// name and params. Nodes talk to each other only with messages.
+///
+/// ```
+/// use std::cell::Cell;
+/// use nodenative::{Node, NodeContext, NodeResult, Publisher, SymbolId, message};
+///
+/// #[message("md.Trade", version = 1)]
+/// struct TradeMsg { price: i64, qty: u64 }
+///
+/// #[message("md.Volume", version = 1)]
+/// struct VolumeMsg { qty: u64 }
+///
+/// #[derive(serde::Deserialize)]
+/// #[serde(deny_unknown_fields)]
+/// struct Params { min_qty: u64 }
+///
+/// struct VolumeNode {
+///     params: Params,
+///     total: Cell<u64>,
+///     volume: Publisher<VolumeMsg>,
+/// }
+///
+/// impl Node for VolumeNode {
+///     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+///         ctx.subscribe("Trades", Self::on_trade)?;
+///         Ok(Self { params: ctx.params()?, total: Cell::new(0), volume: ctx.publisher("Volume", &[])? })
+///     }
+/// }
+///
+/// impl VolumeNode {
+///     fn on_trade(&self, symbol: SymbolId, trade: &TradeMsg) {
+///         if trade.qty >= self.params.min_qty {
+///             self.total.set(self.total.get() + trade.qty);
+///             let _ = self.volume.publish(symbol, &VolumeMsg { qty: self.total.get() });
+///         }
+///     }
+/// }
+/// nodenative::register_node!(VolumeNode);
+/// ```
+///
+/// # Shared state
+/// A node is shared: its handlers and phases get `&self`, and its state is in a `Cell` or `RefCell`. A handler that
+/// publishes calls the handlers of other nodes, which may publish back to this node before the call returns; with
+/// `&mut self` that would be two mutable references. So don't hold a `RefCell` borrow while you publish.
+///
+/// # Threads
+/// The config says on which thread a node runs. It is created, called and dropped there, so it doesn't need to be `Send`
+/// or `Sync`, and its code is the same on any thread. See `doc/threads.md`.
+///
+/// # Phases
+/// The engine calls the phases of all its nodes, one phase after the other, in the order of the config:
+/// - start: [`new`](Self::new) and [`init`](Self::init), the dispatchers start, `pre_start_receive`, `start_receive`,
+///   `pre_start_publish`, `start_publish`
+/// - stop: `pre_stop_publish`, `stop_publish`, `pre_stop_receive`, `stop_receive`, in the reverse order of the nodes
+///
+/// So every node receives before any node publishes, and no node publishes once one stops receiving. If a phase
+/// fails, the engine stops the nodes: a node then gets the stop phases of each side (receive, publish) whose
+/// `pre_start` it was called with. The phases are not on the hot path.
+pub trait Node: Sized + 'static {
+    /// Creates the node: reads its params, and gets its publishers, subscriptions and symbol tables from the context.
+    /// They can only be made here, in [`init`](Self::init) and in [`on_message_name`](Self::on_message_name): the
+    /// context doesn't exist after the start.
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self>;
+
+    /// Called at the start, when all nodes exist
+    fn init(&self, ctx: &mut NodeContext<'_, Self>) -> NodeResult {
+        let _ = ctx;
+        Ok(())
+    }
+
+    /// A message name got its first publisher. Every node hears of every name once, those before it too, whatever the
+    /// order of the config: a node that handles any message subscribes to the name here.
+    fn on_message_name(&self, ctx: &mut NodeContext<'_, Self>, message: &Rc<Dispatcher>) -> NodeResult {
+        let _ = (ctx, message);
+        Ok(())
+    }
+
+    fn pre_start_receive(&self) -> NodeResult {
+        Ok(())
+    }
+    fn start_receive(&self) -> NodeResult {
+        Ok(())
+    }
+    fn pre_start_publish(&self) -> NodeResult {
+        Ok(())
+    }
+    fn start_publish(&self) -> NodeResult {
+        Ok(())
+    }
+    fn pre_stop_publish(&self) -> NodeResult {
+        Ok(())
+    }
+    fn stop_publish(&self) -> NodeResult {
+        Ok(())
+    }
+    fn pre_stop_receive(&self) -> NodeResult {
+        Ok(())
+    }
+    fn stop_receive(&self) -> NodeResult {
+        Ok(())
+    }
+}
+
+/// Which side of a node a role is on
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Side {
+    Publish,
+    Subscribe,
+}
+
+impl Side {
+    /// The key of the config
+    fn key(self) -> &'static str {
+        match self {
+            Side::Publish => "publish",
+            Side::Subscribe => "subscribe",
+        }
+    }
+}
+
+/// How the config describes a node
+#[derive(Debug)]
+pub struct NodeInfo {
+    /// Unique in the engine; the type if the config has no name
+    pub name: String,
+    pub node_type: String,
+    /// `None`: the engine's thread
+    pub thread: Option<String>,
+    /// The node's entry of the config
+    pub config: Value,
+    /// The roles the node asked for
+    roles: Mutex<BTreeSet<(Side, String)>>,
+}
+
+impl NodeInfo {
+    pub(crate) fn new(name: String, node_type: String, thread: Option<String>, config: Value) -> Self {
+        Self { name, node_type, thread, config, roles: Mutex::default() }
+    }
+
+    fn role(&self, side: Side, role: &str, default: Option<&str>) -> NodeResult<String> {
+        let key = side.key();
+        self.roles.lock().insert((side, role.into()));
+        if let Some(value) = self.config.get(key).and_then(|roles| roles.get(role)) {
+            let name: String = value.to()?;
+            if name.is_empty() {
+                return Err(value
+                    .error(format!("the message name of the {key} role {role} is empty"))
+                    .into());
+            }
+            return Ok(name);
+        }
+        let missing = || {
+            let at = self.config.get(key).unwrap_or(&self.config);
+            at.error(format!(
+                "no message name for the {key} role {role}: give it in {key}: {{ {role}: <name> }}"
+            ))
+        };
+        Ok(default.ok_or_else(missing)?.into())
+    }
+
+    /// A role of the config that the node didn't ask for is a typo
+    pub(crate) fn check_roles(&self) -> NodeResult {
+        for side in [Side::Publish, Side::Subscribe] {
+            let key = side.key();
+            let Some(roles) = self.config.get(key) else { continue };
+            let Kind::Map(entries) = &roles.kind else {
+                let found = roles.kind_name();
+                return Err(roles
+                    .error(format!("{key} is a map from roles to message names, found {found}"))
+                    .into());
+            };
+            for entry in entries {
+                if !self.roles.lock().contains(&(side, entry.key.clone())) {
+                    let error = format!("a node of type {} has no {key} role {}", self.node_type, entry.key);
+                    return Err(entry.value.error(error).into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+type Binding<N> = Box<dyn FnOnce(&Rc<N>, &mut Local) -> Result<(), DispatchError>>;
+
+/// What a node of type `N` can ask while it is created: its config, publishers, subscriptions and symbol tables
+pub struct NodeContext<'a, N> {
+    local: &'a mut Local,
+    info: &'a Arc<NodeInfo>,
+    /// The subscriptions and pollers, made when the node exists
+    bindings: Vec<Binding<N>>,
+}
+
+impl<N: Node> NodeContext<'_, N> {
+    pub fn name(&self) -> &str {
+        &self.info.name
+    }
+
+    /// The node's entry of the config. The node can keep it.
+    pub fn info(&self) -> &Arc<NodeInfo> {
+        self.info
+    }
+
+    /// The `params` of the node. Errors have the location of the wrong value; add
+    /// `#[serde(deny_unknown_fields)]` to refuse unknown ones.
+    pub fn params<P: DeserializeOwned>(&self) -> NodeResult<P> {
+        let none = Value::new(Kind::Null, self.info.config.location.clone());
+        Ok(self.info.config.get("params").unwrap_or(&none).to()?)
+    }
+
+    /// The message name the config gives to a role of the node, so that nodes of one type can publish different names:
+    /// `publish: { book: BookUS }`. Without it the default; without default, an error.
+    pub fn publish_name<'d>(&self, role: &str, default: impl Into<Option<&'d str>>) -> NodeResult<String> {
+        self.info.role(Side::Publish, role, default.into())
+    }
+
+    /// The same for a name the node subscribes: `subscribe: { trades: TradesUS }`
+    pub fn subscribe_name<'d>(&self, role: &str, default: impl Into<Option<&'d str>>) -> NodeResult<String> {
+        self.info.role(Side::Subscribe, role, default.into())
+    }
+
+    /// The publisher of a message name, with the capacities of its arrays this node needs, one for each (none for a
+    /// message without arrays, or to leave them to the config). The first node of a name creates it.
+    pub fn publisher<M: Message + ?Sized>(
+        &mut self,
+        name: &str,
+        capacities: &[u32],
+    ) -> NodeResult<Publisher<M>> {
+        let dispatcher = self.local.message(name, M::INFO, capacities)?;
+        let publisher = dispatcher.publisher::<M>(Some(&self.info.name))?;
+        self.local.shared.announce(name);
+        Ok(publisher)
+    }
+
+    /// Calls a method of the node for each message of a name: `ctx.subscribe("Trades", Self::on_trade)`, or a closure
+    /// `|node, symbol, trade| ...`. A subscriber can come before the publishers. If they are on another thread, a
+    /// `Disruptor` node of the config brings the messages.
+    pub fn subscribe<M, F>(&mut self, name: &str, handler: F) -> NodeResult
+    where
+        M: Message + ?Sized,
+        F: Fn(&N, SymbolId, &M) + 'static,
+    {
+        let dispatcher = self.local.message(name, M::INFO, &[])?;
+        dispatcher.check(M::INFO, Some(&self.info.name))?;
+        let info = self.info.clone();
+        self.bindings.push(Box::new(move |node, _| {
+            let node = node.clone();
+            let handler = move |symbol: SymbolId, message: &M| handler(&node, symbol, message);
+            dispatcher.subscribe(Some(&info.name), handler)
+        }));
+        Ok(())
+    }
+
+    /// Calls a method of the node with the bytes of each message, in the version of the dispatcher: for a node that
+    /// handles any type, in [`Node::on_message_name`]
+    pub fn subscribe_raw<F>(&mut self, message: &Rc<Dispatcher>, handler: F) -> NodeResult
+    where
+        F: Fn(&N, SymbolId, RawRecord<'_>) + 'static,
+    {
+        message.check(message.info(), Some(&self.info.name))?;
+        let (dispatcher, info) = (message.clone(), self.info.clone());
+        self.bindings.push(Box::new(move |node, _| {
+            let node = node.clone();
+            dispatcher.subscribe_raw(Some(&info.name), move |symbol, message| handler(&node, symbol, message))
+        }));
+        Ok(())
+    }
+
+    /// The table of a symbol type of the config, or the only one of a type derived from it
+    pub fn symbol_table<S: Symbol + ?Sized>(&self) -> NodeResult<SymbolTable<S>> {
+        self.local.shared.symbol_table().map_err(Into::into)
+    }
+
+    /// Calls a method of the node again and again on its thread, from the end of the start until the stop, e.g. to read
+    /// a socket: `ctx.poll(Self::read)`. It returns whether it did something: if nothing on the thread did, the thread
+    /// waits as the config says. It must not block: messages for the nodes of the thread wait meanwhile.
+    pub fn poll<F>(&mut self, poll: F)
+    where
+        F: Fn(&N) -> bool + 'static,
+    {
+        self.bindings.push(Box::new(move |node, local| {
+            let node = node.clone();
+            local.pollers.push(Box::new(move || poll(&node)));
+            Ok(())
+        }));
+    }
+}
+
+impl<N> fmt::Debug for NodeContext<'_, N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NodeContext({})", self.info.name)
+    }
+}
+
+/// The phases after the dispatchers started
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Phase {
+    PreStartReceive,
+    StartReceive,
+    PreStartPublish,
+    StartPublish,
+    PreStopPublish,
+    StopPublish,
+    PreStopReceive,
+    StopReceive,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Phase::PreStartReceive => "pre_start_receive",
+            Phase::StartReceive => "start_receive",
+            Phase::PreStartPublish => "pre_start_publish",
+            Phase::StartPublish => "start_publish",
+            Phase::PreStopPublish => "pre_stop_publish",
+            Phase::StopPublish => "stop_publish",
+            Phase::PreStopReceive => "pre_stop_receive",
+            Phase::StopReceive => "stop_receive",
+        }
+    }
+}
+
+/// A node of any type, for the engine
+pub(crate) trait AnyNode {
+    fn init(&self, local: &mut Local) -> Result<(), EngineError>;
+    fn on_message_name(&self, local: &mut Local, message: &Rc<Dispatcher>) -> Result<(), EngineError>;
+    fn phase(&self, phase: Phase) -> Result<(), EngineError>;
+    /// An `Rc<N>`
+    fn node(&self) -> Rc<dyn Any>;
+}
+
+struct NodeCell<N> {
+    info: Arc<NodeInfo>,
+    node: Rc<N>,
+}
+
+pub(crate) fn node_error(
+    info: &NodeInfo,
+    phase: &'static str,
+) -> impl FnOnce(Box<dyn std::error::Error + Send + Sync>) -> EngineError {
+    let node = info.name.clone();
+    move |source| EngineError::Node { node, phase, source }
+}
+
+/// Creates a node, and subscribes it
+pub(crate) fn create<N: Node>(
+    local: &mut Local,
+    info: Arc<NodeInfo>,
+    new: impl Fn(&mut NodeContext<'_, N>) -> NodeResult<N>,
+) -> Result<Rc<dyn AnyNode>, EngineError> {
+    let mut ctx = NodeContext { local, info: &info, bindings: Vec::new() };
+    let node = Rc::new(new(&mut ctx).map_err(node_error(&info, "new"))?);
+    let NodeContext { local, bindings, .. } = ctx;
+    for bind in bindings {
+        bind(&node, local)?;
+    }
+    Ok(Rc::new(NodeCell { info, node }))
+}
+
+impl<N: Node> NodeCell<N> {
+    fn with_context(
+        &self,
+        local: &mut Local,
+        phase: &'static str,
+        f: impl FnOnce(&N, &mut NodeContext<'_, N>) -> NodeResult,
+    ) -> Result<(), EngineError> {
+        let mut ctx = NodeContext { local, info: &self.info, bindings: Vec::new() };
+        f(&self.node, &mut ctx).map_err(node_error(&self.info, phase))?;
+        let NodeContext { local, bindings, .. } = ctx;
+        for bind in bindings {
+            bind(&self.node, local)?;
+        }
+        Ok(())
+    }
+}
+
+impl<N: Node> AnyNode for NodeCell<N> {
+    fn init(&self, local: &mut Local) -> Result<(), EngineError> {
+        self.with_context(local, "init", |node, ctx| node.init(ctx))
+    }
+
+    fn on_message_name(&self, local: &mut Local, message: &Rc<Dispatcher>) -> Result<(), EngineError> {
+        self.with_context(local, "on_message_name", |node, ctx| node.on_message_name(ctx, message))
+    }
+
+    fn phase(&self, phase: Phase) -> Result<(), EngineError> {
+        let node = &*self.node;
+        let result = match phase {
+            Phase::PreStartReceive => node.pre_start_receive(),
+            Phase::StartReceive => node.start_receive(),
+            Phase::PreStartPublish => node.pre_start_publish(),
+            Phase::StartPublish => node.start_publish(),
+            Phase::PreStopPublish => node.pre_stop_publish(),
+            Phase::StopPublish => node.stop_publish(),
+            Phase::PreStopReceive => node.pre_stop_receive(),
+            Phase::StopReceive => node.stop_receive(),
+        };
+        result.map_err(node_error(&self.info, phase.name()))
+    }
+
+    fn node(&self) -> Rc<dyn Any> {
+        self.node.clone()
+    }
+}
