@@ -207,7 +207,7 @@ fn threads() {
         let mut ids = vec![SymbolId::UNDEFINED; NAMES];
         go.wait();
         for i in 0..NAMES {
-            let n = if thread % 2 == 0 { i } else { NAMES - 1 - i }; // half the threads from the end
+            let n = if thread.is_multiple_of(2) { i } else { NAMES - 1 - i }; // half the threads from the end
             ids[n] = table.get_index(&name(&format!("S{n}"))).unwrap();
             // What another thread added is complete
             let other = format!("S{}", n * 7 % NAMES);
