@@ -1,5 +1,13 @@
 # Benchmarks
 
+Components of the Rust and the C++ nodenative, with the same cases and the same harness in both languages:
+
+- [Dispatcher](#dispatcher): one `publish()` to the subscribers of a thread
+- [Rings](#rings): a frame between threads through a Disruptor
+- [Symbols](#symbols): finding and adding symbols in a table
+
+## Dispatcher
+
 The time of one `publish()`, in ns, from the publisher's call until all handlers returned. Each handler adds a field of
 the message to a counter of its node.
 
@@ -23,7 +31,7 @@ smaller differences mean nothing. All values: [bench/results](../bench/results).
   and `codegen-units = 1`. A profile is not inherited from a dependency: an application sets it in its own
   `Cargo.toml`.
 
-## What it says
+### What it says
 
 **Publishing costs the same in both.** The two do the same work: load the route, and call a function pointer for each
 subscriber. Which one is ahead changes with the case and the compiler flags, mostly by less than the noise.
@@ -36,7 +44,7 @@ doesn't grow with the number of levels.
 got larger, C++ calls `memcpy` and `memset` for each one. Here the array is zeroed once, and the elements are copied by
 a loop made for their size (`crates/core/src/record/convert.rs`). The C++ version could do the same.
 
-## Instructions
+### Instructions
 
 They don't depend on the load of the machine. For one `publish()` with the loop of the benchmark:
 
@@ -51,17 +59,72 @@ They don't depend on the load of the machine. For one `publish()` with the loop 
 | book of 10 levels, 1 subscriber | 163 | 164 | 185 | 199 |
 | book v1, a v1 and a v2 subscriber (copy) | 997 | 974 | 905 | 924 |
 
+## Rings
+
+The time of a frame of 32 bytes through a ring of 1024 slots, in ns. The sizes and the cases are the same in both, and
+so is the code around the ring: [ring.rs](../crates/channel/benches/ring.rs) and [ring.cpp](../bench/cpp/ring.cpp).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| publish and poll on 1 thread, 1 by 1 | 11.3 | 10.2 | 8.7 | 8.7 |
+| publish and poll on 1 thread, 100 by 100 | 10.2 | 8.1 | 7.1 | 7.4 |
+| round trip between 2 threads | 244 | 237 | 133 | 134 |
+| 1 publisher, 1 subscriber | 42.6 | 43.2 | 10.6 | 10.3 |
+| 1 publisher, 3 subscribers | 28.3 | 26.0 | 20.8 | 19.5 |
+| 3 publishers, 1 subscriber | 70.5 | 71.6 | 59.4 | 62.2 |
+
+The first two cases run on one thread: the instructions alone. The round trip sends a frame to another thread, which
+sends one back: twice the latency, as the spinning reader sees it. The last three give the time of a frame while every
+thread runs as fast as it can.
+
+Median of 5 rounds, 2026-12-21, on the same machine with nodenative at `b7aaf9b`. The machine was not quiet (load 4 to
+6, from other builds): rounds hit by them were up to 5 times slower, which the median of the rounds leaves out. The
+other rounds differ by about 10%.
+
+### What it says
+
+**One publisher and one subscriber: the C++ engine doesn't use its Disruptor.** For one publisher and one subscriber,
+C++ `Disruptor::start()` picks its `SpscRing`, a ring of bytes with a head and a tail, and that ring is what the table
+measures there. Forced to use its slots (`start(memory)`, in a copy of the benchmark), the C++ Disruptor takes about 18
+ns for 1→1 and 140 ns for the round trip: the slots are faster than the SpscRing, in C++ too. The ring of bytes moves
+two counters between the cores, which share the cache line of each; a slot carries its own sequence, so the subscriber
+reads the frame and the proof that it is there in one line. That is why this crate has no SpscRing.
+
+**Several threads: the same design, close times.** Rust is 10 to 25% faster with 3 subscribers or 3 publishers. Both
+cache the position of the slowest subscriber, and publishers of several threads claim with a compare-and-swap.
+Subscribers here store their position once per poll, not once per frame.
+
+**On one thread, the difference is a few instructions.** The two rings do the same work for a frame.
+
+## Symbols
+
+The time of one operation of a table of symbols with room for 16384, in ns: [symbols.rs](../crates/core/benches/symbols.rs)
+and [symbols.cpp](../bench/cpp/symbols.cpp).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| find, 10000 symbols | 39.2 | 40.3 | 37.1 | 33.4 |
+| find a symbol that is not there | 25.4 | 25.8 | 20.0 | 16.1 |
+| get_index of a symbol that is there | 47.4 | 38.8 | 37.6 | 33.0 |
+| get_index of a new symbol | 39.2 | 36.2 | 32.9 | 29.2 |
+| find on 4 threads at once | 48.1 | 42.6 | 40.5 | 35.9 |
+
+The same run as the rings. Both hash the key and probe an open-addressing index; Rust hashes with
+[foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once show that readers don't slow each other
+down, in both.
+
 ## Run it
 
 ```bash
 cargo bench                               # Rust only
 bench/compare.sh 7 bench/results/mine.tsv # both: 7 rounds
+BENCHES=ring bench/compare.sh             # only the rings: dispatcher, ring, symbols
 ```
 
 `bench/compare.sh` needs the sources of nodenative in `../nodenative`, or `NODENATIVE=folder`, and the headers of
 OpenSSL, `OPENSSL_ROOT_DIR=folder` if it doesn't find them. It refuses to run when the machine is busy: on a laptop,
 other programs also lower the speed of the CPU. `CASE=book` runs only the cases with this text.
 
-The harness is the same code in both languages: [dispatcher.rs](../crates/nodenative/benches/dispatcher.rs) and
+The harness is the same code in both languages, e.g. [dispatcher.rs](../crates/nodenative/benches/dispatcher.rs) and
 [dispatcher.cpp](../bench/cpp/dispatcher.cpp). It measures batches of calls, so a p99 in the results is the one of
 batches, not of single calls.

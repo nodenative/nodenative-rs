@@ -1,0 +1,381 @@
+bench	program	case	fastest	median	p99
+dispatcher	cpp-lto	order, no subscriber	2.98	3.54	4.03
+dispatcher	cpp-lto	order, 1 subscriber	4.56	4.75	6.42
+dispatcher	cpp-lto	order, 4 subscribers	9.88	10.77	26.26
+dispatcher	cpp-lto	order, 16 subscribers	25.14	27.06	50.81
+dispatcher	cpp-lto	order through a chain of 3 nodes	16.47	16.86	28.53
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	11.96	12.52	19.67
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	10.27	10.76	23.47
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	83.66	93.54	145.57
+dispatcher	rust	order, no subscriber	2.18	2.18	3.79
+dispatcher	rust	order, 1 subscriber	4.04	4.43	5.05
+dispatcher	rust	order, 4 subscribers	8.32	9.32	18.02
+dispatcher	rust	order, 16 subscribers	27.42	30.82	56.14
+dispatcher	rust	order through a chain of 3 nodes	13.29	14.27	21.40
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.62	16.91	20.50
+dispatcher	rust	book of 10 levels, 1 subscriber	12.25	12.80	16.20
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	59.29	66.49	88.18
+dispatcher	rust-lto	order, no subscriber	2.18	2.18	4.99
+dispatcher	rust-lto	order, 1 subscriber	4.03	4.13	6.73
+dispatcher	rust-lto	order, 4 subscribers	8.25	8.63	18.92
+dispatcher	rust-lto	order, 16 subscribers	24.19	25.93	32.22
+dispatcher	rust-lto	order through a chain of 3 nodes	13.76	15.10	31.91
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	15.27	15.51	28.99
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.22	14.80	20.28
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	59.12	66.77	100.38
+dispatcher	cpp	order, no subscriber	3.57	3.57	5.94
+dispatcher	cpp	order, 1 subscriber	4.68	4.96	10.68
+dispatcher	cpp	order, 4 subscribers	8.07	8.72	16.36
+dispatcher	cpp	order, 16 subscribers	22.44	24.34	36.89
+dispatcher	cpp	order through a chain of 3 nodes	12.77	13.62	20.05
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.26	13.82	25.59
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.03	11.28	21.49
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	80.83	93.46	140.56
+ring	cpp-lto	publish and poll on 1 thread, 1 by 1	9.16	10.26	12.16
+ring	cpp-lto	publish and poll on 1 thread, 100 by 100	7.89	8.12	9.59
+ring	cpp-lto	round trip between 2 threads	208.39	237.05	297.53
+ring	cpp-lto	1 publisher, 1 subscriber	34.53	43.16	54.12
+ring	cpp-lto	1 publisher, 3 subscribers	19.78	23.93	32.42
+ring	cpp-lto	3 publishers, 1 subscriber	61.34	67.39	79.72
+ring	rust	publish and poll on 1 thread, 1 by 1	7.73	8.66	12.75
+ring	rust	publish and poll on 1 thread, 100 by 100	6.66	6.84	9.28
+ring	rust	round trip between 2 threads	116.35	124.89	154.92
+ring	rust	1 publisher, 1 subscriber	6.49	11.01	14.13
+ring	rust	1 publisher, 3 subscribers	17.92	22.97	27.52
+ring	rust	3 publishers, 1 subscriber	38.28	60.37	71.36
+ring	rust-lto	publish and poll on 1 thread, 1 by 1	8.13	8.72	11.71
+ring	rust-lto	publish and poll on 1 thread, 100 by 100	7.02	8.70	12.43
+ring	rust-lto	round trip between 2 threads	120.32	130.38	143.03
+ring	rust-lto	1 publisher, 1 subscriber	5.91	10.26	14.99
+ring	rust-lto	1 publisher, 3 subscribers	15.75	19.27	28.64
+ring	rust-lto	3 publishers, 1 subscriber	36.75	51.63	73.79
+ring	cpp	publish and poll on 1 thread, 1 by 1	10.24	11.44	12.44
+ring	cpp	publish and poll on 1 thread, 100 by 100	8.94	9.14	9.74
+ring	cpp	round trip between 2 threads	210.53	243.74	342.30
+ring	cpp	1 publisher, 1 subscriber	28.84	41.71	56.59
+ring	cpp	1 publisher, 3 subscribers	23.90	28.25	39.50
+ring	cpp	3 publishers, 1 subscriber	60.96	66.00	76.41
+symbols	cpp-lto	find, 10000 symbols	36.78	38.65	55.42
+symbols	cpp-lto	find a symbol that is not there	24.22	24.36	36.69
+symbols	cpp-lto	get_index of a symbol that is there	36.20	37.27	68.43
+symbols	cpp-lto	get_index of a new symbol	33.83	36.17	87.07
+symbols	cpp-lto	find on 4 threads at once	38.98	42.63	56.89
+symbols	rust	find, 10000 symbols	33.59	35.67	43.04
+symbols	rust	find a symbol that is not there	18.27	20.03	33.22
+symbols	rust	get_index of a symbol that is there	35.09	37.59	69.00
+symbols	rust	get_index of a new symbol	32.10	32.93	36.74
+symbols	rust	find on 4 threads at once	34.75	38.30	53.43
+symbols	rust-lto	find, 10000 symbols	29.86	33.38	37.88
+symbols	rust-lto	find a symbol that is not there	15.34	16.10	17.59
+symbols	rust-lto	get_index of a symbol that is there	31.18	33.44	51.49
+symbols	rust-lto	get_index of a new symbol	26.25	29.22	40.75
+symbols	rust-lto	find on 4 threads at once	29.94	33.59	43.66
+symbols	cpp	find, 10000 symbols	37.81	38.80	47.77
+symbols	cpp	find a symbol that is not there	23.82	24.46	33.33
+symbols	cpp	get_index of a symbol that is there	37.17	38.96	50.64
+symbols	cpp	get_index of a new symbol	38.18	38.54	65.41
+symbols	cpp	find on 4 threads at once	39.84	45.07	56.72
+dispatcher	rust	order, no subscriber	2.28	2.45	3.25
+dispatcher	rust	order, 1 subscriber	5.02	5.04	5.90
+dispatcher	rust	order, 4 subscribers	10.37	10.69	11.77
+dispatcher	rust	order, 16 subscribers	28.48	31.82	57.73
+dispatcher	rust	order through a chain of 3 nodes	13.61	14.33	19.05
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.14	16.73	34.90
+dispatcher	rust	book of 10 levels, 1 subscriber	11.87	12.98	19.93
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	59.68	74.92	84.40
+dispatcher	rust-lto	order, no subscriber	2.13	2.14	4.99
+dispatcher	rust-lto	order, 1 subscriber	4.01	4.02	7.89
+dispatcher	rust-lto	order, 4 subscribers	9.07	9.54	10.42
+dispatcher	rust-lto	order, 16 subscribers	23.81	28.04	39.24
+dispatcher	rust-lto	order through a chain of 3 nodes	13.46	14.40	27.12
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	14.26	17.22	30.05
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	14.56	15.29	16.86
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	57.97	64.45	76.22
+dispatcher	cpp	order, no subscriber	3.49	3.73	5.55
+dispatcher	cpp	order, 1 subscriber	4.53	5.25	6.94
+dispatcher	cpp	order, 4 subscribers	7.89	8.96	14.15
+dispatcher	cpp	order, 16 subscribers	24.85	25.63	27.83
+dispatcher	cpp	order through a chain of 3 nodes	12.77	14.66	28.84
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	14.61	15.29	17.29
+dispatcher	cpp	book of 10 levels, 1 subscriber	11.00	11.64	14.09
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	85.14	99.91	112.29
+dispatcher	cpp-lto	order, no subscriber	2.79	2.85	7.17
+dispatcher	cpp-lto	order, 1 subscriber	4.46	4.92	5.80
+dispatcher	cpp-lto	order, 4 subscribers	10.27	11.02	12.81
+dispatcher	cpp-lto	order, 16 subscribers	24.05	27.65	50.08
+dispatcher	cpp-lto	order through a chain of 3 nodes	15.77	17.66	22.91
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	11.52	13.39	18.75
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	11.48	11.78	12.70
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	85.68	97.86	145.69
+ring	rust	publish and poll on 1 thread, 1 by 1	7.75	8.87	10.92
+ring	rust	publish and poll on 1 thread, 100 by 100	6.66	7.33	8.34
+ring	rust	round trip between 2 threads	121.79	131.52	156.07
+ring	rust	1 publisher, 1 subscriber	7.11	9.85	15.34
+ring	rust	1 publisher, 3 subscribers	17.93	20.79	26.27
+ring	rust	3 publishers, 1 subscriber	41.34	59.39	72.09
+ring	rust-lto	publish and poll on 1 thread, 1 by 1	7.92	8.73	10.39
+ring	rust-lto	publish and poll on 1 thread, 100 by 100	7.18	7.38	9.43
+ring	rust-lto	round trip between 2 threads	119.78	125.87	144.90
+ring	rust-lto	1 publisher, 1 subscriber	5.72	9.93	14.56
+ring	rust-lto	1 publisher, 3 subscribers	13.63	18.64	24.53
+ring	rust-lto	3 publishers, 1 subscriber	39.39	62.15	70.02
+ring	cpp	publish and poll on 1 thread, 1 by 1	10.69	11.03	12.47
+ring	cpp	publish and poll on 1 thread, 100 by 100	9.71	10.19	17.92
+ring	cpp	round trip between 2 threads	204.11	231.06	339.86
+ring	cpp	1 publisher, 1 subscriber	28.43	42.55	61.36
+ring	cpp	1 publisher, 3 subscribers	23.20	27.08	36.58
+ring	cpp	3 publishers, 1 subscriber	65.19	71.07	84.35
+ring	cpp-lto	publish and poll on 1 thread, 1 by 1	8.96	10.00	13.90
+ring	cpp-lto	publish and poll on 1 thread, 100 by 100	7.33	7.52	9.59
+ring	cpp-lto	round trip between 2 threads	217.08	266.18	20010.49
+ring	cpp-lto	1 publisher, 1 subscriber	39.88	183.61	253.42
+ring	cpp-lto	1 publisher, 3 subscribers	108.59	123.89	164.04
+ring	cpp-lto	3 publishers, 1 subscriber	325.85	350.42	369.55
+symbols	rust	find, 10000 symbols	183.40	186.99	207.90
+symbols	rust	find a symbol that is not there	104.12	106.58	117.79
+symbols	rust	get_index of a symbol that is there	189.37	193.59	215.88
+symbols	rust	get_index of a new symbol	167.18	169.26	281.07
+symbols	rust	find on 4 threads at once	185.70	193.01	254.52
+symbols	rust-lto	find, 10000 symbols	162.02	163.94	191.90
+symbols	rust-lto	find a symbol that is not there	81.75	82.72	89.07
+symbols	rust-lto	get_index of a symbol that is there	169.14	172.00	214.09
+symbols	rust-lto	get_index of a new symbol	146.45	147.11	149.00
+symbols	rust-lto	find on 4 threads at once	163.36	171.65	195.38
+symbols	cpp	find, 10000 symbols	206.41	207.78	312.02
+symbols	cpp	find a symbol that is not there	132.79	134.00	137.33
+symbols	cpp	get_index of a symbol that is there	206.93	207.70	212.58
+symbols	cpp	get_index of a new symbol	203.67	205.02	234.03
+symbols	cpp	find on 4 threads at once	210.29	216.25	289.40
+symbols	cpp-lto	find, 10000 symbols	45.19	163.96	924.05
+symbols	cpp-lto	find a symbol that is not there	24.72	33.98	134.42
+symbols	cpp-lto	get_index of a symbol that is there	45.36	60.67	91.61
+symbols	cpp-lto	get_index of a new symbol	42.51	64.89	3744.01
+symbols	cpp-lto	find on 4 threads at once	39.91	48.00	63.50
+dispatcher	rust-lto	order, no subscriber	2.39	2.39	5.33
+dispatcher	rust-lto	order, 1 subscriber	4.30	4.31	12.52
+dispatcher	rust-lto	order, 4 subscribers	9.29	10.32	17.98
+dispatcher	rust-lto	order, 16 subscribers	27.08	31.07	65.77
+dispatcher	rust-lto	order through a chain of 3 nodes	14.74	14.76	33.01
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	14.58	15.28	38.03
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.91	14.80	46.69
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	63.47	83.49	190.64
+dispatcher	cpp	order, no subscriber	4.46	4.49	10.51
+dispatcher	cpp	order, 1 subscriber	5.91	9.87	61.65
+dispatcher	cpp	order, 4 subscribers	10.34	15.07	28.70
+dispatcher	cpp	order, 16 subscribers	28.44	30.50	50.71
+dispatcher	cpp	order through a chain of 3 nodes	16.22	16.94	30.33
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	16.71	17.62	28.68
+dispatcher	cpp	book of 10 levels, 1 subscriber	12.53	12.99	28.52
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	101.78	123.48	166.07
+dispatcher	cpp-lto	order, no subscriber	3.54	3.55	6.66
+dispatcher	cpp-lto	order, 1 subscriber	5.43	5.65	9.64
+dispatcher	cpp-lto	order, 4 subscribers	12.81	16.85	26.81
+dispatcher	cpp-lto	order, 16 subscribers	26.97	31.04	55.30
+dispatcher	cpp-lto	order through a chain of 3 nodes	17.60	19.81	37.55
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	12.89	14.93	25.28
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	11.14	11.23	23.61
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	89.11	104.73	192.99
+dispatcher	rust	order, no subscriber	2.39	2.39	5.50
+dispatcher	rust	order, 1 subscriber	4.78	4.80	11.50
+dispatcher	rust	order, 4 subscribers	9.85	11.23	22.75
+dispatcher	rust	order, 16 subscribers	27.40	36.02	73.51
+dispatcher	rust	order through a chain of 3 nodes	13.61	16.77	69.90
+dispatcher	rust	order v1 to a v2 subscriber (copy)	18.82	20.15	60.47
+dispatcher	rust	book of 10 levels, 1 subscriber	12.45	14.78	31.14
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	64.60	87.01	264.29
+ring	rust-lto	publish and poll on 1 thread, 1 by 1	8.68	10.69	17.94
+ring	rust-lto	publish and poll on 1 thread, 100 by 100	7.50	8.54	11.52
+ring	rust-lto	round trip between 2 threads	141.68	163.55	561.26
+ring	rust-lto	1 publisher, 1 subscriber	8.13	11.49	16.15
+ring	rust-lto	1 publisher, 3 subscribers	17.08	20.94	24.82
+ring	rust-lto	3 publishers, 1 subscriber	37.78	58.24	69.94
+ring	cpp	publish and poll on 1 thread, 1 by 1	11.78	13.75	20.00
+ring	cpp	publish and poll on 1 thread, 100 by 100	9.12	10.80	14.21
+ring	cpp	round trip between 2 threads	219.42	249.23	351.45
+ring	cpp	1 publisher, 1 subscriber	38.01	43.41	54.37
+ring	cpp	1 publisher, 3 subscribers	23.54	27.45	35.19
+ring	cpp	3 publishers, 1 subscriber	65.56	70.31	81.30
+ring	cpp-lto	publish and poll on 1 thread, 1 by 1	9.37	10.28	15.54
+ring	cpp-lto	publish and poll on 1 thread, 100 by 100	8.64	9.56	16.92
+ring	cpp-lto	round trip between 2 threads	218.46	240.64	353.89
+ring	cpp-lto	1 publisher, 1 subscriber	37.55	43.72	51.30
+ring	cpp-lto	1 publisher, 3 subscribers	20.18	24.92	33.15
+ring	cpp-lto	3 publishers, 1 subscriber	65.96	71.64	82.07
+ring	rust	publish and poll on 1 thread, 1 by 1	7.74	8.41	13.52
+ring	rust	publish and poll on 1 thread, 100 by 100	6.88	7.05	10.13
+ring	rust	round trip between 2 threads	119.37	135.23	178.55
+ring	rust	1 publisher, 1 subscriber	7.62	10.60	14.88
+ring	rust	1 publisher, 3 subscribers	15.93	19.32	29.41
+ring	rust	3 publishers, 1 subscriber	44.21	58.17	77.78
+symbols	rust-lto	find, 10000 symbols	29.63	31.29	40.81
+symbols	rust-lto	find a symbol that is not there	14.87	15.00	26.65
+symbols	rust-lto	get_index of a symbol that is there	30.71	32.39	44.96
+symbols	rust-lto	get_index of a new symbol	32.64	33.00	60.77
+symbols	rust-lto	find on 4 threads at once	31.25	38.92	58.53
+symbols	cpp	find, 10000 symbols	46.45	47.66	108.29
+symbols	cpp	find a symbol that is not there	29.92	30.50	42.60
+symbols	cpp	get_index of a symbol that is there	46.93	63.76	77.25
+symbols	cpp	get_index of a new symbol	45.87	47.31	69.84
+symbols	cpp	find on 4 threads at once	40.82	48.05	63.74
+symbols	cpp-lto	find, 10000 symbols	38.59	45.27	74.30
+symbols	cpp-lto	find a symbol that is not there	25.50	25.78	47.59
+symbols	cpp-lto	get_index of a symbol that is there	39.72	47.09	55.07
+symbols	cpp-lto	get_index of a new symbol	42.77	44.41	52.50
+symbols	cpp-lto	find on 4 threads at once	44.30	59.10	64.81
+symbols	rust	find, 10000 symbols	41.70	42.45	70.71
+symbols	rust	find a symbol that is not there	23.29	23.65	30.15
+symbols	rust	get_index of a symbol that is there	41.97	43.75	49.38
+symbols	rust	get_index of a new symbol	37.31	37.49	67.37
+symbols	rust	find on 4 threads at once	36.23	42.93	58.67
+dispatcher	cpp	order, no subscriber	3.82	4.46	9.66
+dispatcher	cpp	order, 1 subscriber	5.01	5.92	7.68
+dispatcher	cpp	order, 4 subscribers	8.24	8.85	14.72
+dispatcher	cpp	order, 16 subscribers	22.39	22.97	39.55
+dispatcher	cpp	order through a chain of 3 nodes	12.76	13.65	28.83
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.67	14.13	20.76
+dispatcher	cpp	book of 10 levels, 1 subscriber	9.81	10.25	18.54
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	83.21	91.45	132.17
+dispatcher	cpp-lto	order, no subscriber	2.85	2.85	7.86
+dispatcher	cpp-lto	order, 1 subscriber	4.56	4.58	11.68
+dispatcher	cpp-lto	order, 4 subscribers	9.56	10.32	21.01
+dispatcher	cpp-lto	order, 16 subscribers	24.63	25.42	39.12
+dispatcher	cpp-lto	order through a chain of 3 nodes	16.40	16.42	31.58
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	11.72	12.29	26.63
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	10.39	10.46	19.06
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	86.26	94.88	163.37
+dispatcher	rust	order, no subscriber	2.18	2.28	2.94
+dispatcher	rust	order, 1 subscriber	4.56	4.57	5.86
+dispatcher	rust	order, 4 subscribers	10.05	10.81	21.54
+dispatcher	rust	order, 16 subscribers	26.23	27.40	41.32
+dispatcher	rust	order through a chain of 3 nodes	13.00	13.32	24.24
+dispatcher	rust	order v1 to a v2 subscriber (copy)	14.60	15.71	30.51
+dispatcher	rust	book of 10 levels, 1 subscriber	11.35	11.64	23.07
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	60.53	67.14	119.92
+dispatcher	rust-lto	order, no subscriber	2.79	2.79	2.93
+dispatcher	rust-lto	order, 1 subscriber	4.30	4.30	5.68
+dispatcher	rust-lto	order, 4 subscribers	8.46	9.57	16.64
+dispatcher	rust-lto	order, 16 subscribers	24.19	25.88	43.14
+dispatcher	rust-lto	order through a chain of 3 nodes	13.45	14.09	21.97
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	13.95	14.48	23.23
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.59	14.13	24.99
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	56.69	61.13	91.62
+ring	cpp	publish and poll on 1 thread, 1 by 1	9.83	10.94	18.90
+ring	cpp	publish and poll on 1 thread, 100 by 100	8.34	9.02	11.67
+ring	cpp	round trip between 2 threads	217.43	238.80	320.60
+ring	cpp	1 publisher, 1 subscriber	34.15	42.34	58.18
+ring	cpp	1 publisher, 3 subscribers	24.25	29.51	40.31
+ring	cpp	3 publishers, 1 subscriber	65.53	76.54	81.43
+ring	cpp-lto	publish and poll on 1 thread, 1 by 1	9.39	10.23	16.20
+ring	cpp-lto	publish and poll on 1 thread, 100 by 100	7.52	8.08	10.30
+ring	cpp-lto	round trip between 2 threads	217.65	236.69	318.81
+ring	cpp-lto	1 publisher, 1 subscriber	28.15	39.98	57.47
+ring	cpp-lto	1 publisher, 3 subscribers	20.24	26.03	35.23
+ring	cpp-lto	3 publishers, 1 subscriber	66.14	67.53	79.63
+ring	rust	publish and poll on 1 thread, 1 by 1	7.92	8.47	9.96
+ring	rust	publish and poll on 1 thread, 100 by 100	6.81	7.13	10.09
+ring	rust	round trip between 2 threads	121.43	133.09	176.96
+ring	rust	1 publisher, 1 subscriber	6.12	10.44	15.15
+ring	rust	1 publisher, 3 subscribers	17.11	20.67	26.29
+ring	rust	3 publishers, 1 subscriber	44.18	59.31	77.72
+ring	rust-lto	publish and poll on 1 thread, 1 by 1	7.93	8.66	9.91
+ring	rust-lto	publish and poll on 1 thread, 100 by 100	6.68	7.00	10.58
+ring	rust-lto	round trip between 2 threads	122.88	140.99	187.56
+ring	rust-lto	1 publisher, 1 subscriber	6.07	9.91	13.22
+ring	rust-lto	1 publisher, 3 subscribers	16.65	20.22	28.41
+ring	rust-lto	3 publishers, 1 subscriber	47.71	63.88	73.30
+symbols	cpp	find, 10000 symbols	37.10	39.17	51.52
+symbols	cpp	find a symbol that is not there	24.12	24.68	50.82
+symbols	cpp	get_index of a symbol that is there	37.18	47.40	57.48
+symbols	cpp	get_index of a new symbol	37.09	38.33	79.48
+symbols	cpp	find on 4 threads at once	39.74	49.02	62.62
+symbols	cpp-lto	find, 10000 symbols	38.66	38.90	62.16
+symbols	cpp-lto	find a symbol that is not there	25.29	26.20	39.91
+symbols	cpp-lto	get_index of a symbol that is there	36.94	38.81	59.30
+symbols	cpp-lto	get_index of a new symbol	34.03	34.54	58.69
+symbols	cpp-lto	find on 4 threads at once	37.95	40.62	48.15
+symbols	rust	find, 10000 symbols	33.44	37.13	49.37
+symbols	rust	find a symbol that is not there	19.20	19.32	24.02
+symbols	rust	get_index of a symbol that is there	34.02	34.76	60.51
+symbols	rust	get_index of a new symbol	30.24	30.30	32.15
+symbols	rust	find on 4 threads at once	34.06	37.63	43.89
+symbols	rust-lto	find, 10000 symbols	28.73	32.94	71.13
+symbols	rust-lto	find a symbol that is not there	14.84	18.23	20.82
+symbols	rust-lto	get_index of a symbol that is there	30.67	31.43	45.77
+symbols	rust-lto	get_index of a new symbol	26.81	26.86	46.62
+symbols	rust-lto	find on 4 threads at once	30.29	35.91	45.87
+dispatcher	cpp-lto	order, no subscriber	3.12	3.27	4.02
+dispatcher	cpp-lto	order, 1 subscriber	4.89	5.40	10.27
+dispatcher	cpp-lto	order, 4 subscribers	9.75	10.51	21.81
+dispatcher	cpp-lto	order, 16 subscribers	24.60	26.98	42.33
+dispatcher	cpp-lto	order through a chain of 3 nodes	16.06	20.60	33.33
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	11.93	13.13	18.95
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	10.52	11.55	16.70
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	84.65	96.50	130.24
+dispatcher	rust	order, no subscriber	2.39	2.39	3.12
+dispatcher	rust	order, 1 subscriber	4.22	4.53	5.31
+dispatcher	rust	order, 4 subscribers	8.32	8.97	20.16
+dispatcher	rust	order, 16 subscribers	27.40	29.36	38.26
+dispatcher	rust	order through a chain of 3 nodes	13.37	14.40	28.32
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.83	19.79	22.48
+dispatcher	rust	book of 10 levels, 1 subscriber	11.45	12.09	20.19
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	60.36	71.03	105.07
+dispatcher	rust-lto	order, no subscriber	2.13	2.14	6.36
+dispatcher	rust-lto	order, 1 subscriber	3.86	4.54	9.29
+dispatcher	rust-lto	order, 4 subscribers	8.45	8.93	15.95
+dispatcher	rust-lto	order, 16 subscribers	25.44	30.16	35.41
+dispatcher	rust-lto	order through a chain of 3 nodes	13.46	14.40	19.49
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	13.95	15.35	23.22
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.80	16.99	31.85
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	57.83	65.21	76.74
+dispatcher	cpp	order, no subscriber	3.49	3.57	9.27
+dispatcher	cpp	order, 1 subscriber	4.58	5.01	8.23
+dispatcher	cpp	order, 4 subscribers	8.06	8.63	14.88
+dispatcher	cpp	order, 16 subscribers	22.37	23.95	45.90
+dispatcher	cpp	order through a chain of 3 nodes	13.33	13.43	27.39
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.67	14.13	26.58
+dispatcher	cpp	book of 10 levels, 1 subscriber	9.81	10.75	20.87
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	82.31	93.51	156.99
+ring	cpp-lto	publish and poll on 1 thread, 1 by 1	9.17	9.98	12.83
+ring	cpp-lto	publish and poll on 1 thread, 100 by 100	7.34	7.86	11.49
+ring	cpp-lto	round trip between 2 threads	203.48	237.11	342.06
+ring	cpp-lto	1 publisher, 1 subscriber	32.23	40.72	50.68
+ring	cpp-lto	1 publisher, 3 subscribers	20.98	25.95	32.33
+ring	cpp-lto	3 publishers, 1 subscriber	68.53	76.63	88.91
+ring	rust	publish and poll on 1 thread, 1 by 1	7.92	8.72	10.20
+ring	rust	publish and poll on 1 thread, 100 by 100	6.88	7.20	9.18
+ring	rust	round trip between 2 threads	122.42	135.39	160.26
+ring	rust	1 publisher, 1 subscriber	7.49	10.98	14.07
+ring	rust	1 publisher, 3 subscribers	17.03	21.38	24.21
+ring	rust	3 publishers, 1 subscriber	46.79	59.71	72.87
+ring	rust-lto	publish and poll on 1 thread, 1 by 1	8.10	9.17	14.75
+ring	rust-lto	publish and poll on 1 thread, 100 by 100	6.72	7.36	10.23
+ring	rust-lto	round trip between 2 threads	123.18	134.19	154.89
+ring	rust-lto	1 publisher, 1 subscriber	5.85	11.16	15.52
+ring	rust-lto	1 publisher, 3 subscribers	15.38	19.46	24.37
+ring	rust-lto	3 publishers, 1 subscriber	43.69	63.82	71.44
+ring	cpp	publish and poll on 1 thread, 1 by 1	10.06	11.26	13.00
+ring	cpp	publish and poll on 1 thread, 100 by 100	9.31	11.37	16.80
+ring	cpp	round trip between 2 threads	221.14	250.27	307.80
+ring	cpp	1 publisher, 1 subscriber	31.63	43.21	62.28
+ring	cpp	1 publisher, 3 subscribers	26.10	30.61	38.98
+ring	cpp	3 publishers, 1 subscriber	65.57	70.45	81.24
+symbols	cpp-lto	find, 10000 symbols	35.98	40.27	59.21
+symbols	cpp-lto	find a symbol that is not there	23.95	24.19	35.82
+symbols	cpp-lto	get_index of a symbol that is there	35.98	37.06	63.26
+symbols	cpp-lto	get_index of a new symbol	33.36	35.12	77.88
+symbols	cpp-lto	find on 4 threads at once	37.03	41.27	62.01
+symbols	rust	find, 10000 symbols	33.23	34.30	50.73
+symbols	rust	find a symbol that is not there	18.83	19.04	31.04
+symbols	rust	get_index of a symbol that is there	34.00	35.12	48.83
+symbols	rust	get_index of a new symbol	30.42	32.25	37.38
+symbols	rust	find on 4 threads at once	35.03	40.51	56.48
+symbols	rust-lto	find, 10000 symbols	30.81	34.37	45.14
+symbols	rust-lto	find a symbol that is not there	15.66	16.04	21.57
+symbols	rust-lto	get_index of a symbol that is there	32.18	33.04	34.46
+symbols	rust-lto	get_index of a new symbol	28.09	28.14	32.93
+symbols	rust-lto	find on 4 threads at once	30.21	34.55	44.51
+symbols	cpp	find, 10000 symbols	38.62	38.77	56.20
+symbols	cpp	find a symbol that is not there	24.67	25.35	32.59
+symbols	cpp	get_index of a symbol that is there	35.54	38.87	59.03
+symbols	cpp	get_index of a new symbol	37.52	39.22	44.02
+symbols	cpp	find on 4 threads at once	39.01	42.56	50.45
