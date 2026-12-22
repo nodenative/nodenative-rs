@@ -335,8 +335,43 @@ symbol keeps it, for the session. The two builds in turns, 5 rounds of 200 annou
 | After: the index only | 1435 | 1730 | 2987 | 173 |
 
 19% less, in every round. The lookup was 40 ns of the 214 a symbol. The rest is reading the 834 datagrams: 2.1 µs a
-datagram, its `recv()` and its 12 frames together, not measured apart. Messages that come during an announcement wait
-for it: 1.7 ms once a second with 10000 symbols.
+datagram, its `recv()` and its 12 frames together, not measured apart. Messages that came during an announcement
+waited for all of it: the next section.
+
+### Messages during an announcement
+
+What users see of an announcement: the latency of the messages, from before the publish to the subscriber's handler.
+A feed publishes a message every 10 µs, for one of 10000 symbols in turn, through a UdpPublisher that announces them
+every 50 ms, to a UdpSubscriber in another engine of the process; 200000 messages, after one for each symbol
+([announcing.rs](../crates/net/benches/announcing.rs)). The case `quiet` is the same without announcement.
+
+Before, the publisher put the whole announcement into one step: it encoded the 10000 Symbol frames again, sent the 834
+datagrams, and the subscriber read them all before the messages that followed. Now it keeps the Symbol frames it sent,
+and sends them a datagram at a time, at most one every `announceGap` (10 µs by default), between the messages. C++ sends an announcement at once,
+as before.
+
+The two builds in turns, 5 rounds, 2026-12-22 10:17, load 2.8 to 3.5 at the start of each run, so indicative: the
+median of the rounds, in µs
+([2026-12-22-i9-9980HK-announcing.tsv](../bench/results/2026-12-22-i9-9980HK-announcing.tsv)).
+
+| µs from publish to handler | Median | 99th percentile | 99.9th | Slowest |
+|---|---:|---:|---:|---:|
+| Before, announced every 50 ms | 8.5 | 2994 | 3705 | 4527 |
+| After, announced every 50 ms | 8.5 | 74 | 115 | 441 |
+| Before, without announcement | 8.4 | 78 | 120 | 504 |
+| After, without announcement | 8.9 | 60 | 101 | 268 |
+
+Before, the messages published during an announcement waited for all of it: more than 1% of them 3 ms, the slowest
+4.5 ms. Now the percentiles are those of the case without announcement: the tail of 60 to 80 µs
+is this laptop, with four threads that spin. Without announcement the two builds run the same code but a compare a
+step: the 0.5 µs between their medians is the order of the turns. Run again with the build after first, 6 rounds, load
+2.6 to 3.4, the medians are 8.9 after and 8.8 before
+([2026-12-22-i9-9980HK-announcing-quiet.tsv](../bench/results/2026-12-22-i9-9980HK-announcing-quiet.tsv)). In one round of 5 a stall of 20 ms hit the case after, announced (99th
+percentile 610 µs); the median of the rounds leaves it out.
+
+Sending a datagram at each step, at most one every 5 µs, or one every 10 µs gave the same within the noise
+([the smoke runs](../bench/results/2026-12-22-i9-9980HK-announcing-smoke.tsv)): 10 µs keeps a subscriber slower than
+the publisher's `send()` from falling behind, for a compare a step. It is the default of `announceGap`.
 
 ## Tokio
 

@@ -1,0 +1,12 @@
+build	case	median	p99	p99.9	slowest
+before; bench 1	200000 messages, 10000 symbols announced every 50 ms	8.6	3235.8	4335.3	5253.3
+after, a datagram a step; bench 1	200000 messages, 10000 symbols announced every 50 ms	8.6	82.2	3429.4	5386.3
+before; bench 1	200000 messages, 10000 symbols announced every 50 ms	9.0	3222.1	4122.8	5270.4
+after, a datagram a step; bench 2	200000 messages, 10000 symbols announced every 50 ms	8.8	70.7	124.8	283.4
+before; bench 2	200000 messages, 10000 symbols announced every 50 ms	8.9	3097.2	3967.5	4939.6
+after, a datagram a step; bench 2	200000 messages, 10000 symbols announced every 50 ms	8.7	81.3	156.7	543.5
+after, a datagram every 5 µs; bench 2	200000 messages, 10000 symbols announced every 50 ms	9.1	73.5	115.6	238.3
+after, a datagram every 10 µs; bench 2	200000 messages, 10000 symbols announced every 50 ms	8.8	67.4	120.6	224.6
+after, a datagram every 10 µs; bench 3	200000 messages, 10000 symbols not announced	8.6	72.3	121.4	16565.0
+after, a datagram every 10 µs; bench 3	200000 messages, 10000 symbols announced every 50 ms	9.1	74.0	118.9	276.5
+after, a datagram every 10 µs; bench 3	200000 messages, 10000 symbols not announced	8.4	77.6	120.3	589.4
