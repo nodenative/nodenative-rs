@@ -103,7 +103,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin MsgSubscriber of the HTTP server: messages to browsers, streamed, by WebSocket or long polling | done |
 | The other plugins of the HTTP server: authentication, tables | next |
 | Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types` | done |
-| Rows of a table as records, symbol tables from a table | next |
+| Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | JSON Schema of the config, shared memory; DuckDB (`parquet`, `sql`) | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).

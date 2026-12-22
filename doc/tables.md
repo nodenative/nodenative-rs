@@ -1,7 +1,8 @@
 # Tables of reference data
 
 Reference data is what an application reads at its start and doesn't change while it runs: venues, instruments, fees,
-limits. The config loads it into tables, before the symbol tables and the nodes. Nodes read the tables from any thread.
+limits. The config loads it into tables, before the symbol tables and the nodes. A symbol table can take its symbols
+from a table, and nodes read the tables from any thread.
 
 ```yaml
 tables:
@@ -12,6 +13,8 @@ tables:
     rows:                                               # in the config
       - { symbol: AAPL, max: 100, window: 1s }
       - { symbol: MSFT, max: 50 }
+symbols:
+  - { type: venue, capacity: 64, table: venues }        # a symbol per row
 ```
 
 Each entry has a `name` and one format key. The reader of the format reads the key's value: a path, or the rows.
@@ -84,6 +87,63 @@ assert_eq!(limits.to_text(1, limits.find("max").unwrap()), "50");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Rows as records
+
+`table.rows::<T>()` reads the rows into records, with a `RowReader`. Each field comes from the column of its name in a
+CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its parents also go without the name of the parent's
+field: `name` for `h.name`, also for a parent of a parent. The cell is converted to the type of the field: a text is
+parsed as in a CSV, and a number must fit. A null cell leaves 0. Columns without a field are ignored; a field without a
+column is an error. Records with arrays are refused.
+
+```rust
+use nodenative::config::parse_yaml;
+use nodenative::{Engine, MainSymbol, Registry, message, symbol};
+
+#[message("risk.Limit", version = 1)]
+struct LimitMsg {
+    #[text]
+    symbol: [u8; 8],
+    max: i64,
+    #[duration]
+    window: i64,
+}
+
+#[symbol("venue", version = 1)]
+struct VenueSym {
+    #[parent]
+    h: MainSymbol,
+    lot_size: u32,
+    _pad0: u32,
+}
+
+let config = parse_yaml(
+    "tables:\n\
+     - { name: limits, rows: [{ symbol: AAPL, max: 100, window: 1s }, { symbol: MSFT, max: 50 }] }\n\
+     - { name: venues, rows: [{ name: XNAS, lot_size: 100 }, { name: XLON, lot_size: 1 }] }\n\
+     symbols:\n\
+     - { type: venue, capacity: 64, table: venues }",
+    "engine.yaml",
+)?;
+let mut registry = Registry::new();
+registry.add_symbol::<VenueSym>()?;
+let mut engine = Engine::new(registry);
+engine.configure(&config)?;
+
+let limits: Vec<LimitMsg> = engine.table("limits")?.rows()?;
+assert_eq!((limits[0].max, limits[0].window, limits[1].window), (100, 1_000_000_000, 0));
+
+let venues = engine.symbol_table::<VenueSym>()?;
+let xlon = venues.store().find_text("XLON").unwrap();
+assert_eq!(venues.at(xlon).lot_size, 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Symbols from a table
+
+`table:` in a symbol table of the config adds a symbol for each row, with `RowReader`: `name` gives the name of a
+`MainSymbol`. Two rows of one symbol, or more rows than the capacity, fail the start. Symbol types with arrays can't
+come from a table yet. In code, `add_symbols(&store, &table)` does the same.
+
 ## In code
 
 `engine.add_table(table)` adds a table made in code: with `parse_csv()`, `parse_json_rows()`, a `TableBuilder`, or a
@@ -143,6 +203,7 @@ table. A `ConfigError` keeps its own location: the reader found the wrong value.
 | `setInt()`... throw for another type | `set(row, column, Cell)` returns a `Result` | Also sets a cell to null. |
 | `TableBuilder::setInt(column, v)` | `builder.add_row()` gives a `RowBuilder` | A cell set before the first row doesn't compile. |
 | `parquet`, `sql`, `Engine::query()` with DuckDB | Not yet | Planned, behind a feature. |
+| `RowReader(table, info)`, `table.rows<T>()` | `RowReader::new(&table, info)?`, `table.rows::<T>()?` | The fields of any parent go by their short name, the parent's field needs no name `h`. |
 | `NN_REGISTER_TABLE_FORMAT(xml, &readXml, "root")` | `register_table_format!("xml", read_xml, ["root"])` | The readers return a `Result`. |
 | Formats in the order they are registered | By name | The linker decides the order of the registrations: the errors list the formats in the same order everywhere. |
 | JSON errors of rapidjson: `Invalid value. (offset 10)` | `wrong JSON at 10: expected a value` | The JSON reader of `nodenative-core`. |

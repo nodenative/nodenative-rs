@@ -8,12 +8,14 @@
 mod builder;
 mod csv;
 mod json;
+mod rows;
 
 use std::fmt;
 
 pub use builder::{RowBuilder, TableBuilder};
 pub use csv::{check_delimiter, parse_csv};
 pub use json::parse_json_rows;
+pub use rows::{RowReader, add_symbols};
 
 use crate::text::json::number_end;
 use crate::text::{format_duration, format_float, format_timestamp, parse_duration, parse_timestamp};
@@ -116,6 +118,18 @@ pub enum TableError {
     Read { at: String, why: String },
     #[error("delimiter: one character, not a quote or a line break")]
     Delimiter,
+    #[error("table {table}: {record} is a vector record, which a table doesn't fill")]
+    VectorRecord { table: String, record: &'static str },
+    #[error("table {table} has no column {columns} for {record}")]
+    NoColumns { table: String, columns: String, record: &'static str },
+    /// A cell that doesn't fit its field, with the row and the column
+    #[error(transparent)]
+    Field(#[from] crate::text::TextError),
+    #[error("table {table} has {rows} symbols, the symbol table {record} has room for {room}")]
+    NoRoom { table: String, rows: usize, record: &'static str, room: u64 },
+    /// `first` is `, in row 2` when the symbol comes from an earlier row
+    #[error("table {table}, row {row}: symbol {symbol} is there already{first}")]
+    SymbolTwice { table: String, row: usize, symbol: String, first: String },
 }
 
 /// A column: its name and the type of its cells

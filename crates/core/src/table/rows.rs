@@ -1,0 +1,251 @@
+//! Rows of a table as records, and symbols from them
+
+use super::{Cell, Table, TableError, float_text};
+use crate::record::{Field, FieldType, RecordInfo};
+use crate::symbol::SymbolStore;
+use crate::text::{
+    TextError, fail, format_duration, format_timestamp, parse_scalar, store_float, store_int, store_nanos,
+    store_text, store_uint, symbol_name,
+};
+
+/// A value of a record as a column of a CSV
+#[derive(Clone, Debug)]
+struct RecordColumn {
+    /// `price`, `inner.x`, `values.2`, `h.name`
+    name: String,
+    /// In a symbol, the name without the field of its parent: `name` for `h.name`. Else the name.
+    alias: String,
+    field: &'static Field,
+    /// Of the value in the record
+    at: usize,
+}
+
+/// The columns of a record, in the order of its CSV, without its arrays
+fn record_columns(info: &RecordInfo) -> Vec<RecordColumn> {
+    let mut columns = Vec::new();
+    add_columns(&mut columns, info.fields, "", "", info.parent, 0);
+    columns
+}
+
+/// The columns of the fields of a struct at `base`. `parent` is the parent of the struct if it is a symbol: its first
+/// field, which the aliases skip.
+fn add_columns(
+    columns: &mut Vec<RecordColumn>,
+    fields: &'static [Field],
+    prefix: &str,
+    alias: &str,
+    parent: Option<&'static RecordInfo>,
+    base: usize,
+) {
+    for field in fields {
+        // The parent of a derived symbol is its first field
+        let of_parent = parent.filter(|_| field.offset == 0 && matches!(field.ty, FieldType::Record(_)));
+        for i in 0..field.count as usize {
+            let suffix = if field.count == 1 { String::new() } else { format!(".{i}") };
+            let name = format!("{prefix}{}{suffix}", field.name);
+            let at = base + field.offset as usize + i * field.size as usize;
+            let alias = match of_parent {
+                Some(_) => alias.to_owned(),
+                None => format!("{alias}{}{suffix}", field.name),
+            };
+            match field.ty {
+                FieldType::Record(inner) => {
+                    let alias = if of_parent.is_some() { alias } else { alias + "." };
+                    let parent = of_parent.and_then(|parent| parent.parent);
+                    add_columns(columns, inner.fields, &format!("{name}."), &alias, parent, at);
+                }
+                _ => columns.push(RecordColumn { alias, name, field, at }),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Binding {
+    field: &'static Field,
+    at: usize,
+    column: usize,
+}
+
+/// Reads the rows of a table as records of one type. Each field comes from the column of its name in a CSV: `price`,
+/// `inner.x`, `values.2`. In a symbol, the fields of its parent also go without the name of the parent's field:
+/// `name` for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null
+/// cell leaves 0. Columns without a field are ignored.
+///
+/// ```
+/// use nodenative_core::table::{RowReader, parse_csv};
+/// use nodenative_core::{MainSymbol, Record};
+///
+/// let table = parse_csv("venues", "name,country\nXNAS,US\n", b',', "venues.csv")?;
+/// let venues: Vec<MainSymbol> = table.rows()?;
+/// assert_eq!(venues[0].name(), "XNAS");
+///
+/// let mut record = vec![0u8; MainSymbol::INFO.size as usize];
+/// RowReader::new(&table, MainSymbol::INFO)?.read(0, &mut record)?;
+/// # Ok::<(), nodenative_core::table::TableError>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct RowReader<'a> {
+    table: &'a Table,
+    info: &'static RecordInfo,
+    bindings: Vec<Binding>,
+}
+
+impl<'a> RowReader<'a> {
+    /// Refuses a record with arrays, and a field without a column
+    pub fn new(table: &'a Table, info: &'static RecordInfo) -> Result<Self, TableError> {
+        if !info.arrays.is_empty() {
+            return Err(TableError::VectorRecord { table: table.name().into(), record: info.name });
+        }
+        let (mut bindings, mut missing) = (Vec::new(), Vec::new());
+        for column in record_columns(info) {
+            match table.find(&column.name).or_else(|| table.find(&column.alias)) {
+                Some(index) => bindings.push(Binding { field: column.field, at: column.at, column: index }),
+                None => missing.push(column.alias),
+            }
+        }
+        if !missing.is_empty() {
+            let (table, columns) = (table.name().into(), missing.join(", "));
+            return Err(TableError::NoColumns { table, columns, record: info.name });
+        }
+        Ok(Self { table, info, bindings })
+    }
+
+    /// Clears the struct of the record, then sets its fields from a row. The error names the row and the column:
+    /// `table venues, row 3, column tick: x is not a number`.
+    ///
+    /// # Panics
+    ///
+    /// For a row that is not there, or a record shorter than the struct.
+    pub fn read(&self, row: usize, record: &mut [u8]) -> Result<(), TableError> {
+        let size = self.info.size as usize;
+        assert!(record.len() >= size, "{} bytes are not a record {}", record.len(), self.info);
+        record[..size].fill(0);
+        for binding in &self.bindings {
+            let cell = self.table.cell(row, binding.column);
+            if cell == Cell::Null {
+                continue;
+            }
+            let column = self.table.columns()[binding.column].name();
+            let path = format!("table {}, row {}, column {column}", self.table.name(), row + 1);
+            set_field(binding.field, record, binding.at, cell, &path)?;
+        }
+        Ok(())
+    }
+}
+
+impl Table {
+    /// The rows as records of `T`, with a [`RowReader`]
+    pub fn rows<T: crate::Record + bytemuck::Pod>(&self) -> Result<Vec<T>, TableError> {
+        let reader = RowReader::new(self, T::INFO)?;
+        let mut records = vec![T::zeroed(); self.len()];
+        for (row, record) in records.iter_mut().enumerate() {
+            reader.read(row, bytemuck::bytes_of_mut(record))?;
+        }
+        Ok(records)
+    }
+}
+
+/// Sets the field at `at` from a cell that is not null, as C++ `setField*`: a text is parsed as in a CSV, a number
+/// must fit, a time or a duration is in nanoseconds in an integer field
+fn set_field(
+    field: &Field,
+    record: &mut [u8],
+    at: usize,
+    cell: Cell<'_>,
+    path: &str,
+) -> Result<(), TextError> {
+    let size = field.size;
+    let float = |record: &mut [u8], value: f64| {
+        store_float(record, at, size, value);
+        Ok(())
+    };
+    let set_nanos = |record: &mut [u8], value: i64| {
+        store_nanos(record, at, value);
+        Ok(())
+    };
+    match (cell, field.ty) {
+        (_, FieldType::Record(_)) => unreachable!("a column is a value, not a struct"),
+        (Cell::Null, _) => unreachable!("RowReader::read skips the null cells"),
+        (Cell::Text(text), _) => parse_scalar(text, field, record, at, path),
+        (Cell::Bool(value), FieldType::Int | FieldType::UInt) => {
+            set_field(field, record, at, Cell::Int(i64::from(value)), path)
+        }
+        (Cell::Bool(value), FieldType::Text) => store_text(record, at, size, &value.to_string(), path),
+        (Cell::Bool(value), _) => fail(path, format!("{value} is not a number")),
+        (Cell::Int(value), FieldType::Int) => store_int(record, at, size, value, path),
+        (Cell::Int(value), FieldType::UInt) if value < 0 => {
+            fail(path, format!("{value} is not an unsigned integer"))
+        }
+        (Cell::Int(value), FieldType::UInt) => store_uint(record, at, size, value as u64, path),
+        (Cell::Int(value), FieldType::Float) => float(record, value as f64),
+        (Cell::Int(value), FieldType::Text) => store_text(record, at, size, &value.to_string(), path),
+        (Cell::Int(value), FieldType::Timestamp | FieldType::Duration) => set_nanos(record, value),
+        (Cell::UInt(value), FieldType::UInt) => store_uint(record, at, size, value, path),
+        (Cell::UInt(value), FieldType::Float) => float(record, value as f64),
+        (Cell::UInt(value), FieldType::Text) => store_text(record, at, size, &value.to_string(), path),
+        (Cell::UInt(value), _) => match i64::try_from(value) {
+            Ok(value) => set_field(field, record, at, Cell::Int(value), path),
+            Err(_) => fail(path, format!("{value} doesn't fit in 8 bytes")),
+        },
+        (Cell::Float(value), FieldType::Float) => float(record, value),
+        (Cell::Float(value), FieldType::Text) => store_text(record, at, size, &float_text(value), path),
+        (Cell::Float(value), FieldType::Int | FieldType::UInt) => {
+            // 2^63 is the first double above i64::MAX
+            let integer = value == value.trunc()
+                && (-9_223_372_036_854_775_808.0..18_446_744_073_709_551_616.0).contains(&value);
+            match () {
+                _ if !integer => fail(path, format!("{} is not an integer", float_text(value))),
+                _ if value >= 9_223_372_036_854_775_808.0 => {
+                    set_field(field, record, at, Cell::UInt(value as u64), path)
+                }
+                _ => set_field(field, record, at, Cell::Int(value as i64), path),
+            }
+        }
+        (Cell::Float(value), FieldType::Timestamp) => {
+            fail(path, format!("{} is not a time", float_text(value)))
+        }
+        (Cell::Float(value), _) => fail(path, format!("{} is not a duration", float_text(value))),
+        (Cell::Timestamp(nanos) | Cell::Duration(nanos), _) => {
+            let timestamp = matches!(cell, Cell::Timestamp(_));
+            let text = if timestamp { format_timestamp(nanos) } else { format_duration(nanos) };
+            match field.ty {
+                FieldType::Timestamp if timestamp => set_nanos(record, nanos),
+                FieldType::Duration if !timestamp => set_nanos(record, nanos),
+                FieldType::Timestamp => fail(path, format!("{text} is not a time")),
+                FieldType::Duration => fail(path, format!("{text} is not a duration")),
+                FieldType::Int | FieldType::UInt => set_field(field, record, at, Cell::Int(nanos), path),
+                FieldType::Text => store_text(record, at, size, &text, path),
+                _ => fail(path, format!("{text} is not a number")),
+            }
+        }
+    }
+}
+
+/// Adds a symbol to the store for each row, read by a [`RowReader`]: the number added. Refuses more rows than the room
+/// left, and two rows of one symbol, or a row of a symbol that is there already. Not for symbols with arrays.
+pub fn add_symbols(store: &SymbolStore, table: &Table) -> Result<usize, TableError> {
+    let info = store.info();
+    let reader = RowReader::new(table, info)?;
+    let room = store.capacity() - store.len();
+    let no_room =
+        || TableError::NoRoom { table: table.name().into(), rows: table.len(), record: info.name, room };
+    if table.len() as u64 > room {
+        return Err(no_room());
+    }
+    let before = store.len();
+    let size = info.size as usize;
+    let (mut record, mut key) = (vec![0u64; size.div_ceil(8)], Vec::new());
+    for row in 0..table.len() {
+        let bytes = &mut bytemuck::cast_slice_mut::<u64, u8>(&mut record)[..size];
+        reader.read(row, bytes)?;
+        let id = store.intern_received(info.size, bytes, &mut key).map_err(|_| no_room())?;
+        if id.0 < before + row as u64 {
+            let first =
+                id.0.checked_sub(before).map_or(String::new(), |first| format!(", in row {}", first + 1));
+            let (table, symbol) = (table.name().into(), symbol_name(info, bytes));
+            return Err(TableError::SymbolTwice { table, row: row + 1, symbol, first });
+        }
+    }
+    Ok(table.len())
+}
