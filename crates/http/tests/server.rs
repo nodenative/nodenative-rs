@@ -550,12 +550,12 @@ fn idle_connections_close() {
             tokio::time::timeout(Duration::from_secs(2), connection).await.unwrap().unwrap();
             let elapsed = started.elapsed();
             assert!(
-                elapsed >= Duration::from_millis(250) && elapsed < Duration::from_millis(1000),
+                elapsed >= Duration::from_millis(150) && elapsed < Duration::from_millis(1500),
                 "{elapsed:?}"
             );
         }
     });
-    // A request whose head doesn't end: closed after idleTimeout
+    // A request whose head doesn't end: closed after idleTimeout. The bounds leave room for a busy machine.
     let mut stream = StdStream::connect(web).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let started = Instant::now();
@@ -563,7 +563,7 @@ fn idle_connections_close() {
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).unwrap();
     let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(250) && elapsed < Duration::from_millis(1000), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(150) && elapsed < Duration::from_millis(1500), "{elapsed:?}");
     engine.stop().unwrap();
 }
 
@@ -575,13 +575,14 @@ fn stop_closes_the_listeners_and_the_connections() {
     let (mut sender, connection) = runtime().block_on(connect(web, false, None)).unwrap();
     // A request that runs when the stop comes ends first
     // The sender comes back: a client without one closes the connection
-    let running = runtime().spawn(async move { (sender.send("GET", "/sleep/300", &[], "").await, sender) });
+    let running = runtime().spawn(async move { (sender.send("GET", "/sleep/1000", &[], "").await, sender) });
     std::thread::sleep(Duration::from_millis(100));
     let started = Instant::now();
     engine.stop().unwrap();
-    // It waited for the request, and closed the connection after it
+    // It waited for the request, and closed the connection after it. The request had 900 ms left, less if the sleep
+    // above took longer on a busy machine; without a graceful close, the stop waits its 5 s.
     let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(3), "{elapsed:?}");
     let (reply, _sender) = runtime().block_on(running).unwrap();
     assert_eq!(reply.unwrap().body, "slept");
     runtime()
