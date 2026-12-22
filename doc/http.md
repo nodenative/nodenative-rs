@@ -336,6 +336,44 @@ An unknown user, or one without a password, takes as long as a wrong password: t
 which users exist. Credentials that are not base64, or have no `:`, get 401. The configuration fails when the table is
 not there, has no column `name`, has a user twice, or has no user with a password.
 
+## TokenAuth
+
+A token for each client, such as a service: `Authorization: Bearer TOKEN`, or another header with the token alone
+(`header: X-API-Key`).
+
+```yaml
+tables:
+  - name: apiKeys
+    rows:
+      - { hash: 235c4be62ada13ad1c12c033ad6da99a7957201a81f96621f0890b7c3b0c7cdd, name: pricer, roles: trader }
+nodes:
+  - type: HttpServer
+    params:
+      listeners: [{ https: ':8443', cert: cert.pem, key: key.pem }]
+      plugins:
+        - { type: TokenAuth, tokens: apiKeys }
+```
+
+| Key | Default | |
+|---|---|---|
+| `tokens` | required | The table of tokens: `hash`, `name`, and `roles` unless `users` gives them |
+| `users` | | A table of users: the roles of the token's user come from it, and each name must be there |
+| `header` | `Authorization` | The header of the token |
+
+The table keeps the SHA-256 of each token in hexadecimal, not the token: a copy of the config doesn't give the tokens.
+A token is random, so a fast hash is enough. `nn-auth new-token` writes a new token (32 random bytes, base64url), for
+the client, and its hash, for the table (`new_token()`, `token_hash()`).
+
+```text
+$ nn-auth new-token
+token l_ax8Ua8-hog-qeSd72pYt1g48yT-P5isGr6uIMv2cc
+hash  235c4be62ada13ad1c12c033ad6da99a7957201a81f96621f0890b7c3b0c7cdd
+```
+
+A wrong token gets 401 at once, with `Bearer error="invalid_token"`. With a header of its own, TokenAuth gives no
+challenge to the 401 of the plugins with `roles`, and a wrong token gets `Bearer`. The configuration fails when a hash
+is not 64 hexadecimal digits, when a token is in the table twice, or when the user of a token is not in `users`.
+
 ## Writing a plugin
 
 A plugin type implements `HttpPlugin`, and is registered with `register_http_plugin!`. Its `new` reads the entry, and its
@@ -557,8 +595,9 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | MsgPublisher and MsgSubscriber on one server, through a ConflatedDisruptor | On two servers, on two threads | A thread may not publish into a ring it reads, and there is no conflation yet |
 | Each thread of the server keeps a history, and writes to its clients | One history, which the task of each client reads | tokio moves the tasks between its threads |
 | A client that reads nothing is disconnected once `maxClientBuffer` bytes wait for it | Once the plugin no longer keeps the messages it hasn't got | What waits for it is the plugin's history, not a buffer of its own |
-| `engine --hash-password` | `nn-auth hash-password` | The runner of the engine doesn't know the HTTP crate |
+| `engine --hash-password`, `engine --new-token` | `nn-auth hash-password`, `nn-auth new-token` | The runner of the engine doesn't know the HTTP crate |
+| TokenAuth takes any `header` | A name of a header, or an error at the configuration | A request can't have the others |
 | Each thread of the server remembers checked passwords | One cache of the plugin, behind a lock | tokio moves the tasks between its threads; the lock is held for a lookup, not for PBKDF2 |
 | BasicAuth checks passwords on libuv's thread pool | On tokio's blocking threads | The same: not on the threads that serve requests |
 | A realm with a control character goes into the header | An error at the configuration | `HeaderValue` refuses it: the header would break |
-| TokenAuth, SslAuth, OAuth, KerberosAuth, Table | None yet | They come in the next PRs |
+| SslAuth, OAuth, KerberosAuth, Table | None yet | They come in the next PRs |

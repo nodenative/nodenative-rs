@@ -693,7 +693,16 @@ fn plugins_and_formats_of_a_registry() {
     );
     assert_eq!(
         plugins.names().collect::<Vec<_>>(),
-        ["BasicAuth", "Greeter", "Lvc", "MsgPublisher", "MsgSubscriber", "StaticFile", "Symbols"]
+        [
+            "BasicAuth",
+            "Greeter",
+            "Lvc",
+            "MsgPublisher",
+            "MsgSubscriber",
+            "StaticFile",
+            "Symbols",
+            "TokenAuth"
+        ]
     );
     assert_eq!(
         HttpPlugins::collect().unwrap().names().collect::<Vec<_>>(),
@@ -709,6 +718,7 @@ fn plugins_and_formats_of_a_registry() {
             "MsgSubscriber",
             "StaticFile",
             "Symbols",
+            "TokenAuth",
             "Trace"
         ]
     );
@@ -810,7 +820,7 @@ fn config_errors() {
     check(
         &format!("{HTTP}, plugins: [{{ type: Nope }}]"),
         "Nope",
-        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, Lvc, MsgPublisher, MsgSubscriber, StaticFile, Symbols, Trace",
+        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, Lvc, MsgPublisher, MsgSubscriber, StaticFile, Symbols, TokenAuth, Trace",
     );
     check(
         &format!("{HTTP}, plugins: [{{ type: Hello, path: api }}]"),

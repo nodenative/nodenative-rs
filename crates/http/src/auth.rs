@@ -9,8 +9,10 @@ use aws_lc_rs::{digest, pbkdf2, rand};
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::DecodePaddingMode;
-use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD_NO_PAD};
-use http::{HeaderValue, StatusCode, header};
+use base64::engine::general_purpose::{
+    GeneralPurpose, GeneralPurposeConfig, STANDARD_NO_PAD, URL_SAFE_NO_PAD,
+};
+use http::{HeaderName, HeaderValue, StatusCode, header};
 use nodenative_config::Value;
 use nodenative_core::table::Table;
 use nodenative_engine::NodeResult;
@@ -303,6 +305,169 @@ impl BasicAuth {
     }
 }
 
+/// A new token for a client of [`TokenAuth`]: 32 random bytes in base64url, without padding. The table of tokens keeps
+/// its [`token_hash`].
+///
+/// ```
+/// let token = nodenative_http::new_token();
+/// assert_eq!(token.len(), 43);
+/// assert_eq!(nodenative_http::token_hash(&token).len(), 64);
+/// ```
+pub fn new_token() -> String {
+    let mut bytes = [0; 32];
+    rand::fill(&mut bytes).expect("the random bytes of the system");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// The SHA-256 of a token in hexadecimal, as a table of tokens has it: a copy of the config doesn't give the tokens. A
+/// token is random, so a fast hash is enough.
+pub fn token_hash(token: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, token.as_bytes());
+    hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The bytes of a SHA-256 in hexadecimal, of either case
+fn sha256_of_hex(hex: &str) -> Option<[u8; 32]> {
+    let digits = hex.chars().map(|c| c.to_digit(16)).collect::<Option<Vec<u32>>>()?;
+    let pairs = digits.as_chunks::<2>().0;
+    if digits.len() != 64 {
+        return None;
+    }
+    let mut hash = [0; 32];
+    for (byte, [high, low]) in hash.iter_mut().zip(pairs) {
+        *byte = (high * 16 + low) as u8;
+    }
+    Some(hash)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenParams {
+    tokens: Option<String>,
+    #[serde(rename = "users")]
+    _users: Option<String>,
+    header: Option<String>,
+}
+
+/// The tokens of a table, by `Authorization: Bearer` or a header of their own: see `doc/http.md`
+pub struct TokenAuth {
+    /// `None` for `Authorization`, where the token follows `Bearer`
+    header: Option<HeaderName>,
+    /// Of a wrong token
+    refusal: HeaderValue,
+    /// By the SHA-256 of the token
+    tokens: HashMap<[u8; 32], Principal>,
+}
+
+/// Without the hashes of the tokens
+impl std::fmt::Debug for TokenAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<&str> = self.tokens.values().map(|principal| principal.name.as_str()).collect();
+        names.sort_unstable();
+        f.debug_struct("TokenAuth")
+            .field("header", &self.header)
+            .field("names", &names)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpPlugin for TokenAuth {
+    fn new(ctx: &mut PluginContext<'_, '_>) -> NodeResult<Self> {
+        let entry = ctx.entry().clone();
+        let params: TokenParams = ctx.params()?;
+        let header = match (params.header, entry.get("header")) {
+            (Some(name), Some(at)) => {
+                let header =
+                    HeaderName::try_from(name).map_err(|_| at.error("header: the name of a header"))?;
+                (header != header::AUTHORIZATION).then_some(header)
+            }
+            _ => None,
+        };
+        let (Some(name), Some(at)) = (params.tokens, entry.get("tokens")) else {
+            return Err(entry
+                .error("TokenAuth needs tokens: a table with the columns hash, name and roles")
+                .into());
+        };
+        let table =
+            ctx.node().table(&name).map_err(|_| at.error(format!("no table {name}: add it to tables")))?;
+        let users = match entry.get("users") {
+            Some(value) => Some((users_of(ctx, Some(value), &entry)?, value)),
+            None => None,
+        };
+        let (Some(hash), Some(name)) = (table.find("hash"), table.find("name")) else {
+            return Err(at
+                .error(format!("the table {} needs the columns hash and name", table.name()))
+                .into());
+        };
+        let roles = table.find("roles");
+        let mut tokens = HashMap::new();
+        for row in 0..table.len() {
+            let (hex, name) = (table.to_text(row, hash), table.to_text(row, name));
+            let Some(hash) = sha256_of_hex(&hex) else {
+                let why =
+                    format!("the token of {name} in {} is not a SHA-256 in hexadecimal: {hex}", table.name());
+                return Err(at.error(why).into());
+            };
+            let roles = match &users {
+                Some((users, value)) => match users.find(&name) {
+                    Some(user) => user.roles.clone(),
+                    None => {
+                        let users = value.to::<String>()?;
+                        return Err(value
+                            .error(format!("the token of {name} has no user in {users}"))
+                            .into());
+                    }
+                },
+                // A null cell has no roles: its text is empty
+                None => roles.map_or_else(Vec::new, |roles| split_roles(&table.to_text(row, roles))),
+            };
+            let principal = Principal { name, roles, scheme: "Bearer".into() };
+            if tokens.insert(hash, principal).is_some() {
+                return Err(at.error(format!("the table {} has a token twice", table.name())).into());
+            }
+        }
+        let refusal = HeaderValue::from_static(match header {
+            None => "Bearer error=\"invalid_token\"",
+            Some(_) => "Bearer",
+        });
+        Ok(Self { header, refusal, tokens })
+    }
+
+    fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
+        routes.any("/", move |request| {
+            let outcome = self.authenticate(request);
+            async move { outcome }
+        })?;
+        Ok(())
+    }
+
+    /// With a header of its own, the token is not a challenge of `Authorization`
+    fn challenge(&self) -> Option<String> {
+        self.header.is_none().then(|| "Bearer".into())
+    }
+}
+
+impl TokenAuth {
+    /// A request without a token goes on, to the next plugins; a wrong one gets 401
+    fn authenticate(&self, mut request: Request) -> Outcome {
+        let name = self.header.as_ref().unwrap_or(&header::AUTHORIZATION);
+        // Bytes that are not ASCII make a wrong token, not none
+        let value = request.headers().get(name).map(|value| String::from_utf8_lossy(value.as_bytes()));
+        let token = match (&value, &self.header) {
+            (Some(value), None) => credentials_of(value, "Bearer"),
+            (Some(value), Some(_)) => Some(value.as_ref()).filter(|token| !token.is_empty()),
+            (None, _) => None,
+        };
+        let Some(token) = token else { return Outcome::Next(request) };
+        let hash = digest::digest(&digest::SHA256, token.as_bytes());
+        let Some(principal) = self.tokens.get(hash.as_ref()).cloned() else {
+            return unauthorized(&self.refusal);
+        };
+        request.set_principal(principal);
+        Outcome::Next(request)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use base64::engine::general_purpose::STANDARD;
@@ -415,6 +580,32 @@ mod tests {
         assert_eq!(one.cache.lock().len(), MAX_CACHED);
         one.remember(one.key(b"one more"), user);
         assert_eq!(one.cache.lock().len(), 1, "emptied when full");
+    }
+
+    #[test]
+    fn tokens() {
+        // engine_sample --new-token, of the C++ nodenative
+        assert_eq!(
+            token_hash("l_ax8Ua8-hog-qeSd72pYt1g48yT-P5isGr6uIMv2cc"),
+            "235c4be62ada13ad1c12c033ad6da99a7957201a81f96621f0890b7c3b0c7cdd"
+        );
+        let token = new_token();
+        assert_eq!(token.len(), 43);
+        assert!(token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{token}");
+        assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
+        assert_ne!(token, new_token());
+
+        let hash = token_hash("abc");
+        let bytes = sha256_of_hex(&hash).unwrap();
+        assert_eq!(bytes.as_slice(), digest::digest(&digest::SHA256, b"abc").as_ref());
+        assert_eq!(sha256_of_hex(&hash.to_uppercase()), Some(bytes));
+        for wrong in
+            [&hash[1..], &format!("{hash}0"), &format!("+{}", &hash[1..]), &format!("g{}", &hash[1..])]
+        {
+            assert_eq!(sha256_of_hex(wrong), None, "{wrong}");
+        }
+        assert_eq!(sha256_of_hex(&format!("é{}", &hash[2..])), None);
+        assert_eq!(sha256_of_hex(""), None);
     }
 
     #[test]

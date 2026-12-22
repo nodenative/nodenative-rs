@@ -3,10 +3,11 @@
 use std::io::BufRead;
 use std::process::ExitCode;
 
-use nodenative_http::{PASSWORD_ITERATIONS, hash_password};
+use nodenative_http::{PASSWORD_ITERATIONS, hash_password, new_token, token_hash};
 
 const USAGE: &str = "usage: nn-auth COMMAND
   hash-password   write the hash of the password of the input's first line, for a table of users
+  new-token       write a random token, for a client, and its hash, for a table of tokens
   -h, --help      this text
 ";
 
@@ -15,6 +16,11 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["hash-password"] => hash(),
+        ["new-token"] => {
+            let token = new_token();
+            println!("token {token}\nhash  {}", token_hash(&token));
+            ExitCode::SUCCESS
+        }
         ["-h" | "--help"] => {
             print!("{USAGE}");
             ExitCode::SUCCESS
