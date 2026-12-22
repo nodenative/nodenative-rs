@@ -55,7 +55,7 @@ nodes:
     name: quotesIn
     thread: net                        # required: it publishes on this thread
     params:
-      connect: feedhost:9000
+      connect: feedhost:9000           # host:port: the first address of the host, resolved at the configuration
       messages:
         Quotes: md.Quote               # the message names it publishes, and their types
         Book: { type: md.Book, capacities: [64] }   # a version, and the capacities of a type with arrays

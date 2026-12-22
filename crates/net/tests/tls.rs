@@ -113,13 +113,19 @@ fn subscriber<R: Send + 'static>(engine: &mut Engine, get: fn(&TcpSubscriber) ->
     engine.with_node("in", get).unwrap()
 }
 
-/// A feed of `count` quotes, and a TcpPublisher of them with `params`
+/// A feed of `count` quotes, and a TcpPublisher of them with `params`, on 127.0.0.1
 fn publishing(count: u64, params: &str) -> String {
+    publishing_on("127.0.0.1", count, params)
+}
+
+/// The same on `host`: `localhost` is ::1 first on some hosts, 127.0.0.1 on others, and a subscriber connects to the
+/// first address of its host
+fn publishing_on(host: &str, count: u64, params: &str) -> String {
     format!(
         "
 nodes:
   - {{ type: Feed, name: feed, thread: feed, params: {{ count: {count} }} }}
-  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Quotes]{params} }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '{host}:0', messages: [Quotes]{params} }} }}
 "
     )
 }
@@ -157,7 +163,7 @@ fn messages_through_tls() {
     ];
     for (case, server, host, client) in cases {
         GO.store(false, Ordering::Release);
-        let mut a = engine(&publishing(10_000, server)).unwrap();
+        let mut a = engine(&publishing_on(host, 10_000, server)).unwrap();
         let port = publisher(&mut a, |node| node.port());
         let mut b = engine(&subscribing(host, port, client)).unwrap();
         wait_for(case, || {
