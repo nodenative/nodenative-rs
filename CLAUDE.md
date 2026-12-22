@@ -63,7 +63,11 @@ the threads.
   with `-DNN_RING_SLOTS` to compare the same design (`bench/README.md`). Check what C++ really runs in each case.
 - When Rust is slower, look at the code first: `#[unsafe(no_mangle)] #[inline(never)]` probe in the bench, then
   `cargo rustc --release -p <crate> --bench <b> -- --emit asm` into a scratch `CARGO_TARGET_DIR`. Found so far: a
-  `%` by a runtime value, bounds checks of slices in a hot loop, a function that didn't inline.
+  `%` by a runtime value, bounds checks of slices in a hot loop, a function that didn't inline, a copy loop over
+  `as_chunks` with `enumerate` that stayed rolled (by index, LLVM unrolls it).
+- Each case sets up its own state, so that `CASE=` can run it alone: "read a cell" once read an empty cell that way.
+- `../nodenative` changes (its PRs fix what the comparisons find): write its commit (`git -C ../nodenative log -1`)
+  under each table, and run the comparison again after a fix there.
 
 ## Design lessons
 
