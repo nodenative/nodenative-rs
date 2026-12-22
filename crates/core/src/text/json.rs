@@ -159,6 +159,10 @@ impl<'a> Reader<'a> {
             _ => {
                 let end = number_end(self.bytes, self.at).ok_or_else(|| self.error("expected a value"))?;
                 let number = &self.text[self.at..end];
+                // As rapidjson: 1e999 is no double, and has no text to write back
+                if Number::of(number).as_f64().is_infinite() {
+                    return Err(self.error("a number too large for a double"));
+                }
                 self.at = end;
                 Ok(Value::Number(number))
             }
@@ -335,6 +339,8 @@ mod tests {
             ("1E2", Number::Float(100.0)),
             ("1e-2", Number::Float(0.01)),
             ("-0.5e+1", Number::Float(-5.0)),
+            ("1.7976931348623157e308", Number::Float(f64::MAX)),
+            ("1e-400", Number::Float(0.0)),
         ] {
             assert_eq!(number_end(text.as_bytes(), 0), Some(text.len()), "{text}");
             assert_eq!(Number::of(text), number, "{text}");
@@ -356,6 +362,8 @@ mod tests {
             ("{\"a\":1,}", "wrong JSON at 7: expected a name in quotes"),
             ("tru", "wrong JSON at 0: expected a value"),
             ("01", "wrong JSON at 1: text after the value"),
+            ("[1, 1e309]", "wrong JSON at 4: a number too large for a double"),
+            ("-1e309", "wrong JSON at 0: a number too large for a double"),
             ("1 2", "wrong JSON at 2: text after the value"),
             ("\"abc", "wrong JSON at 4: a text without its end quote"),
             ("\"a\tb\"", "wrong JSON at 2: a control character in a text"),
