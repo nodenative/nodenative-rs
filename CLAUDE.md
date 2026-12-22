@@ -50,6 +50,8 @@ the threads.
 
 - `bench/README.md` is the index: Rust benches in `crates/*/benches/`, C++ mirrors in `bench/cpp/`, every run saved
   as a TSV in `bench/results/`, the tables and what they mean in `doc/benchmarks.md`. Keep all four up to date.
+- Every run goes into `bench/results/` as it ends, also a smoke run, one on a loaded machine and one that stops (with
+  its log), and gets a row in "Every run" of `bench/README.md`: when, the C++ commit, the load, what it shows.
 - `OPENSSL_ROOT_DIR=/usr/local/opt/openssl@4 bench/compare.sh 5 bench/results/<date>-<machine>-<what>.tsv`, with
   `BENCHES=...`. Run it in the background, and compile nothing meanwhile. Don't edit `compare.sh` while it runs: bash
   reads it as it goes.

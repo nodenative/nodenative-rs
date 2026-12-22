@@ -285,7 +285,10 @@ trips each, 2026-12-22, nodenative at `7af767d`, load 2.5 before and 3.8 after: 
 - **The 99th percentile is lower in Rust** in 14 rounds of 15. In the other, C++ plain round 5, it has a median of
   15.2 µs, against 21.4 to 22.6 in its other rounds: the machine, not the relay.
 
-An earlier run of `symbols`, at `bd4265d`, stopped in round 3: the C++ relay logged `connected, from message 2`. The
+An earlier run of `symbols`, at `bd4265d`, stopped in round 3
+([2026-12-22-i9-9980HK-relay-symbols.tsv](../bench/results/2026-12-22-i9-9980HK-relay-symbols.tsv)), and so did runs
+after it ([2026-12-22-i9-9980HK-relay-hangs.txt](../bench/results/2026-12-22-i9-9980HK-relay-hangs.txt)): the C++
+relay logged `connected, from message 2`. The
 Rust subscriber said `connected()` at the TCP connect, before the publisher accepted, and the bench sent its first
 message into that gap. `connected()` now waits for the publisher's first frame ([network](network.md)).
 

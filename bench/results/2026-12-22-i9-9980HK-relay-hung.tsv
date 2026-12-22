@@ -1,0 +1,14 @@
+relay	case	round	fastest	median	p99
+rust	plain	1	12.5	20.7	93.2
+cpp	plain	1	12.2	21.1	112.1
+rust	symbols	1	12.5	20.4	95.4
+cpp	symbols	1	12.5	20.5	109.7
+rust	tls	1	15.1	25.4	103.0
+cpp	tls	1	19.0	25.3	129.3
+rust	plain	2	12.5	20.8	89.3
+cpp	plain	2	12.4	20.2	105.6
+rust	symbols	2	12.4	21.4	95.9
+cpp	symbols	2	12.5	16.1	103.3
+rust	tls	2	15.0	25.1	94.8
+cpp	tls	2	19.2	25.6	115.1
+rust	plain	3	12.9	21.9	98.4

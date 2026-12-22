@@ -1,0 +1,11 @@
+relay	case	round	fastest	median	p99
+rust	udp	1	16.2	19.2	96.1
+cpp	udp	1	16.6	20.3	96.8
+rust	udp	2	16.6	20.1	95.6
+cpp	udp	2	16.4	20.1	93.0
+rust	udp	3	17.3	20.2	93.6
+cpp	udp	3	16.7	20.3	106.2
+rust	udp	4	16.7	20.6	78.4
+cpp	udp	4	16.4	20.1	76.9
+rust	udp	5	17.6	21.3	83.3
+cpp	udp	5	16.2	19.7	92.6
