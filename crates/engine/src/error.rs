@@ -33,8 +33,6 @@ pub enum EngineError {
     Node { node: String, phase: &'static str, source: Box<dyn std::error::Error + Send + Sync> },
     #[error("no publisher for these messages:{0}")]
     NoPublisher(String),
-    #[error("message {message} is published on two threads, {first} and {second}: only one can")]
-    TwoThreads { message: String, first: String, second: String },
     #[error(
         "message {message} is published on the thread {from} and subscribed on the thread {to}, by {nodes}: add a node \
          of type Disruptor that carries it"
@@ -44,6 +42,10 @@ pub enum EngineError {
     TwoDisruptors { message: String, thread: String, first: String, second: String },
     #[error("disruptor {disruptor}: {reason}")]
     Disruptor { disruptor: String, reason: String },
+    #[error("lvc {lvc}: {reason}")]
+    Lvc { lvc: String, reason: String },
+    #[error("node {node} reads {message} from an LVC: {reason}")]
+    LvcReader { node: String, message: String, reason: String },
     #[error("can't start the thread {thread}: {source}")]
     Thread { thread: String, source: std::io::Error },
     #[error("the thread {0} panicked")]

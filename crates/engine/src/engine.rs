@@ -14,6 +14,7 @@ use tracing::{debug, error, info};
 use crate::disruptor::DisruptorNode;
 use crate::error::EngineError;
 use crate::local::{Local, Shared};
+use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
 use crate::registry::Registry;
 use crate::thread::{Idle, Wait, Worker};
@@ -58,6 +59,7 @@ pub struct Engine {
     waits: BTreeMap<String, Wait>,
     nodes: Vec<NodeEntry>,
     pub(crate) disruptors: Vec<DisruptorNode>,
+    pub(crate) lvcs: Vec<LvcNode>,
 }
 
 impl Engine {
@@ -71,6 +73,7 @@ impl Engine {
             waits: BTreeMap::new(),
             nodes: Vec::new(),
             disruptors: Vec::new(),
+            lvcs: Vec::new(),
         }
     }
 
@@ -257,6 +260,12 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn add_lvc(&mut self, info: NodeInfo) -> Result<(), EngineError> {
+        self.check_not_started(|| format!("lvc {}", info.name))?;
+        self.lvcs.push(LvcNode::new(Arc::new(info), &self.shared)?);
+        Ok(())
+    }
+
     /// Tells each node about the message names it didn't hear of, in the order the names were announced. Nodes may
     /// announce more names meanwhile.
     fn announce(&mut self) -> Result<(), EngineError> {
@@ -275,15 +284,16 @@ impl Engine {
         Ok(())
     }
 
-    /// The names of the nodes, in the order of the config, without the disruptors
+    /// The names of the nodes, in the order of the config, without the disruptors and the LVCs
     pub fn node_names(&self) -> impl Iterator<Item = &str> {
         self.nodes.iter().map(|entry| entry.info.name.as_str())
     }
 
-    /// Of a node or a disruptor
+    /// Of a node, a disruptor or an LVC
     pub fn node_info(&self, name: &str) -> Option<&Arc<NodeInfo>> {
         let nodes = self.nodes.iter().map(|entry| &entry.info);
-        nodes.chain(self.disruptors.iter().map(|disruptor| &disruptor.info)).find(|info| info.name == name)
+        let nodes = nodes.chain(self.disruptors.iter().map(|disruptor| &disruptor.info));
+        nodes.chain(self.lvcs.iter().map(|lvc| &lvc.info)).find(|info| info.name == name)
     }
 
     /// A node of this thread by name, if it has type `N`
@@ -315,6 +325,22 @@ impl Engine {
 
     pub fn disruptor(&self, name: &str) -> Option<&DisruptorNode> {
         self.disruptors.iter().find(|disruptor| disruptor.name() == name)
+    }
+
+    /// The LVCs of the config
+    pub fn lvcs(&self) -> &[LvcNode] {
+        &self.lvcs
+    }
+
+    pub fn lvc(&self, name: &str) -> Option<&LvcNode> {
+        self.lvcs.iter().find(|lvc| lvc.name() == name)
+    }
+
+    /// A reader of a message name in the `LVC` that keeps it, for code outside the nodes: e.g. a thread of the
+    /// application. Nodes get theirs with [`NodeContext::lvc`](crate::NodeContext::lvc). Before the start.
+    pub fn lvc_reader<M: Message + ?Sized>(&self, message: &str) -> Result<LvcReader<M>, EngineError> {
+        self.check_not_started(|| format!("a reader of {message}"))?;
+        Ok(self.shared.lvc_reader(ENGINE_THREAD, message))
     }
 
     // Start and stop

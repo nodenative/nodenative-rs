@@ -139,6 +139,8 @@ struct Live {
 /// From the publishers of one version to all subscribers
 struct Route {
     info: &'static RecordInfo,
+    /// Of messages from elsewhere: without the subscribers that forward
+    relay: bool,
     /// `None` before the start and after `close()`. Borrowed while its handlers run, so `close()` can't free them.
     live: RefCell<Option<Live>>,
 }
@@ -254,6 +256,8 @@ impl fmt::Debug for RawPublisher {
 struct Subscriber {
     endpoint: Endpoint,
     handler: Handler,
+    /// Of [`Dispatcher::subscribe_forward`]
+    forwards: bool,
 }
 
 /// Who publishes and subscribes: complete at the start
@@ -284,7 +288,7 @@ impl Dispatcher {
     /// A message name of a type, in the version the config or the registry says. `capacities` has one for each array,
     /// or none to give them later with [`add_capacities`](Self::add_capacities).
     pub fn new(name: &str, info: &'static RecordInfo, capacities: &[u32]) -> Result<Self, DispatchError> {
-        let main = Rc::new(Route { info, live: RefCell::new(None) });
+        let main = Rc::new(Route { info, relay: false, live: RefCell::new(None) });
         let wiring = Wiring {
             capacities: vec![0; info.arrays.len()],
             subscribers: Vec::new(),
@@ -403,14 +407,17 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// The same, but before the subscribers there are: for what forwards messages. A message that another handler
-    /// publishes because of this one is then forwarded after it.
-    pub fn subscribe_raw_first<F>(&self, node: Option<&str>, handler: F) -> Result<(), DispatchError>
+    /// The same for what forwards the messages of this thread elsewhere, e.g. to other threads: it is called before
+    /// the other subscribers, so that a message that another handler publishes because of this one is forwarded after
+    /// it. It doesn't get what a [`relay_publisher`](Self::relay_publisher) publishes, which came from elsewhere.
+    pub fn subscribe_forward<F>(&self, node: Option<&str>, handler: F) -> Result<(), DispatchError>
     where
         F: Fn(SymbolId, RawRecord<'_>) + 'static,
     {
-        self.subscribe_raw(node, handler)?;
-        self.wiring.borrow_mut().subscribers.rotate_right(1);
+        self.check(self.info, node)?;
+        let endpoint = Endpoint { node: node.map(Rc::from), info: self.info };
+        let subscriber = Subscriber { endpoint, handler: Handler::new(handler), forwards: true };
+        self.wiring.borrow_mut().subscribers.insert(0, subscriber);
         Ok(())
     }
 
@@ -421,7 +428,8 @@ impl Dispatcher {
         handler: impl Fn(SymbolId, RawRecord<'_>) + 'static,
     ) {
         let endpoint = Endpoint { node: node.map(Rc::from), info };
-        self.wiring.borrow_mut().subscribers.push(Subscriber { endpoint, handler: Handler::new(handler) });
+        let subscriber = Subscriber { endpoint, handler: Handler::new(handler), forwards: false };
+        self.wiring.borrow_mut().subscribers.push(subscriber);
     }
 
     /// A publisher of the version `M`, maybe an older one than the dispatcher's. The dispatcher keeps `node`.
@@ -431,7 +439,13 @@ impl Dispatcher {
 
     /// A publisher of records that come as bytes, in the version of the dispatcher
     pub fn raw_publisher(&self, node: Option<&str>) -> Result<RawPublisher, DispatchError> {
-        Ok(RawPublisher { route: self.add_publisher(node, self.info)? })
+        Ok(RawPublisher { route: self.add_route(node, self.info, false)? })
+    }
+
+    /// The same for messages that come from elsewhere, e.g. another thread: they go to the subscribers, but not to
+    /// those of [`subscribe_forward`](Self::subscribe_forward), which would send them back
+    pub fn relay_publisher(&self, node: Option<&str>) -> Result<RawPublisher, DispatchError> {
+        Ok(RawPublisher { route: self.add_route(node, self.info, true)? })
     }
 
     fn add_publisher(
@@ -439,14 +453,24 @@ impl Dispatcher {
         node: Option<&str>,
         info: &'static RecordInfo,
     ) -> Result<Rc<Route>, DispatchError> {
+        self.add_route(node, info, false)
+    }
+
+    /// The route of a version, shared by its publishers. A relay's skips the subscribers that forward.
+    fn add_route(
+        &self,
+        node: Option<&str>,
+        info: &'static RecordInfo,
+        relay: bool,
+    ) -> Result<Rc<Route>, DispatchError> {
         self.check(info, node)?;
         let mut wiring = self.wiring.borrow_mut();
         if !wiring.publishers.iter().any(|p| p.node.as_deref() == node && p.info.same_layout(info)) {
             wiring.publishers.push(Endpoint { node: node.map(Rc::from), info });
         }
-        let known = wiring.routes.iter().find(|route| route.info.same_layout(info)).cloned();
-        Ok(known.unwrap_or_else(|| {
-            let route = Rc::new(Route { info, live: RefCell::new(None) });
+        let known = wiring.routes.iter().find(|route| route.relay == relay && route.info.same_layout(info));
+        Ok(known.cloned().unwrap_or_else(|| {
+            let route = Rc::new(Route { info, relay, live: RefCell::new(None) });
             wiring.routes.push(route.clone());
             route
         }))
@@ -491,7 +515,9 @@ impl Dispatcher {
         capacities[..wiring.capacities.len()].copy_from_slice(&wiring.capacities);
         let mut scratch = None;
         for route in &wiring.routes {
-            let targets = wiring.subscribers.iter().map(|subscriber| {
+            let subscribers =
+                wiring.subscribers.iter().filter(|subscriber| !(route.relay && subscriber.forwards));
+            let targets = subscribers.clone().map(|subscriber| {
                 let to = subscriber.endpoint.info;
                 let convert = (!route.info.reads_as(to)).then_some(to);
                 Target { call: subscriber.handler.call, data: subscriber.handler.data, convert }
@@ -500,7 +526,7 @@ impl Dispatcher {
             let converts = targets.iter().any(|target| target.convert.is_some());
             let scratch =
                 converts.then(|| scratch.get_or_insert_with(|| Rc::new(Scratch::new(largest))).clone());
-            let owners = wiring.subscribers.iter().map(|s| s.handler.owner.clone()).collect();
+            let owners = subscribers.map(|s| s.handler.owner.clone()).collect();
             *route.live.borrow_mut() = Some(Live { targets, capacities, scratch, _owners: owners });
         }
         wiring.started = true;

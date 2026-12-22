@@ -1,12 +1,15 @@
-//! Which threads publish and subscribe each message name, and the rings between them. See `doc/threads.md`.
+//! Which threads publish and subscribe each message name, the rings between them, and the LVCs that keep them. See
+//! `doc/threads.md` and `doc/lvc.md`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use nodenative_core::{RecordInfo, SymbolId};
 use tracing::{info, warn};
 
 use crate::engine::Engine;
 use crate::error::EngineError;
+use crate::lvc::{ReaderSlot, Started};
 
 /// The nodes on one side of a message name, by thread
 type Side = BTreeMap<usize, Vec<String>>;
@@ -51,14 +54,14 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
     for graph in &mut graphs {
         route(engine, graph)?;
         info!("message {}", describe(engine, graph));
-        if graph.subscribers.is_empty() {
+        if graph.subscribers.is_empty() && !engine.lvcs.iter().any(|lvc| lvc.keeps(&graph.name)) {
             warn!("message {} has no subscriber", graph.name);
         }
     }
     for at in 0..engine.disruptors.len() {
         connect(engine, at, &graphs)?;
     }
-    Ok(())
+    keep(engine, &graphs)
 }
 
 fn graphs(engine: &mut Engine) -> Result<Vec<Graph>, EngineError> {
@@ -85,19 +88,11 @@ fn graphs(engine: &mut Engine) -> Result<Vec<Graph>, EngineError> {
     Ok(graphs.into_values().collect())
 }
 
-/// Finds the disruptor to each thread that subscribes the name and doesn't publish it
+/// Finds the disruptor to each thread that subscribes the name and where another thread publishes it. A thread that
+/// publishes it too gets its own messages directly, and those of the others through the disruptor.
 fn route(engine: &Engine, graph: &mut Graph) -> Result<(), EngineError> {
-    let mut threads = graph.publishers.keys().copied();
-    let from = threads.next().expect("a name has a publisher");
-    if let Some(second) = threads.next() {
-        // Two orders of the same messages, and two threads for one subscriber
-        return Err(EngineError::TwoThreads {
-            message: graph.name.clone(),
-            first: engine.thread_name(from).into(),
-            second: engine.thread_name(second).into(),
-        });
-    }
-    for (&to, nodes) in graph.subscribers.iter().filter(|(to, _)| **to != from) {
+    for (&to, nodes) in &graph.subscribers {
+        let Some(&from) = graph.publishers.keys().find(|&&from| from != to) else { continue };
         let thread = engine.thread_name(to);
         let mut carriers =
             (0..engine.disruptors.len()).filter(|&at| engine.disruptors[at].carries(&graph.name, thread));
@@ -124,6 +119,13 @@ fn route(engine: &Engine, graph: &mut Graph) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// The threads that publish a name into a disruptor: those whose messages another thread gets through it
+fn senders(graph: &Graph, at: usize) -> impl Iterator<Item = usize> + '_ {
+    let to = graph.through.iter().filter(move |(_, through)| **through == at).map(|(to, _)| *to);
+    let to: Vec<usize> = to.collect();
+    graph.publishers.keys().copied().filter(move |from| to.iter().any(|to| to != from))
+}
+
 /// Creates the ring of a disruptor, and gives its ends to the threads
 fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), EngineError> {
     let error = |engine: &Engine, reason: String| EngineError::Disruptor {
@@ -139,8 +141,7 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
             format!("carries no message: no subscriber on another thread than the publisher needs {filter}");
         return Err(error(engine, reason));
     }
-    let publisher = |graph: &Graph| *graph.publishers.keys().next().expect("checked by route()");
-    let from = unique(carried.iter().map(|graph| publisher(graph)).collect());
+    let from = unique(carried.iter().flat_map(|graph| senders(graph, at)).collect());
     let to = carried.iter().flat_map(|graph| &graph.through);
     let to = unique(to.filter(|(_, through)| **through == at).map(|(to, _)| *to).collect());
     if let Some(both) = from.iter().find(|thread| to.contains(thread)) {
@@ -168,7 +169,8 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
     info!("{}", engine.disruptors[at]);
     let batch = engine.disruptors[at].batch();
     for (&thread, publisher) in from.iter().zip(handles.publishers) {
-        let messages = carried.iter().enumerate().filter(|(_, graph)| graph.publishers.contains_key(&thread));
+        let messages =
+            carried.iter().enumerate().filter(|(_, graph)| senders(graph, at).any(|from| from == thread));
         let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
         let (name, report) = (engine.disruptors[at].name().to_string(), handles.report.clone());
         engine.call(thread, move |local| local.add_output(&name, publisher, messages, report))??;
@@ -178,6 +180,85 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
         let messages = carried.iter().map(|graph| here(graph).then(|| graph.name.clone())).collect();
         let name = engine.disruptors[at].name().to_string();
         engine.call(thread, move |local| local.add_input(&name, subscriber, messages, batch))??;
+    }
+    Ok(())
+}
+
+/// Creates the cells of each LVC, connects its readers, and gives its writers to the threads that publish the names
+fn keep(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
+    let mut readers: Vec<Vec<Arc<ReaderSlot>>> = vec![Vec::new(); engine.lvcs.len()];
+    for slot in engine.shared.lvc_readers() {
+        let reader_error = |reason: String| EngineError::LvcReader {
+            node: slot.node.clone(),
+            message: slot.message.clone(),
+            reason,
+        };
+        let mut lvcs = (0..engine.lvcs.len()).filter(|&at| engine.lvcs[at].keeps(&slot.message));
+        match (lvcs.next(), lvcs.next()) {
+            (Some(at), None) => readers[at].push(slot),
+            (None, _) => return Err(reader_error("no LVC of the config keeps it".into())),
+            (Some(first), Some(second)) => {
+                let (first, second) = (engine.lvcs[first].name(), engine.lvcs[second].name());
+                return Err(reader_error(format!("two LVCs keep it, {first} and {second}")));
+            }
+        }
+    }
+    for (at, readers) in readers.into_iter().enumerate() {
+        let lvc = engine.lvcs[at].name().to_string();
+        let error = |reason: String| EngineError::Lvc { lvc: lvc.clone(), reason };
+        let kept: Vec<&Graph> = graphs.iter().filter(|graph| engine.lvcs[at].keeps(&graph.name)).collect();
+        if kept.is_empty() {
+            let filter = engine.lvcs[at].filter();
+            return Err(error(format!(
+                "keeps no message: no message name with a publisher matches {filter}"
+            )));
+        }
+        if readers.is_empty() {
+            return Err(error("has no reader: nodes get one with NodeContext::lvc()".into()));
+        }
+        for slot in &readers {
+            let reader_error = |reason: String| EngineError::LvcReader {
+                node: slot.node.clone(),
+                message: slot.message.clone(),
+                reason,
+            };
+            let Some(graph) = kept.iter().find(|graph| graph.name == slot.message) else {
+                let known = kept.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>().join(", ");
+                return Err(reader_error(format!("lvc {lvc} has no publisher of it: it keeps {known}")));
+            };
+            if graph.info.id != slot.info.id || !graph.info.reads_as(slot.info) {
+                let (reads, is) = (slot.info, graph.info);
+                let reason = format!(
+                    "it reads {} v{}, the message is {} v{}",
+                    reads.name, reads.version, is.name, is.version
+                );
+                return Err(reader_error(reason));
+            }
+        }
+        for graph in kept {
+            let size = graph.info.required_size(&graph.capacities);
+            let size = size.expect("Local::message() checked the capacities, and the sizes are below 4 GB");
+            let publishers = graph.publishers.values().flatten().cloned().collect();
+            let here = readers.iter().filter(|slot| slot.message == graph.name);
+            let mut names: Vec<String> = Vec::new();
+            for slot in here.clone() {
+                if !names.contains(&slot.node) {
+                    names.push(slot.node.clone());
+                }
+            }
+            let threads = graph.publishers.len();
+            let writers =
+                engine.lvcs[at].keep(graph.name.clone(), size, threads, publishers, names).map_err(error)?;
+            for slot in here {
+                let _ = slot.started.set(Started { cache: writers[0].cache().clone() });
+            }
+            let threads: Vec<usize> = graph.publishers.keys().copied().collect();
+            for (thread, writer) in threads.into_iter().zip(writers) {
+                let (lvc, message) = (lvc.clone(), graph.name.clone());
+                engine.call(thread, move |local| local.add_lvc(&lvc, &message, writer))??;
+            }
+        }
+        info!("{}", engine.lvcs[at]);
     }
     Ok(())
 }

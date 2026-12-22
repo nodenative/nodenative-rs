@@ -41,14 +41,19 @@ on the thread of a node, for tests.
 
 ## How messages cross
 
-At the start, once every node ran `init`, the engine looks at each message name: on which thread it is published, and
-on which threads it is subscribed. For each thread that subscribes and doesn't publish, it looks for the Disruptor node
-whose `messages` match the name, and whose `threads` (all without) has the thread. Then:
+At the start, once every node ran `init`, the engine looks at each message name: on which threads it is published, and
+on which threads it is subscribed. For each thread that subscribes and where another thread publishes, it looks for the
+Disruptor node whose `messages` match the name, and whose `threads` (all without) has the thread. Then:
 
-- on the thread of the publisher, the Disruptor node subscribes to the name first, before the nodes: each message goes
+- on each thread that publishes, the Disruptor node subscribes to the name first, before the nodes: each message goes
   into the ring, with its symbol, in the version of the name and its arrays compacted;
 - on each thread that receives, it publishes what it takes from the ring to the dispatcher of the thread, whose
   subscribers get the message as from a publisher there, in their own version.
+
+A name can be published on several threads, by several nodes or by nodes of one type. A thread that subscribes gets
+the messages of its own thread directly, and those of the others through the ring, each thread's in the order it
+published them. What a thread takes from a ring goes to its nodes only, not into the rings of that thread nor into an
+[LVC](lvc.md), so that no message comes twice. The threads that need it get it from the thread that published it.
 
 ```text
 thread feed                                   thread strategy
@@ -65,11 +70,15 @@ disruptor toStrategy: messages Book, Orders; from feed; to strategy; 1024 slots 
 
 The start fails, with the name of the message, the threads and the nodes, if:
 
-- a message name is published on two threads: a subscriber would get two orders of the messages;
 - no Disruptor node carries a name to a thread that subscribes it, or two do;
 - a Disruptor node carries nothing, or a name of its `threads` has no node;
 - a thread publishes into a Disruptor node and receives from it: when the ring is full, it would wait for itself. Use a
-  Disruptor node for each direction, or `threads`.
+  Disruptor node for each direction, or `threads`. For a name that threads `a` and `b` both publish and subscribe:
+
+```yaml
+  - { type: Disruptor, name: toA, params: { capacity: 1024, messages: [Quotes], threads: [a] } }
+  - { type: Disruptor, name: toB, params: { capacity: 1024, messages: [Quotes], threads: [b] } }
+```
 
 ### Disruptor node
 
@@ -124,7 +133,10 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | A node subscribes to a Disruptor node: `engine().addDisruptorSubscriber(this, "toStrategy")`, `subscribeMsg`, `poll()` | A node subscribes to the name, the engine finds the Disruptor node | The code of a node doesn't depend on the threads |
 | One subscriber of the ring for each node | One for each thread | A message crosses once, then the dispatcher of the thread calls its nodes |
 | A Disruptor node carries all the names that match | Only those that a thread needs | A message that no other thread wants costs nothing |
+| A Disruptor node takes a message name from one thread | From any number of threads | Each publishing thread has a publisher of the ring |
 | One publisher and one subscriber use an `SpscRing` | Always the ring of slots | The slots were faster in both languages, see [benchmarks](benchmarks.md#rings) |
 | `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait }]` | There is no event loop yet. `cpu` (pinning) comes later. |
 
-Not there yet: ThrottleDisruptor, ConflatedDisruptor and LVC nodes, Disruptor nodes in shared memory.
+Not there yet: ThrottleDisruptor and ConflatedDisruptor nodes, Disruptor nodes in shared memory.
+
+The latest message of each symbol, without every message: an [LVC node](lvc.md).

@@ -4,6 +4,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 
 - [Dispatcher](#dispatcher): one `publish()` to the subscribers of a thread
 - [Rings](#rings): a frame between threads through a Disruptor
+- [LVC](#lvc): the latest value of a cell, written and read by several threads
 - [Symbols](#symbols): finding and adding symbols in a table
 
 ## Dispatcher
@@ -95,6 +96,63 @@ cache the position of the slowest subscriber, and publishers of several threads 
 Subscribers here store their position once per poll, not once per frame.
 
 **On one thread, the difference is a few instructions.** The two rings do the same work for a frame.
+
+## LVC
+
+The time of one write or one read of a `LastValueCache`, with values of 32 bytes and 2 copies of each cell, in ns:
+[lvc.rs](../crates/channel/benches/lvc.rs) and [lvc.cpp](../bench/cpp/lvc.cpp). With several threads, it is the time of
+an operation as each thread sees it, while the others run as fast as they can.
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| write a cell | 3.9 | 3.4 | 4.6 | 3.8 |
+| read a cell | 4.5 | 5.1 | 4.1 | 3.5 |
+| write 1000 cells in turn | 4.5 | 4.3 | 5.7 | 4.6 |
+| read 10000 cells in turn | 5.9 | 5.7 | 5.2 | 5.0 |
+| read a cell that another thread writes | 77.3 | 71.1 | 75.9 | 54.9 |
+| 4 readers, 1 writer, 100 cells | 15.5 | 15.3 | 14.4 | 14.1 |
+| write a cell that 3 threads read | 37.1 | 35.4 | 38.6 | 42.0 |
+| 3 writers of 1 cell | 31.5 | 31.5 | 32.1 | 38.0 |
+
+Median of 5 rounds, 2026-12-22, on the same machine with nodenative at `d8a27bb` (its PR 14), load 2.5 to 2.7. Raw
+results: [2026-12-22-i9-9980HK-lvc-read.tsv](../bench/results/2026-12-22-i9-9980HK-lvc-read.tsv). With several threads
+the rounds differ by up to 2 times: take the differences below 30% there as noise.
+
+### What it says
+
+**The two are the same algorithm, and cost about the same.** The state, the sequence of the copy, the words, the
+sequence again; a write takes the next copy with a comparison, not a division.
+
+**Reads: Rust copies the words in a loop by index, which LLVM unrolls.** A loop over `as_chunks_mut` with `enumerate`
+stayed rolled, one word per turn, and a read of one cell took 6.3 ns against 4.7 in C++
+([results](../bench/results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv)). Now 4 loads and 4 stores: 3.5 ns. The same change
+in the write gains nothing.
+
+**A reader of a cell that a thread keeps writing: 55 to 80 ns in both.** The writer writes the same cell all the time,
+so with 2 copies a reader is disturbed when it reads for longer than one write takes, and reads again.
+
+**Several writers: the same.** They take the lock of the cell, a spin lock in both, which waits in the same way. The
+engine has several writers when several threads publish a name, and they wait for each other only when they write the
+same symbol at once.
+
+### Before nodenative PR 14
+
+Against nodenative at `b7aaf9b`, the C++ cache found the next copy with `% copies`, and copied each word with a `memcpy`
+of `min(8, length - i * 8)` bytes, which compilers don't turn into a move. Rust did neither, and was faster:
+
+| Case | C++ LTO | Rust LTO |
+|---|---:|---:|
+| write a cell | 7.7 | 4.5 |
+| read a cell | 14.2 | 6.6 |
+| read a cell that another thread writes | 840 | 81.1 |
+| 4 readers, 1 writer, 100 cells | 25.0 | 16.4 |
+
+The slower C++ reader of a cell being written was disturbed more often, which made it slower again. nodenative PR 14
+took both changes. Raw results: [2026-12-21-i9-9980HK-lvc.tsv](../bench/results/2026-12-21-i9-9980HK-lvc.tsv), with
+load 3 to 11.
+
+The harnesses find the next cell without a division too: it took longer than a write. "read a cell" writes its cell
+first: `CASE="read a cell"` alone read an empty cell before, 1.2 ns in both.
 
 ## Symbols
 
