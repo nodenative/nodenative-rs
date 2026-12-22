@@ -1,8 +1,9 @@
 //! A Rust TcpPublisher, a C++ engine that relays its messages (a TcpSubscriber, then a TcpPublisher), and a Rust
-//! TcpSubscriber: both directions between the two versions, with the symbols of their tables. Needs the sample engine of the C++ nodenative:
+//! TcpSubscriber: both directions between the two versions, with the symbols of their tables, in plain TCP and with
+//! TLS and client certificates. Needs the sample engine of the C++ nodenative:
 //!
 //! ```text
-//! NODENATIVE_CPP_ENGINE=../nodenative/out/cmake/engine_sample cargo test -p nodenative-net --test cpp -- --ignored
+//! NODENATIVE_CPP_ENGINE=$(cd ../nodenative && pwd)/out/cmake/engine_sample cargo test -p nodenative-net --test cpp -- --ignored
 //! ```
 
 use std::cell::Cell;
@@ -16,6 +17,8 @@ use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes};
 use nodenative::{
     Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolTable, message,
 };
+
+mod common;
 
 /// `StatusMsg` of samples/engine/nodes.cpp
 #[message("sample.Status", version = 1)]
@@ -149,20 +152,45 @@ impl Drop for Cpp {
 #[test]
 #[ignore = "needs the C++ engine: NODENATIVE_CPP_ENGINE"]
 fn through_a_cpp_engine() {
+    relay(false);
+}
+
+/// Both publishers ask for a client certificate, both subscribers check the publisher's: OpenSSL against rustls in
+/// both directions
+#[test]
+#[ignore = "needs the C++ engine: NODENATIVE_CPP_ENGINE"]
+fn through_a_cpp_engine_with_tls() {
+    relay(true);
+}
+
+fn relay(tls: bool) {
     let program =
         std::env::var("NODENATIVE_CPP_ENGINE").expect("NODENATIVE_CPP_ENGINE: the C++ engine_sample");
-    let mut rust_out = engine(
+    let certs = common::certificates().display().to_string();
+    let (server, client) = if tls {
+        (
+            format!(
+                ", tls: {{ cert: '{certs}/cert.pem', key: '{certs}/key.pem', clientCa: '{certs}/client-ca.pem' }}"
+            ),
+            format!(
+                ", tls: {{ ca: '{certs}/ca.pem', cert: '{certs}/client-cert.pem', key: '{certs}/client-key.pem' }}"
+            ),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    let mut rust_out = engine(&format!(
         "
-symbols: [{ type: main, capacity: 16 }]
+symbols: [{{ type: main, capacity: 16 }}]
 nodes:
-  - { type: Feed, name: feed, thread: feed }
-  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [VenueStatus], \
-           symbols: main } }
-",
-    );
+  - {{ type: Feed, name: feed, thread: feed }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [VenueStatus], \
+           symbols: main{server} }} }}
+"
+    ));
     let rust_port = rust_out.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
     let cpp_port = free_port();
-    let folder = std::env::temp_dir().join(format!("nodenative-cpp-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("nodenative-cpp-{}-{tls}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let config = folder.join("relay.yaml");
     std::fs::write(
@@ -172,9 +200,9 @@ nodes:
 symbols: [{{ type: main, capacity: 16 }}]
 nodes:
   - {{ name: in, type: TcpSubscriber, thread: net, params: {{ connect: '127.0.0.1:{rust_port}', messages: \
-             {{ VenueStatus: sample.Status }}, symbols: main }} }}
+             {{ VenueStatus: sample.Status }}, symbols: main{client} }} }}
   - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{cpp_port}', messages: \
-             [VenueStatus], symbols: main }} }}
+             [VenueStatus], symbols: main{server} }} }}
 "
         ),
     )
@@ -192,7 +220,7 @@ nodes:
 symbols: [{{ type: main, capacity: 16 }}]
 nodes:
   - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{cpp_port}', reconnect: 10ms, \
-         messages: {{ VenueStatus: sample.Status }}, symbols: main }} }}
+         messages: {{ VenueStatus: sample.Status }}, symbols: main{client} }} }}
   - {{ type: Check, name: check, thread: net }}
 "
     ));

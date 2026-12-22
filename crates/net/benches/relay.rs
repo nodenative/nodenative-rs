@@ -4,8 +4,9 @@
 //! time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE` names
 //! it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
 //!
-//! The cases: `plain`, symbol IDs as they are, and `symbols`, every node with `symbols: main`: each subscriber finds
-//! the symbol of the message in its own table. `CASE=symbols` runs one.
+//! The cases: `plain`, symbol IDs as they are; `symbols`, every node with `symbols: main`: each subscriber finds the
+//! symbol of the message in its own table; `tls`, every connection with TLS (a server certificate, checked by the
+//! subscriber). `CASE=symbols` runs one.
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-net --bench relay
@@ -131,17 +132,40 @@ fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// What the configs of a case add: the table, then the param of the network nodes
-fn symbols(case: &str) -> (&'static str, &'static str) {
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+/// What the configs of a case add
+struct Case {
+    /// A section of the config
+    table: &'static str,
+    /// Params of the publishers, then of the subscribers
+    publisher: String,
+    subscriber: String,
+}
+
+fn case_of(case: &str) -> Case {
     match case {
-        "symbols" => ("symbols: [{ type: main, capacity: 16 }]", ", symbols: main"),
-        _ => ("", ""),
+        "symbols" => Case {
+            table: "symbols: [{ type: main, capacity: 16 }]",
+            publisher: ", symbols: main".into(),
+            subscriber: ", symbols: main".into(),
+        },
+        "tls" => {
+            let certs = common::certificates().display().to_string();
+            Case {
+                table: "",
+                publisher: format!(", tls: {{ cert: '{certs}/cert.pem', key: '{certs}/key.pem' }}"),
+                subscriber: format!(", tls: {{ ca: '{certs}/ca.pem' }}"),
+            }
+        }
+        _ => Case { table: "", publisher: String::new(), subscriber: String::new() },
     }
 }
 
 /// The config of a relay, for both languages: Ping from `from`, to subscribers on `listen`
 fn relay_config(from: u16, listen: u16, rust: bool, case: &str) -> String {
-    let (table, param) = symbols(case);
+    let Case { table, publisher, subscriber } = case_of(case);
     let threads = if rust {
         "[{ name: net, wait: spin }, { name: out, wait: spin }]"
     } else {
@@ -153,8 +177,8 @@ fn relay_config(from: u16, listen: u16, rust: bool, case: &str) -> String {
 threads: {threads}
 nodes:
   - {{ name: in, type: TcpSubscriber, thread: net, params: {{ connect: '127.0.0.1:{from}', reconnect: 10ms, \
-         messages: {{ Ping: sample.Status }}{param} }} }}
-  - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{listen}', messages: [Ping]{param} \
+         messages: {{ Ping: sample.Status }}{subscriber} }} }}
+  - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{listen}', messages: [Ping]{publisher} \
          }} }}
 "
     )
@@ -174,15 +198,25 @@ impl Drop for Relay {
         if let Relay::Cpp(child, config) = self {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = std::fs::remove_file(config.with_extension("log"));
             let _ = std::fs::remove_file(config);
         }
     }
 }
 
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+/// Waits until `done` is true, at most 20 s; then fails with the log of the C++ relay, if any
+fn wait_for(what: &str, relay: &Relay, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !done() {
-        assert!(Instant::now() < deadline, "waited 20 s for {what}");
+        if Instant::now() >= deadline {
+            let log = match relay {
+                Relay::Cpp(_, config) => {
+                    std::fs::read_to_string(config.with_extension("log")).unwrap_or_default()
+                }
+                Relay::Rust { .. } => String::new(),
+            };
+            panic!("waited 20 s for {what}; the log of the C++ relay:\n{log}");
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -192,29 +226,30 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     let shared = shared();
     shared.back.store(0, Ordering::Release);
     shared.go.store(false, Ordering::Release);
-    let (table, param) = symbols(case);
+    let Case { table, publisher, subscriber } = case_of(case);
     let mut sender = engine(&format!(
         "
 {table}
 threads: [{{ name: ping, wait: spin }}, {{ name: out, wait: spin }}]
 nodes:
   - {{ type: Sender, name: sender, thread: ping, params: {{ symbols: {} }} }}
-  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Ping]{param} }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Ping]{publisher} }} }}
 ",
-        !param.is_empty()
+        case == "symbols"
     ));
     let from = sender.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
     let listen = free_port();
     let config = relay_config(from, listen, cpp.is_none(), case);
-    let _relay = match cpp {
+    let relay = match cpp {
         None => Relay::Rust { _engine: Box::new(engine(&config)) },
         Some(program) => {
             let file = std::env::temp_dir().join(format!("nodenative-relay-{}.yaml", std::process::id()));
             std::fs::write(&file, config).unwrap();
+            let log = std::fs::File::create(file.with_extension("log")).unwrap();
             let child = Command::new(program)
                 .args(["-c", file.to_str().unwrap(), "-i", "relay"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
                 .spawn()
                 .unwrap();
             Relay::Cpp(child, file)
@@ -226,15 +261,19 @@ nodes:
 threads: [{{ name: back, wait: spin }}]
 nodes:
   - {{ type: TcpSubscriber, name: in, thread: back, params: {{ connect: '127.0.0.1:{listen}', reconnect: 10ms, \
-         messages: {{ Ping: sample.Status }}{param} }} }}
+         messages: {{ Ping: sample.Status }}{subscriber} }} }}
   - {{ type: Receiver, name: receiver, thread: back }}
 "
     ));
-    wait_for("the relay", || sender.with_node("out", |node: &TcpPublisher| node.clients()).unwrap() == 1);
-    wait_for("the receiver", || receiver.with_node("in", |node: &TcpSubscriber| node.connected()).unwrap());
+    wait_for("the relay", &relay, || {
+        sender.with_node("out", |node: &TcpPublisher| node.clients()).unwrap() == 1
+    });
+    wait_for("the receiver", &relay, || {
+        receiver.with_node("in", |node: &TcpSubscriber| node.connected()).unwrap()
+    });
     // The sender starts when the receiver is there: the first message waits for nobody
     shared.go.store(true, Ordering::Release);
-    wait_for("the round trips", || shared.back.load(Ordering::Acquire) == WARMUP + TRIPS);
+    wait_for("the round trips", &relay, || shared.back.load(Ordering::Acquire) == WARMUP + TRIPS);
     receiver.stop().unwrap();
     sender.stop().unwrap();
     let mut trips: Vec<u64> =
@@ -259,7 +298,7 @@ fn main() {
         None => vec![("rust", None)],
     };
     let only = std::env::var("CASE").ok();
-    let cases: Vec<&str> = ["plain", "symbols"]
+    let cases: Vec<&str> = ["plain", "symbols", "tls"]
         .into_iter()
         .filter(|case| only.as_deref().is_none_or(|only| only == *case))
         .collect();
