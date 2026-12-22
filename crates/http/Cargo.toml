@@ -21,6 +21,8 @@ hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "h
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
+# The hash of the paths of StaticFile
+foldhash.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # TLS with the default provider, aws-lc-rs, as nodenative-net

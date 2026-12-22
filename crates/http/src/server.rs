@@ -5,7 +5,9 @@ use std::convert::Infallible;
 use std::fmt;
 use std::net::{SocketAddr, TcpListener as StdListener, ToSocketAddrs};
 use std::panic::AssertUnwindSafe;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -443,8 +445,13 @@ impl Shared {
             return empty(StatusCode::PAYLOAD_TOO_LARGE);
         }
         let (head, body) = request.into_parts();
-        let body = match Limited::new(body, self.max_body_size).collect().await {
-            Ok(body) => body.to_bytes(),
+        let body = if hyper::body::Body::is_end_stream(&body) {
+            Ok(bytes::Bytes::new()) // a GET has none
+        } else {
+            Limited::new(body, self.max_body_size).collect().await.map(|body| body.to_bytes())
+        };
+        let body = match body {
+            Ok(body) => body,
             Err(error) if error.is::<LengthLimitError>() => return empty(StatusCode::PAYLOAD_TOO_LARGE),
             Err(error) => {
                 tracing::debug!("{} {}: the body: {error}", head.method, head.uri);
@@ -453,8 +460,14 @@ impl Shared {
         };
         let (method, uri) = (head.method.clone(), head.uri.clone());
         let request = Request::with_connection(http::Request::from_parts(head, body), connection.clone());
-        let run = AssertUnwindSafe(self.run(request)).catch_unwind();
-        match tokio::time::timeout(self.response_timeout, run).await {
+        let mut run = pin!(AssertUnwindSafe(self.run(request)).catch_unwind());
+        // Most routes answer at once: the timer only for those that wait
+        let first = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        let ran = match first {
+            Poll::Ready(ran) => Ok(ran),
+            Poll::Pending => tokio::time::timeout(self.response_timeout, run).await,
+        };
+        match ran {
             Ok(Ok(Ok(Outcome::Respond(response)))) => response,
             Ok(Ok(Ok(Outcome::Next(_)))) => empty(StatusCode::NOT_FOUND),
             Ok(Ok(Err(error))) => {

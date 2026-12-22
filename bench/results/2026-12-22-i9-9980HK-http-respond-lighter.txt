@@ -1,0 +1,48 @@
+The time of Shared::respond inside the Rust server, in ns per request: the mean of each 50000 requests, from a timer
+around the call in run_connection (a temporary patch, not in the repo: Instant::now before, elapsed after, summed in an
+AtomicU64). The config and the client of bench/http_cpu.sh: a StaticFile, GET of 1 KiB, 150000 requests, one at a time.
+2026-12-22 13:32, i9-9980HK, macOS, load 2.9 to 3.0.
+
+before: the server of 79311bf (static-file); after: the request path without 4 of its allocations (Body of bytes,
+matches on the stack, no values for templates without parameters, one body in StaticFile). In turns.
+
+before 1: round trip 36.6 µs; respond 2788 ns respond 2956 ns respond 2697 ns
+after 1: round trip 35.3 µs; respond 2596 ns respond 2611 ns respond 2613 ns
+before 2: round trip 35.3 µs; respond 2789 ns respond 2871 ns respond 2820 ns
+after 2: round trip 35.4 µs; respond 2491 ns respond 2414 ns respond 2543 ns
+before 3: round trip 37.5 µs; respond 2957 ns respond 2817 ns respond 3110 ns
+after 3: round trip 35.1 µs; respond 2450 ns respond 2453 ns respond 2474 ns
+
+Inside respond, with more timers (each about 25 ns), after the allocations: before the plugins (body, Request) 308,
+the plugins 2118 (the mount 141, the handler of StaticFile 887, of which StaticFile::respond 635), respond 2950.
+
+Each next step against the one before, in turns, the same way (13:35 to 13:45, load 2.3 to 3.3):
+
+timer: respond polls the route once, and starts the timer of responseTimeout only if it waits
+after 1: round trip 38.1 µs; respond 2926 ns respond 2798 ns respond 2881 ns
+timer 1: round trip 34.4 µs; respond 2294 ns respond 2252 ns respond 2301 ns
+after 2: round trip 34.6 µs; respond 2615 ns respond 2640 ns respond 2610 ns
+timer 2: round trip 34.9 µs; respond 2399 ns respond 2344 ns respond 2329 ns
+after 3: round trip 35.8 µs; respond 2417 ns respond 2588 ns respond 2484 ns
+timer 3: round trip 35.1 µs; respond 2431 ns respond 2329 ns respond 2356 ns
+
+static: StaticFile makes the headers of each file and coding (200 and 304) at start and clones them, and finds its
+files with foldhash instead of SipHash
+timer 1: round trip 36.0 µs; respond 2593 ns respond 2777 ns respond 2561 ns
+static 1: round trip 34.3 µs; respond 2107 ns respond 2167 ns respond 2226 ns
+timer 2: round trip 34.4 µs; respond 2281 ns respond 2238 ns respond 2245 ns
+static 2: round trip 34.3 µs; respond 2251 ns respond 2248 ns respond 2132 ns
+timer 3: round trip 36.2 µs; respond 2360 ns respond 2608 ns respond 2424 ns
+static 3: round trip 35.1 µs; respond 2192 ns respond 2120 ns respond 2101 ns
+
+collect: a body that ended (a GET) isn't collected
+static 1: round trip 35.1 µs; respond 2214 ns respond 2148 ns respond 2195 ns
+collect 1: round trip 34.0 µs; respond 2010 ns respond 2067 ns respond 2081 ns
+static 2: round trip 34.4 µs; respond 2102 ns respond 2096 ns respond 2149 ns
+collect 2: round trip 35.1 µs; respond 2153 ns respond 2075 ns respond 2184 ns
+static 3: round trip 36.0 µs; respond 2455 ns respond 2352 ns respond 2286 ns
+collect 3: round trip 35.1 µs; respond 2206 ns respond 2113 ns respond 2147 ns
+
+Medians of the 9 values of each: before 2820 and after 2491 in their turns; after 2615 and timer 2329; timer 2424 and
+static 2167; static 2195 and collect 2113. Each step against the one before it in the same turns: allocations
+-330, timer -280, static -250, collect -80: about 2820 to 2110, 25% of respond.

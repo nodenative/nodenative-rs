@@ -485,6 +485,48 @@ the body, the `Request`, the mounts, the routes, the timers and StaticFile. In �
 4 allocations and code spread over the layer: no single function stands out in a profile. That layer is what to make
 lighter. A run of its own, before: [2026-12-22-i9-9980HK-http-cpu.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu.tsv).
 
+### A lighter request
+
+A timer around `respond` inside the server found where the 2.7 µs go, and measured each step against the one before,
+in turns ([2026-12-22-i9-9980HK-http-respond-lighter.txt](../bench/results/2026-12-22-i9-9980HK-http-respond-lighter.txt)):
+
+| Step | `respond`, ns |
+|---|---:|
+| Before | 2820 |
+| No allocation for a body of bytes (`Body`), for the matches of the routes (on the stack), for the values of a template without parameters, nor for a second body in StaticFile: 6 allocations a request instead of 10, hyper's 5 and the box of the future of the route | −330 |
+| The timer of `responseTimeout` only for a route that doesn't answer at once | −280 |
+| StaticFile: the headers of each file and coding made at start, its files found with foldhash instead of SipHash | −250 |
+| A body that ended (a GET) isn't collected | −80 |
+| After | 2110 |
+
+The rest is spread over the layer: the mount, the box of the future of the route, the moves of the `Request` (344
+bytes), and the caches, cold after each wait for the next request.
+
+The same benches as above, before and after, in turns, each with the C++ server; 2 turns of 5 rounds, 2026-12-22 13:45,
+load 2.9, then 1.4 to 2.6: [2026-12-22-i9-9980HK-round-trip-lighter.tsv](../bench/results/2026-12-22-i9-9980HK-round-trip-lighter.tsv).
+Medians in µs; C++ in the turns of each.
+
+| Case | Rust before | Rust after | C++ | Rust after, fastest | C++, fastest |
+|---|---:|---:|---:|---:|---:|
+| `h1` | 50.2 | 50.0 | 49.2, 48.3 | 45.5 | 44.4 |
+| `h1-100k` | 68.6 | 67.4 | 73.7, 73.0 | 62.0 | 62.9 |
+| `h1-304` | 48.8 | 46.5 | 48.4, 48.5 | 42.4 | 41.9 |
+| `h2c` | 65.1 | 64.7 | 65.1, 65.2 | 58.7 | 56.1 |
+| `https-h2` | 71.7 | 68.2 | 77.8, 72.7 | 65.1 | 66.7 |
+
+| Server | User | System | Allocations |
+|---|---:|---:|---:|
+| Rust before | 10.1 | 11.3 | 10 |
+| Rust after | 9.3 | 10.9 | 6 |
+| C++ | 9.9 | 9.5 | |
+
+`http_cpu.sh`, medians of 3 turns: [2026-12-22-i9-9980HK-http-cpu-lighter-final.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu-lighter-final.tsv).
+
+**Rust now uses less user time than C++, and answers a 304 faster; the medians of a small file are within 1 µs.** What
+is left is system time: 1.4 µs more a request, in how tokio and hyper use the sockets and kqueue. The fastest
+round trip of a small file is still about 1 µs behind, 2.5 in `h2c`. The first try, only the allocations, measured
+with `ps`, showed nothing: its steps are below what `ps` can see ([2026-12-22-i9-9980HK-http-cpu-lighter.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu-lighter.tsv)).
+
 ## Tokio
 
 The same work with nodenative and with [tokio](https://tokio.rs) 1.55, the async runtime of Rust: an order of 24 bytes

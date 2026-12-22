@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, StatusCode, header};
+use foldhash::fast::RandomState;
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use nodenative_config::{ConfigError, Value, duration};
 use nodenative_engine::NodeResult;
 use serde::Deserialize;
 
 use crate::plugin::{HttpPlugin, PluginContext};
-use crate::request::{Outcome, Request, Response, body};
+use crate::request::{Body, Outcome, Request, Response, body};
 use crate::routes::Routes;
 
 /// The keys of an entry
@@ -45,24 +46,54 @@ fn optional_duration<'de, D: serde::Deserializer<'de>>(
     duration::deserialize(deserializer).map(Some)
 }
 
-/// A content coding of a file: `app.js.br` next to `app.js`
-#[derive(Debug)]
-struct Encoding {
-    coding: HeaderValue,
-    /// Its name in `Accept-Encoding`
-    name: &'static str,
-    content: Bytes,
-    etag: HeaderValue,
-}
-
 /// A file, ready to send: its bytes are shared by the responses
 #[derive(Debug)]
 struct File {
+    plain: Variant,
+    /// `app.js.br` and `app.js.gz` next to `app.js`
+    codings: Vec<Variant>,
+}
+
+/// The file or one of its codings, with the headers of its responses, made once
+#[derive(Debug)]
+struct Variant {
     content: Bytes,
-    etag: HeaderValue,
-    content_type: HeaderValue,
+    /// The name of its coding in `Accept-Encoding`; empty for the file itself
+    coding: &'static str,
+    /// Its `ETag`, to find in `If-None-Match`
+    etag: String,
+    /// `ETag`, `Cache-Control`, and with codings `Vary` and `Content-Encoding`: those of a 304
+    not_modified: HeaderMap,
+    /// Those and `Content-Type`: those of a 200
+    headers: HeaderMap,
+}
+
+/// What the variants of a file share
+struct Common {
     cache_control: HeaderValue,
-    encodings: Vec<Encoding>,
+    content_type: HeaderValue,
+    /// The file has codings: its responses vary with `Accept-Encoding`
+    vary: bool,
+}
+
+impl Variant {
+    /// `coding`: its name in `Accept-Encoding` and the suffix of its file; `None` for the file itself
+    fn new(content: &Bytes, coding: Option<(&'static str, &str)>, common: &Common) -> Self {
+        let (name, suffix) = coding.unwrap_or(("", ""));
+        let etag = etag(content, suffix);
+        let mut not_modified = HeaderMap::with_capacity(4);
+        not_modified.insert(header::ETAG, HeaderValue::from_str(&etag).expect("hexadecimal and a suffix"));
+        not_modified.insert(header::CACHE_CONTROL, common.cache_control.clone());
+        if common.vary {
+            not_modified.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        }
+        if !name.is_empty() {
+            not_modified.insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
+        }
+        let mut headers = not_modified.clone();
+        headers.insert(header::CONTENT_TYPE, common.content_type.clone());
+        Self { content: content.clone(), coding: name, etag, not_modified, headers }
+    }
 }
 
 /// Serves the files of a folder, read once when the node is created: a request never waits for the disk.
@@ -80,7 +111,7 @@ struct File {
 /// can't reach other files. A method other than GET and HEAD, or a path without file, goes to the next plugins.
 #[derive(Debug)]
 pub struct StaticFile {
-    files: HashMap<String, File>,
+    files: HashMap<String, File, RandomState>,
     index: String,
     spa: bool,
 }
@@ -103,25 +134,25 @@ impl HttpPlugin for StaticFile {
             Some(cache) => HeaderValue::from_str(&format!("public, max-age={}", cache.as_secs()))?,
             None => HeaderValue::from_static("no-cache"),
         };
-        let mut files = HashMap::with_capacity(contents.len());
+        let mut files = HashMap::with_capacity_and_hasher(contents.len(), RandomState::default());
         for (path, content) in &contents {
-            let mut encodings = Vec::new();
-            for (suffix, name) in [(".br", "br"), (".gz", "gzip")] {
-                if let Some(compressed) = contents.get(&format!("{path}{suffix}")) {
-                    let etag = etag(compressed, suffix);
-                    let coding = HeaderValue::from_static(name);
-                    encodings.push(Encoding { coding, name, content: compressed.clone(), etag });
-                }
-            }
+            let codings: Vec<_> = [(".br", "br"), (".gz", "gzip")]
+                .into_iter()
+                .filter_map(|(suffix, name)| Some((contents.get(&format!("{path}{suffix}"))?, name, suffix)))
+                .collect();
             let is_index =
                 path.strip_suffix(params.index.as_str()).is_some_and(|folder| folder.ends_with('/'));
-            let cache_control = if is_index { HeaderValue::from_static("no-cache") } else { cache.clone() };
-            let file = File {
-                content: content.clone(),
-                etag: etag(content, ""),
+            let common = Common {
+                cache_control: if is_index { HeaderValue::from_static("no-cache") } else { cache.clone() },
                 content_type: HeaderValue::from_static(content_type(path)),
-                cache_control,
-                encodings,
+                vary: !codings.is_empty(),
+            };
+            let file = File {
+                plain: Variant::new(content, None, &common),
+                codings: codings
+                    .into_iter()
+                    .map(|(compressed, name, suffix)| Variant::new(compressed, Some((name, suffix)), &common))
+                    .collect(),
             };
             files.insert(path.clone(), file);
         }
@@ -158,26 +189,23 @@ impl StaticFile {
             true => self.resolve(&percent_decode(request.path())?, page),
             false => self.resolve(request.path(), page),
         }?;
-        let (mut content, mut etag) = (&file.content, &file.etag);
-        let mut response = Response::new(body(Bytes::new()));
-        let headers = response.headers_mut();
-        if !file.encodings.is_empty() {
-            headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        let variant = if file.codings.is_empty() {
+            &file.plain
+        } else {
             let accepted = request.header(header::ACCEPT_ENCODING).unwrap_or("");
-            if let Some(encoding) = file.encodings.iter().find(|encoding| accepts(accepted, encoding.name)) {
-                headers.insert(header::CONTENT_ENCODING, encoding.coding.clone());
-                (content, etag) = (&encoding.content, &encoding.etag);
-            }
-        }
-        headers.insert(header::ETAG, etag.clone());
-        headers.insert(header::CACHE_CONTROL, file.cache_control.clone());
-        let etag_text = etag.to_str().expect("an ETag is ASCII");
-        if request.header(header::IF_NONE_MATCH).is_some_and(|tags| tags.contains(etag_text)) {
-            *response.status_mut() = StatusCode::NOT_MODIFIED;
-            return Some(response);
-        }
-        headers.insert(header::CONTENT_TYPE, file.content_type.clone());
-        *response.body_mut() = body(content.clone()); // shares the bytes
+            file.codings.iter().find(|coding| accepts(accepted, coding.coding)).unwrap_or(&file.plain)
+        };
+        let response =
+            if request.header(header::IF_NONE_MATCH).is_some_and(|tags| tags.contains(&variant.etag)) {
+                let mut response = Response::new(Body::empty());
+                *response.status_mut() = StatusCode::NOT_MODIFIED;
+                *response.headers_mut() = variant.not_modified.clone();
+                response
+            } else {
+                let mut response = Response::new(body(variant.content.clone())); // shares the bytes
+                *response.headers_mut() = variant.headers.clone();
+                response
+            };
         Some(response)
     }
 
@@ -276,11 +304,11 @@ fn content_type(path: &str) -> &'static str {
 }
 
 /// A strong validator of a content: FNV-1a of 64 bits, in hexadecimal and quotes, with the suffix of its coding
-fn etag(content: &[u8], suffix: &str) -> HeaderValue {
+fn etag(content: &[u8], suffix: &str) -> String {
     let hash = content
         .iter()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &c| (hash ^ u64::from(c)).wrapping_mul(0x100_0000_01b3));
-    HeaderValue::from_str(&format!("\"{hash:016x}{suffix}\"")).expect("ASCII")
+    format!("\"{hash:016x}{suffix}\"")
 }
 
 /// The client accepts a content coding: it is in `Accept-Encoding`, or `*` is, without `q=0`
