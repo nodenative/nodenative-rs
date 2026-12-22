@@ -701,6 +701,7 @@ dependencies = [
 name = "nodenative-http"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "bytes",
  "foldhash",
  "futures-util",
@@ -711,6 +712,7 @@ dependencies = [
  "inventory",
  "nodenative",
  "nodenative-config",
+ "nodenative-core",
  "nodenative-engine",
  "rcgen",
  "regex",

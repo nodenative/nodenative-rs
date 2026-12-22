@@ -94,6 +94,14 @@ pub fn empty(status: StatusCode) -> Response {
     response
 }
 
+/// A response of JSON: `Content-Type: application/json`
+pub fn json(status: StatusCode, json: impl Into<Bytes>) -> Response {
+    let mut response = Response::new(body(json));
+    *response.status_mut() = status;
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
+
 /// A response of text: `Content-Type: text/plain; charset=utf-8`
 pub fn text(status: StatusCode, text: impl Into<Bytes>) -> Response {
     let mut response = Response::new(body(text));

@@ -1,0 +1,579 @@
+//! The JSON plugins MsgPublisher, Lvc and Symbols: the cases of `HttpServer_test.cpp` of the C++ nodenative
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Mutex;
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
+
+use common::{Reply, address, send};
+use nodenative::config::parse_yaml;
+use nodenative::http::add_nodes;
+use nodenative::{
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Registry, SymbolId, element, message, symbol,
+};
+
+#[message("trading.Order", version = 1)]
+struct OrderMsg {
+    order_id: u64,
+    qty: u32,
+    _pad0: u32,
+}
+
+#[message("md.Quote", version = 1)]
+struct QuoteMsg {
+    #[timestamp]
+    time: i64,
+    price: i64,
+}
+
+#[element]
+struct BookLevel {
+    price: i64,
+    qty: u32,
+    _pad0: u32,
+}
+
+#[message("md.Book", version = 1, arrays(levels: BookLevel))]
+struct BookMsg {
+    instrument_id: u64,
+}
+
+#[element]
+struct Listing {
+    venue: u32,
+    lot: u32,
+}
+
+#[symbol("test.Stock", version = 1, arrays(listings: Listing))]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u64,
+}
+
+/// A symbol type without fields: no JSON
+#[symbol("test.Bare", version = 1)]
+#[derive(PartialEq, Eq, Hash)]
+struct BareSym {
+    _id: u64,
+}
+
+/// The tests share ORDERS, and the engines' logs
+static SERIAL: Mutex<()> = Mutex::new(());
+/// What the recorders got: symbol, order ID, quantity, thread
+static ORDERS: Mutex<Vec<(SymbolId, u64, u32, ThreadId)>> = Mutex::new(Vec::new());
+
+/// Records the Orders
+struct Recorder;
+
+impl Node for Recorder {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Orders", |_: &Self, symbol, order: &OrderMsg| {
+            let thread = std::thread::current().id();
+            ORDERS.lock().unwrap().push((symbol, order.order_id, order.qty, thread));
+        })?;
+        Ok(Self)
+    }
+}
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    let serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ORDERS.lock().unwrap().clear();
+    serial
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::new();
+    add_nodes(&mut registry).unwrap();
+    registry.add_message::<OrderMsg>().unwrap().add_message::<QuoteMsg>().unwrap();
+    registry.add_message::<Flex<BookMsg>>().unwrap().add_node::<Recorder>("OrderRecorder").unwrap();
+    registry.add_symbol::<Flex<StockSym>>().unwrap().add_symbol::<BareSym>().unwrap();
+    registry
+}
+
+/// An engine of the config, whose table `main` has these symbols
+fn engine(config: &str, symbols: &[&str]) -> Engine {
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    if !symbols.is_empty() {
+        let table = engine.symbol_table::<MainSymbol>().unwrap();
+        for name in symbols {
+            table.get_index(&MainSymbol::new(name).unwrap()).unwrap();
+        }
+    }
+    engine.start().unwrap();
+    engine
+}
+
+/// The error of a config, at its configuration or its start
+fn error(config: &str) -> String {
+    let mut engine = Engine::new(registry());
+    match engine.configure(&parse_yaml(config, "a.yaml").unwrap()) {
+        Err(error) => error.to_string(),
+        Ok(()) => engine.start().err().map_or_else(|| "no error".into(), |error| error.to_string()),
+    }
+}
+
+fn post(address: SocketAddr, path: &str, body: &str) -> Reply {
+    send(address, false, "POST", path, &[("content-type", "application/json")], body)
+}
+
+fn get(address: SocketAddr, path: &str) -> Reply {
+    common::get(address, path)
+}
+
+/// A POST of bytes that may not be UTF-8: the whole answer
+fn post_bytes(address: SocketAddr, path: &str, body: &[u8]) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    String::from_utf8(answer).unwrap()
+}
+
+#[track_caller]
+fn expect(reply: Reply, status: u16, body: &str) {
+    assert_eq!((reply.status.as_u16(), reply.body.as_str()), (status, format!("{body}\n").as_str()));
+    assert_eq!(reply.headers["content-type"], "application/json");
+}
+
+const PUBLISHING: &str = "
+symbols:
+  - { type: main, capacity: 16 }
+nodes:
+  - type: LVC
+    name: latest
+    params: { symbols: main, messages: [Quotes] }
+  - { type: OrderRecorder, name: recorder, thread: web }
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      threads: 3
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins:
+        - type: MsgPublisher
+          path: /publish
+          symbols: main
+          messages:
+            Quotes: md.Quote
+            Orders: trading.Order
+            Book: { type: md.Book, capacities: [2] }
+        - { type: Lvc, path: /latest, messages: [Quotes], symbols: main }
+";
+
+#[test]
+fn msg_publisher_and_lvc() {
+    let _serial = serial();
+    let mut engine = engine(PUBLISHING, &["AAPL", "MSFT", "BRK B"]);
+    let web = address(&mut engine, 0);
+
+    // Every thread of the server takes requests: all are published on the node's thread, HTTP/2 too
+    for i in 0..9 {
+        let body = format!(r#"{{"order_id": {i}, "qty": 5}}"#);
+        let reply = send(web, i % 2 == 1, "POST", "/publish/Orders/MSFT", &[], &body);
+        expect(reply, 200, r#"{"published":1}"#);
+    }
+    let two = r#"[{"order_id": 100}, {"order_id": 101, "qty": 2}]"#;
+    expect(post(web, "/publish/Orders", two), 200, r#"{"published":2}"#);
+    expect(post(web, "/publish/Orders", "[]"), 200, r#"{"published":0}"#);
+    {
+        let orders = ORDERS.lock().unwrap();
+        assert_eq!(orders.len(), 11);
+        assert!(orders.iter().all(|order| order.3 == orders[0].3), "one thread");
+        assert_ne!(orders[0].3, std::thread::current().id());
+        let order = |at: usize| (orders[at].0, orders[at].1, orders[at].2);
+        assert_eq!(order(0), (SymbolId(1), 0, 5));
+        assert_eq!(order(8), (SymbolId(1), 8, 5));
+        assert_eq!(order(10), (SymbolId::UNDEFINED, 101, 2));
+    }
+    let book = r#"{"instrument_id": 1, "levels": [{"price": 10, "qty": 1}, {"price": 9, "qty": 2}]}"#;
+    expect(post(web, "/publish/Book/AAPL", book), 200, r#"{"published":1}"#);
+
+    // Through the LVC node: the latest quote of each symbol
+    expect(post(web, "/publish/Quotes/AAPL", r#"{"price": 100}"#), 200, r#"{"published":1}"#);
+    expect(post(web, "/publish/Quotes/AAPL", r#"{"price": 101}"#), 200, r#"{"published":1}"#);
+    expect(post(web, "/publish/Quotes/BRK%20B", r#"{"price": 7}"#), 200, r#"{"published":1}"#);
+    let aapl = r#"{"symbol":"AAPL","version":2,"message":{"time":"1970-01-01T00:00:00Z","price":101}}"#;
+    expect(get(web, "/latest/Quotes/AAPL"), 200, aapl);
+    let brk = r#"{"symbol":"BRK B","version":1,"message":{"time":"1970-01-01T00:00:00Z","price":7}}"#;
+    expect(get(web, "/latest/Quotes/BRK%20B"), 200, brk);
+    expect(get(web, "/latest/Quotes"), 200, &format!("[{aapl},{brk}]"));
+    expect(get(web, "/latest/Quotes/MSFT"), 404, r#"{"error":"no message Quotes of MSFT"}"#);
+    expect(get(web, "/latest/Quotes/IBM"), 404, r#"{"error":"no message Quotes of IBM"}"#);
+    expect(get(web, "/latest/Orders/AAPL"), 404, r#"{"error":"no message Orders here"}"#);
+    expect(get(web, "/latest/Orders"), 404, r#"{"error":"no message Orders here"}"#);
+    // By the ID of the symbol: only in a table that MainSymbol doesn't tell apart
+    expect(get(web, "/latest/Quotes/0"), 404, r#"{"error":"no message Quotes of 0"}"#);
+
+    // What is refused, and nothing of it published
+    expect(post(web, "/publish/Trades/AAPL", "{}"), 404, r#"{"error":"no message Trades here"}"#);
+    expect(post(web, "/publish/Orders/IBM", "{}"), 404, r#"{"error":"unknown symbol IBM"}"#);
+    let not_json =
+        |why: &str| format!(r#"{{"error":"the body is the JSON of a message, or an array of them: {why}"}}"#);
+    expect(post(web, "/publish/Orders/AAPL", "[1"), 400, &not_json("wrong JSON at 2: expected , or ]"));
+    expect(post(web, "/publish/Orders/AAPL", "7"), 400, &not_json("7 is neither an object nor an array"));
+    expect(post(web, "/publish/Orders/AAPL", "[{}, 1]"), 400, &not_json("[1]: 1 is not an object"));
+    let reply = post_bytes(web, "/publish/Orders/AAPL", b"{\"order_id\": \"\xff\"}");
+    assert!(reply.starts_with("HTTP/1.1 400 "), "{reply}");
+    let utf8 = not_json("invalid utf-8 sequence of 1 bytes from index 14");
+    assert!(reply.ends_with(&format!("{utf8}\n")), "{reply}");
+    let reply = post(web, "/publish/Orders/AAPL", r#"{"order_id": 1, "size": 2}"#);
+    expect(reply, 400, r#"{"error":"size: no such field in trading.Order"}"#);
+    let reply = post(web, "/publish/Orders/AAPL", r#"[{"order_id": 1}, {"qty": -1}]"#);
+    expect(reply, 400, r#"{"error":"[1] qty: -1 is not an unsigned integer"}"#);
+    let three = r#"{"levels": [{}, {}, {}]}"#;
+    expect(
+        post(web, "/publish/Book/AAPL", three),
+        400,
+        r#"{"error":"levels: 3 elements, the capacity is 2"}"#,
+    );
+    expect(get(web, "/publish"), 404, r#"{"error":"POST a message to its name"}"#);
+    assert_eq!(ORDERS.lock().unwrap().len(), 11);
+    engine.stop().unwrap();
+}
+
+#[test]
+fn many_clients_at_once() {
+    let _serial = serial();
+    let mut engine = engine(PUBLISHING, &["AAPL"]);
+    let web = address(&mut engine, 0);
+    const CLIENTS: u64 = 4;
+    const EACH: u64 = 50;
+    let clients: Vec<_> = (0..CLIENTS)
+        .map(|client| {
+            std::thread::spawn(move || {
+                for i in 0..EACH {
+                    let body = format!(r#"{{"order_id": {}, "qty": {client}}}"#, client * 1000 + i);
+                    expect(post(web, "/publish/Orders/AAPL", &body), 200, r#"{"published":1}"#);
+                }
+            })
+        })
+        .collect();
+    for client in clients {
+        client.join().unwrap();
+    }
+    let orders = ORDERS.lock().unwrap();
+    assert_eq!(orders.len() as u64, CLIENTS * EACH);
+    // The requests of a client come in its order
+    for client in 0..CLIENTS {
+        let ids: Vec<u64> =
+            orders.iter().filter(|order| u64::from(order.2) == client).map(|order| order.1).collect();
+        assert_eq!(ids, (0..EACH).map(|i| client * 1000 + i).collect::<Vec<_>>());
+    }
+    drop(orders);
+    engine.stop().unwrap();
+}
+
+/// On the engine's thread, the server publishes when the program polls it, and when it closes
+#[test]
+fn on_the_engine_thread() {
+    let _serial = serial();
+    let config = "
+nodes:
+  - { type: OrderRecorder, name: recorder }
+  - type: HttpServer
+    name: web
+    params:
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins: [{ type: MsgPublisher, path: /, messages: { Orders: trading.Order } }]
+";
+    let mut engine = engine(config, &[]);
+    let web = address(&mut engine, 0);
+    let client = std::thread::spawn(move || post(web, "/Orders", r#"{"order_id": 1}"#));
+    while !client.is_finished() {
+        engine.poll();
+    }
+    expect(client.join().unwrap(), 200, r#"{"published":1}"#);
+
+    // Nobody polls: the request waits until the server closes
+    let client = std::thread::spawn(move || post(web, "/Orders", r#"{"order_id": 2}"#));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ORDERS.lock().unwrap().len(), 1);
+    let start = Instant::now();
+    engine.stop().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    expect(client.join().unwrap(), 200, r#"{"published":1}"#);
+    let ids: Vec<u64> = ORDERS.lock().unwrap().iter().map(|order| order.1).collect();
+    assert_eq!(ids, [1, 2]);
+}
+
+/// The column of the first `part` in the line `line` of a config, from 1
+fn column(config: &str, line: usize, part: &str) -> usize {
+    config.lines().nth(line - 1).unwrap().find(part).unwrap() + 1
+}
+
+#[test]
+fn errors_of_msg_publisher_and_lvc() {
+    let _serial = serial();
+    let config = |plugin: &str| {
+        format!(
+            "symbols: [{{type: main, capacity: 4}}]\nnodes:\n  - type: HttpServer\n    name: web\n    thread: web\n    \
+             params: {{listeners: [{{http: '127.0.0.1:0'}}], plugins: [{plugin}]}}"
+        )
+    };
+    let at = |plugin: &str, part: &str, message: &str| {
+        let config = config(plugin);
+        format!("node web, new: a.yaml:6:{}: {message}", column(&config, 6, part))
+    };
+    let cases = [
+        (
+            "{type: MsgPublisher}",
+            "{type",
+            "MsgPublisher needs messages: the names it publishes and their types",
+        ),
+        (
+            "{type: MsgPublisher, messages: {}}",
+            "{}}",
+            "messages: give the names it publishes, e.g. Orders: trading.Order",
+        ),
+        (
+            "{type: MsgPublisher, messages: [Orders]}",
+            "[Orders]",
+            "messages: a map from message names to their types",
+        ),
+        (
+            "{type: MsgPublisher, messages: {Orders: trading.Nope}}",
+            "trading.Nope",
+            "unknown message type trading.Nope",
+        ),
+        (
+            "{type: MsgPublisher, messages: {Orders: trading.Order}, symbols: nope}",
+            "nope",
+            "unknown symbol type nope",
+        ),
+        (
+            "{type: MsgPublisher, messages: {Orders: trading.Order}, symbol: main}",
+            "main",
+            "unknown key symbol in a plugin MsgPublisher: type, path, roles, messages, symbols",
+        ),
+        (
+            "{type: Lvc, symbols: main}",
+            "{type",
+            "Lvc needs messages: a list of the names that LVC nodes keep",
+        ),
+        (
+            "{type: Lvc, messages: [], symbols: main}",
+            "[]",
+            "Lvc needs messages: a list of the names that LVC nodes keep",
+        ),
+        (
+            "{type: Lvc, messages: Quotes, symbols: main}",
+            "Quotes",
+            "Lvc needs messages: a list of the names that LVC nodes keep",
+        ),
+        ("{type: Lvc, messages: [Quotes]}", "{type", "Lvc needs symbols: the symbol type of the LVC nodes"),
+        (
+            "{type: Lvc, messages: [Quotes, Quotes], symbols: main}",
+            "Quotes]",
+            "the message Quotes is there twice",
+        ),
+    ];
+    for (plugin, part, message) in cases {
+        assert_eq!(error(&config(plugin)), at(plugin, part, message), "{plugin}");
+    }
+    // At the start
+    let book = config("{type: MsgPublisher, messages: {Book: md.Book}}");
+    let no_capacity =
+        "message Book has no capacity for its array levels: give it in the config or to the publisher";
+    assert_eq!(error(&book), no_capacity);
+    let lvc = config("{type: Lvc, messages: [Quotes], symbols: main}");
+    assert_eq!(error(&lvc), "node web reads Quotes from an LVC: no LVC of the config keeps it");
+}
+
+#[test]
+fn symbols_plugin() {
+    let _serial = serial();
+    let config = "
+symbols:
+  - { type: main, capacity: 3 }
+  - { type: test.Stock, capacity: 4, maxDims: [2] }
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      threads: 2
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins:
+        - { type: Symbols, path: /symbols, symbols: [main, test.Stock], maxList: 2 }
+        - { type: Symbols, path: /admin, symbols: test.Stock, operations: [create] }
+        - { type: Symbols, path: /names, symbols: main, operations: create }
+";
+    let mut engine = engine(config, &["AAPL", "MSFT"]);
+    let web = address(&mut engine, 0);
+
+    // info
+    expect(
+        get(web, "/symbols"),
+        200,
+        concat!(
+            r#"[{"type":"main","version":1,"parents":[],"identity":"main","size":2,"capacity":3,"arrays":{}},"#,
+            r#"{"type":"test.Stock","version":1,"parents":["main"],"identity":"main","size":0,"capacity":4,"#,
+            r#""arrays":{"listings":2}}]"#
+        ),
+    );
+    expect(
+        get(web, "/symbols/test.Stock"),
+        200,
+        concat!(
+            r#"{"type":"test.Stock","version":1,"parents":["main"],"identity":"main","size":0,"capacity":4,"#,
+            r#""arrays":{"listings":2}}"#
+        ),
+    );
+    expect(get(web, "/symbols/nope"), 404, r#"{"error":"no symbol table nope here"}"#);
+
+    // list, get, find
+    expect(
+        get(web, "/symbols/main/symbols"),
+        200,
+        r#"{"size":2,"symbols":[{"id":0,"symbol":{"name":"AAPL"}},{"id":1,"symbol":{"name":"MSFT"}}]}"#,
+    );
+    expect(
+        get(web, "/symbols/main/symbols?limit=1"),
+        200,
+        r#"{"size":2,"symbols":[{"id":0,"symbol":{"name":"AAPL"}}],"next":1}"#,
+    );
+    expect(
+        get(web, "/symbols/main/symbols?from=1&limit=5"),
+        200,
+        r#"{"size":2,"symbols":[{"id":1,"symbol":{"name":"MSFT"}}]}"#,
+    );
+    expect(get(web, "/symbols/main/symbols?from=7"), 200, r#"{"size":2,"symbols":[]}"#);
+    let numbers = r#"{"error":"from and limit are numbers"}"#;
+    expect(get(web, "/symbols/main/symbols?limit=x"), 400, numbers);
+    expect(get(web, "/symbols/main/symbols?from=-1"), 400, numbers);
+    expect(get(web, "/symbols/main/symbols?from="), 400, numbers);
+    expect(get(web, "/symbols/main/symbols/MSFT"), 200, r#"{"id":1,"symbol":{"name":"MSFT"}}"#);
+    expect(get(web, "/symbols/main/ids/0"), 200, r#"{"id":0,"symbol":{"name":"AAPL"}}"#);
+    expect(get(web, "/symbols/main/symbols/IBM"), 404, r#"{"error":"no symbol IBM in main"}"#);
+    expect(get(web, "/symbols/main/ids/2"), 404, r#"{"error":"no symbol 2 in main"}"#);
+    expect(get(web, "/symbols/main/ids/x"), 404, r#"{"error":"no symbol x in main"}"#);
+    expect(get(web, "/symbols/main/ids/+1"), 404, r#"{"error":"no symbol +1 in main"}"#);
+    expect(post(web, "/symbols/main/find", r#"{"name": "MSFT"}"#), 200, r#"{"id":1}"#);
+    let two = r#"[{"name": "IBM"}, {"name": "AAPL"}]"#;
+    expect(post(web, "/symbols/main/find", two), 200, r#"[{"id":null},{"id":0}]"#);
+    expect(
+        post(web, "/symbols/main/find", r#"{"name": "IBM"}"#),
+        404,
+        r#"{"error":"no such symbol in main"}"#,
+    );
+    assert_eq!(post(web, "/symbols/main/symbols", r#"{"name": "IBM"}"#).status, 404, "create is not on");
+    assert_eq!(get(web, "/admin/test.Stock").status, 404, "info is not on");
+
+    // create: with the arrays, once
+    let stocks = concat!(
+        r#"[{"h": {"name": "AAPL"}, "currency": 840, "listings": [{"venue": 3, "lot": 100}]}, "#,
+        r#"{"h": {"name": "AAPL"}, "currency": 1}]"#
+    );
+    let created = r#"[{"id":0,"created":true},{"id":0,"created":false}]"#;
+    expect(post(web, "/admin/test.Stock/symbols", stocks), 200, created);
+    let aapl = r#"{"id":0,"symbol":{"h":{"name":"AAPL"},"currency":840,"listings":[{"venue":3,"lot":100}]}}"#;
+    expect(get(web, "/symbols/test.Stock/symbols/AAPL"), 200, aapl);
+    let msft = r#"{"h": {"name": "MSFT"}}"#;
+    expect(post(web, "/admin/test.Stock/symbols", msft), 200, r#"{"id":1,"created":true}"#);
+    let msft = r#"{"h": {"name": "MSFT"}, "currency": 5}"#;
+    expect(post(web, "/symbols/test.Stock/find", msft), 200, r#"{"id":1}"#);
+
+    // Room for one more: all or none
+    let room = |n: u64, of: u64| {
+        format!(r#"{{"error":"the symbol table main has room for {n} symbols, not {of}"}}"#)
+    };
+    expect(post(web, "/names/main/symbols", r#"[{"name": "IBM"}, {"name": "ORCL"}]"#), 507, &room(1, 2));
+    expect(
+        post(web, "/names/main/symbols", r#"[{"name": "MSFT"}, {"name": "IBM"}, {"name": "IBM"}]"#),
+        200,
+        r#"[{"id":1,"created":false},{"id":2,"created":true},{"id":2,"created":false}]"#,
+    );
+    expect(post(web, "/names/main/symbols", r#"{"name": "ORCL"}"#), 507, &room(0, 1));
+    expect(
+        get(web, "/symbols/main/symbols?from=1"),
+        200,
+        r#"{"size":3,"symbols":[{"id":1,"symbol":{"name":"MSFT"}},{"id":2,"symbol":{"name":"IBM"}}]}"#,
+    );
+    // At most maxList
+    expect(
+        get(web, "/symbols/main/symbols?limit=5"),
+        200,
+        r#"{"size":3,"symbols":[{"id":0,"symbol":{"name":"AAPL"}},{"id":1,"symbol":{"name":"MSFT"}}],"next":2}"#,
+    );
+
+    // Bodies that are not symbols add none
+    let not_json =
+        |why: &str| format!(r#"{{"error":"the body is the JSON of a symbol, or an array of them: {why}"}}"#);
+    expect(post(web, "/names/main/symbols", "7"), 400, &not_json("7 is neither an object nor an array"));
+    expect(post(web, "/names/main/symbols", "[1]"), 400, &not_json("[0]: 1 is not an object"));
+    let reply = post_bytes(web, "/names/main/symbols", b"{\"name\": \"\xff\"}");
+    assert!(reply.starts_with("HTTP/1.1 400 "), "{reply}");
+    assert!(reply.ends_with("{\"error\":\"the body is the JSON of a symbol: not UTF-8\"}\n"), "{reply}");
+    let reply =
+        post(web, "/admin/test.Stock/symbols", r#"[{"h": {"name": "X"}}, {"h": {"name": "Y"}, "size": 1}]"#);
+    expect(reply, 400, r#"{"error":"[1] size: no such field in test.Stock"}"#);
+    let three = r#"{"h": {"name": "Z"}, "listings": [{}, {}, {}]}"#;
+    expect(
+        post(web, "/admin/test.Stock/symbols", three),
+        400,
+        r#"{"error":"listings: 3 elements, the capacity is 2"}"#,
+    );
+    expect(
+        get(web, "/symbols/test.Stock/symbols"),
+        200,
+        concat!(
+            r#"{"size":2,"symbols":[{"id":0,"symbol":{"h":{"name":"AAPL"},"currency":840,"listings":[{"venue":3,"#,
+            r#""lot":100}]}},{"id":1,"symbol":{"h":{"name":"MSFT"},"currency":0,"listings":[]}}]}"#
+        ),
+    );
+    engine.stop().unwrap();
+}
+
+#[test]
+fn errors_of_symbols() {
+    let _serial = serial();
+    let config = |plugin: &str| {
+        format!(
+            "symbols: [{{type: main, capacity: 4}}, {{type: test.Bare, capacity: 4}}]\nnodes:\n  - type: HttpServer\n    \
+             name: web\n    params: {{listeners: [{{http: '127.0.0.1:0'}}], plugins: [{plugin}]}}"
+        )
+    };
+    let at = |plugin: &str, part: &str, message: &str| {
+        let config = config(plugin);
+        format!("node web, new: a.yaml:5:{}: {message}", column(&config, 5, part))
+    };
+    let cases = [
+        ("{type: Symbols}", "{type", "Symbols needs symbols: the symbol types whose tables it serves"),
+        ("{type: Symbols, symbols: nope}", "nope", "unknown symbol type nope"),
+        ("{type: Symbols, symbols: test.Stock}", "test.Stock", "symbol type test.Stock is not activated"),
+        (
+            "{type: Symbols, symbols: test.Bare}",
+            "test.Bare",
+            "the symbol type test.Bare has no fields: its symbols have no JSON",
+        ),
+        ("{type: Symbols, symbols: [main, main]}", "main]", "the symbol type main is there twice"),
+        (
+            "{type: Symbols, symbols: main, operations: [get, delete]}",
+            "delete",
+            "unknown operation delete: info, list, get, find or create",
+        ),
+        ("{type: Symbols, symbols: main, maxList: 0}", "0}", "maxList is at least 1"),
+        (
+            "{type: Symbols, symbols: main, maxlist: 3}",
+            "3}",
+            "unknown key maxlist in a plugin Symbols: type, path, roles, symbols, operations, maxList",
+        ),
+    ];
+    for (plugin, part, message) in cases {
+        assert_eq!(error(&config(plugin)), at(plugin, part, message), "{plugin}");
+    }
+    assert_eq!(
+        error(&config("{type: Symbols, symbols: main, operations: [info, create], maxList: 10}")),
+        "no error"
+    );
+}

@@ -131,6 +131,27 @@ assert_eq!(text::format_duration(90_000_000_000), "1.5m");
 assert_eq!(text::parse_timestamp("1970-01-02"), Ok(86_400_000_000_000));
 ```
 
+To read records of such a type, `RecordInfo::init_record(buffer, capacities)` makes an empty one in a buffer, with the
+places and capacities of its arrays. `JsonRecords::parse(text)` reads a text of one record or of an array of them, once:
+a request may bring either.
+
+```rust
+use nodenative::{Record, message, text};
+
+#[message("md.Trade", version = 1)]
+struct TradeMsg { price: i64, qty: u64 }
+
+let records = text::JsonRecords::parse(r#"[{"price": 101}, {"qty": 1.5}]"#)?;
+let info = TradeMsg::INFO;
+let mut buffer = vec![0u64; info.required_size(&[]).unwrap() / 8];
+let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+info.init_record(bytes, &[]);
+records.read(0, info, bytes)?;
+assert_eq!(text::to_json(info, bytes), r#"{"price":101,"qty":0}"#);
+assert_eq!(records.read(1, info, bytes).unwrap_err().to_string(), "qty: 1.5 is not an unsigned integer");
+# Ok::<(), nodenative::text::TextError>(())
+```
+
 ## MsgPrinter
 
 A node of the engine that logs each message of some names on one line, in its text form: to watch a feed, or debug.

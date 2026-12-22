@@ -66,6 +66,11 @@ impl RiskNode {
 to a thread of its own. Code outside the nodes gets one with `engine.lvc_reader::<M>("Quotes")`. A read before the start
 panics.
 
+A node that doesn't know the type of a name, e.g. to send its messages as JSON, gets a `RawLvcReader` with
+`ctx.raw_lvc("Quotes")`. Its `info()` is the type of the name, in the version of its dispatchers, and `read(symbol, &mut
+buffer)` gives the bytes of the latest message, with its arrays compacted: `nodenative::text::to_json(reader.info(),
+record.bytes())`. The HTTP plugin [Lvc](http.md#lvc) is such a node.
+
 ## How
 
 When the engine starts, the LVC creates the cells of each name that matches and has a publisher: one cell for each

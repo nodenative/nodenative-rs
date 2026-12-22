@@ -150,6 +150,23 @@ impl RecordInfo {
         usize::try_from(size).ok()
     }
 
+    /// Zeroes a record and places its arrays, empty, with these capacities: a buffer to read a record into, e.g. with
+    /// [`from_json`](crate::text::from_json). Panics for another number of capacities, or a buffer smaller than
+    /// [`required_size`](Self::required_size).
+    pub fn init_record(&self, record: &mut [u8], capacities: &[u32]) {
+        let size = self.required_size(capacities).expect("a capacity for each array, below 4 GB");
+        assert!(record.len() >= size, "{} bytes, a record {self} needs {size}", record.len());
+        record.fill(0);
+        let mut offset = self.size.next_multiple_of(8);
+        for (k, (array, &capacity)) in self.arrays.iter().zip(capacities).enumerate() {
+            let dim = Dim { offset, count: 0, capacity, elem_size: array.elem_size };
+            let at = self.dims_offset as usize + k * size_of::<Dim>();
+            record[at..at + size_of::<Dim>()].copy_from_slice(bytemuck::bytes_of(&dim));
+            // Below 4 GB: required_size checked it
+            offset += (capacity * array.elem_size).next_multiple_of(8);
+        }
+    }
+
     /// Bytes for a copy of `record`, which has this layout, with its arrays compacted: capacity = count. A multiple of 8.
     #[inline]
     pub fn compact_size(&self, record: &[u8]) -> usize {

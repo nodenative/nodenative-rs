@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
-use super::{SymbolError, SymbolId, SymbolKey};
-use crate::record::{Dim, RawRecord, RecordInfo};
+use super::{MainSymbol, SymbolError, SymbolId, SymbolKey};
+use crate::record::{Dim, RawRecord, Record, RecordInfo};
 
 /// `SymbolId::UNDEFINED`, for an entry of the index without symbol
 const EMPTY: u64 = u64::MAX;
@@ -208,6 +208,40 @@ impl SymbolStore {
         entry.hash.store(hash, Ordering::Relaxed);
         entry.id.store(id, Ordering::Release);
         Ok(SymbolId(id))
+    }
+
+    /// The ID of the symbol that `record` tells apart: its bytes start with the struct of the table's type, aligned to
+    /// 8 (panics otherwise). `None` if there is none.
+    pub fn find_record(&self, record: &[u8]) -> Option<SymbolId> {
+        self.find(self.key.hash(record), |raw| self.key.equal(raw.bytes(), record))
+    }
+
+    /// The ID of a symbol from its text, e.g. in a URL: the name of a [`MainSymbol`] in a table whose symbols
+    /// `MainSymbol` tells apart (`main`, or a type derived from it), else the ID in decimal. `None` if there is none.
+    pub fn find_text(&self, text: &str) -> Option<SymbolId> {
+        if self.info.identity == Some(<MainSymbol as Record>::INFO.id) {
+            let main = MainSymbol::new(text).ok()?;
+            // The other fields don't tell symbols apart: zeros
+            let mut key = vec![0u64; (self.info.size as usize).div_ceil(8)];
+            let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut key);
+            bytes[..size_of::<MainSymbol>()].copy_from_slice(bytemuck::bytes_of(&main));
+            return self.find_record(bytes);
+        }
+        let digits = !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
+        let id = text.parse().ok().filter(|&id| digits && id < self.len())?;
+        Some(SymbolId(id))
+    }
+
+    /// The text that [`find_text`](Self::find_text) reads back: the name, else the ID in decimal
+    pub fn text(&self, id: SymbolId) -> String {
+        match self.get(id) {
+            Some(symbol) if self.info.identity == Some(<MainSymbol as Record>::INFO.id) => {
+                // MainSymbol is the first field of the symbols derived from it
+                let main: &MainSymbol = bytemuck::from_bytes(&symbol.bytes()[..size_of::<MainSymbol>()]);
+                main.name().into_owned()
+            }
+            _ => id.0.to_string(),
+        }
     }
 
     /// The ID of a symbol of the type of the table that comes from another process, added if there is none.

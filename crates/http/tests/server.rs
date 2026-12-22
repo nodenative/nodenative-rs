@@ -556,10 +556,24 @@ fn plugins_and_formats_of_a_registry() {
         plugins.add_format("Leg", "x").unwrap_err().to_string(),
         "URI template \"x\": the format Leg exists already"
     );
-    assert_eq!(plugins.names().collect::<Vec<_>>(), ["Greeter", "StaticFile"]);
+    assert_eq!(
+        plugins.names().collect::<Vec<_>>(),
+        ["Greeter", "Lvc", "MsgPublisher", "StaticFile", "Symbols"]
+    );
     assert_eq!(
         HttpPlugins::collect().unwrap().names().collect::<Vec<_>>(),
-        ["Answer", "Auth", "BadRoute", "Faulty", "Hello", "StaticFile", "Trace"]
+        [
+            "Answer",
+            "Auth",
+            "BadRoute",
+            "Faulty",
+            "Hello",
+            "Lvc",
+            "MsgPublisher",
+            "StaticFile",
+            "Symbols",
+            "Trace"
+        ]
     );
     let mut registry = Registry::new();
     add_server(&mut registry, plugins.clone()).unwrap();
@@ -659,7 +673,7 @@ fn config_errors() {
     check(
         &format!("{HTTP}, plugins: [{{ type: Nope }}]"),
         "Nope",
-        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, Faulty, Hello, StaticFile, Trace",
+        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, Faulty, Hello, Lvc, MsgPublisher, StaticFile, Symbols, Trace",
     );
     check(
         &format!("{HTTP}, plugins: [{{ type: Hello, path: api }}]"),

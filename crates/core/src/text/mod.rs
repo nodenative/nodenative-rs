@@ -176,7 +176,8 @@ where
     if scientific.len() < fixed.len() { scientific } else { fixed }
 }
 
-fn write_quoted(out: &mut String, text: &str) {
+/// Appends a text as a JSON string, quoted and escaped: `"a \"b\""`
+pub fn write_json_string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
@@ -197,7 +198,7 @@ fn write_quoted(out: &mut String, text: &str) {
 /// A value in words: quoted in JSON, and in a pretty print for a [`Text`](FieldType::Text) (`quote_pretty`)
 fn write_words(out: &mut String, text: &str, style: Style, quote_pretty: bool) {
     if style == Style::Json || (style == Style::Pretty && quote_pretty) {
-        write_quoted(out, text);
+        write_json_string(out, text);
     } else {
         out.push_str(text);
     }
@@ -241,7 +242,7 @@ fn write_key(out: &mut String, name: &str, style: Style, first: bool) {
         out.push_str(name);
         out.push_str(": ");
     } else {
-        write_quoted(out, name);
+        write_json_string(out, name);
         out.push(':');
     }
 }
@@ -643,11 +644,71 @@ fn clear(info: &RecordInfo, record: &mut [u8]) {
 pub fn from_json(info: &RecordInfo, json: &str, record: &mut [u8]) -> Result<(), TextError> {
     check_size(info, record);
     let json = json::parse(json).or_else(|why| fail("", why))?;
+    read_json_value(info, &json, record)
+}
+
+fn read_json_value(info: &RecordInfo, json: &Value<'_>, record: &mut [u8]) -> Result<(), TextError> {
     let Value::Object(members) = json else {
         return fail("", format!("{} is not an object", json.describe()));
     };
     clear(info, record);
-    read_object(&members, info.name, info.fields, record, 0, "", Some(info))
+    read_object(members, info.name, info.fields, record, 0, "", Some(info))
+}
+
+/// A JSON text of records, read once: an object, or an array of objects. For a body that brings one message or
+/// several.
+///
+/// ```
+/// use nodenative_core::text::JsonRecords;
+///
+/// let records = JsonRecords::parse(r#"[{"qty": 1}, {"qty": 2}]"#)?;
+/// assert_eq!((records.len(), records.is_array()), (2, true));
+/// assert!(JsonRecords::parse("[1]").is_err());
+/// # Ok::<(), nodenative_core::text::TextError>(())
+/// ```
+#[derive(Debug)]
+pub struct JsonRecords<'a> {
+    items: Vec<Value<'a>>,
+    array: bool,
+}
+
+impl<'a> JsonRecords<'a> {
+    /// Refuses a text that is not JSON, or another value than an object or an array of objects. The path of the error
+    /// is `[i]` for an item.
+    pub fn parse(text: &'a str) -> Result<Self, TextError> {
+        match json::parse(text).or_else(|why| fail("", why))? {
+            Value::Array(items) => {
+                if let Some(at) = items.iter().position(|item| !matches!(item, Value::Object(_))) {
+                    return fail(&format!("[{at}]"), format!("{} is not an object", items[at].describe()));
+                }
+                Ok(Self { items, array: true })
+            }
+            object @ Value::Object(_) => Ok(Self { items: vec![object], array: false }),
+            other => fail("", format!("{} is neither an object nor an array", other.describe())),
+        }
+    }
+
+    /// How many records: 1 for an object
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// An empty array
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The text is an array
+    pub fn is_array(&self) -> bool {
+        self.array
+    }
+
+    /// Reads the record `index` as [`from_json`] does. Panics for an index beyond [`len`](Self::len), or bytes that are
+    /// not a record of `info`.
+    pub fn read(&self, index: usize, info: &RecordInfo, record: &mut [u8]) -> Result<(), TextError> {
+        check_size(info, record);
+        read_json_value(info, &self.items[index], record)
+    }
 }
 
 /// Reads a record from a line of CSV, with a line break at the end or not. An empty cell is 0, or no element for an

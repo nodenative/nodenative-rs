@@ -16,7 +16,7 @@ use tracing::error;
 use crate::disruptor::FullReport;
 use crate::error::EngineError;
 use crate::latency::{LatencyConfig, LatencyEntry};
-use crate::lvc::{LvcReader, ReaderSlot};
+use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
@@ -113,14 +113,23 @@ impl Shared {
 
     /// A reader of a message name in an `LVC`, which the start connects
     pub(crate) fn lvc_reader<M: Message + ?Sized>(&self, node: &str, message: &str) -> LvcReader<M> {
+        LvcReader::new(self.lvc_slot(node, message, Some(M::INFO)))
+    }
+
+    /// The same for a reader of any type
+    pub(crate) fn raw_lvc_reader(&self, node: &str, message: &str) -> RawLvcReader {
+        RawLvcReader::new(self.lvc_slot(node, message, None))
+    }
+
+    fn lvc_slot(&self, node: &str, message: &str, info: Option<&'static RecordInfo>) -> Arc<ReaderSlot> {
         let slot = Arc::new(ReaderSlot {
             node: node.into(),
             message: message.into(),
-            info: M::INFO,
+            info,
             started: OnceLock::new(),
         });
         self.lvc_readers.lock().push(slot.clone());
-        LvcReader::new(slot)
+        slot
     }
 
     pub(crate) fn lvc_readers(&self) -> Vec<Arc<ReaderSlot>> {

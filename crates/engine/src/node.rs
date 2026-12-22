@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use crate::error::EngineError;
 use crate::latency::{self, LatencyConfig, LatencyEntry, LatencyOptions};
 use crate::local::Local;
-use crate::lvc::LvcReader;
+use crate::lvc::{LvcReader, RawLvcReader};
 use crate::registry::Registry;
 use crate::ring::{NodeRing, RingSlot};
 
@@ -125,6 +125,16 @@ pub trait Node: Sized + 'static {
     fn stop_receive(&self) -> NodeResult {
         Ok(())
     }
+}
+
+/// A message name of a `messages` map, and its publisher: [`NodeContext::raw_publishers`]
+#[derive(Debug)]
+pub struct NamedPublisher {
+    pub name: String,
+    /// Its version and capacities are known once the engine started
+    pub dispatcher: Rc<Dispatcher>,
+    /// Publishes records of the version of the dispatcher
+    pub publisher: RawPublisher,
 }
 
 /// Which side of a node a role is on
@@ -283,6 +293,12 @@ impl<N: Node> NodeContext<'_, N> {
         self.local.shared.lvc_reader(&self.info.name, message)
     }
 
+    /// The same for a message name whose type the node knows only when it runs, e.g. to send its messages as text.
+    /// The start fails if no `LVC` or two keep the name.
+    pub fn raw_lvc(&mut self, message: &str) -> RawLvcReader {
+        self.local.shared.raw_lvc_reader(&self.info.name, message)
+    }
+
     /// Calls a method of the node with the bytes of each message, in the version of the dispatcher: for a node that
     /// handles any type, in [`Node::on_message_name`]
     pub fn subscribe_raw<F>(&mut self, message: &Rc<Dispatcher>, handler: F) -> NodeResult
@@ -312,6 +328,41 @@ impl<N: Node> NodeContext<'_, N> {
         let publisher = dispatcher.raw_publisher(Some(&self.info.name))?;
         self.local.shared.announce(name);
         Ok((dispatcher, publisher))
+    }
+
+    /// The publishers of the names of a `messages` map of the params, for a node that brings messages from elsewhere:
+    /// `{Quotes: md.Quote, Book: {type: md.Book, version: 2, capacities: [64, 256]}}`. Without `capacities` they come
+    /// from the config, or from other publishers. Errors have the place of the wrong value.
+    pub fn raw_publishers(&mut self, messages: &Value) -> NodeResult<Vec<NamedPublisher>> {
+        /// A value of the map that is not only the type
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TypeSpec {
+            #[serde(rename = "type")]
+            type_name: String,
+            version: Option<u32>,
+            #[serde(default)]
+            capacities: Vec<u32>,
+        }
+        let Kind::Map(entries) = &messages.kind else {
+            return Err(messages.error("messages: a map from message names to their types").into());
+        };
+        let mut publishers = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let spec = match &entry.value.kind {
+                Kind::String(type_name) => {
+                    TypeSpec { type_name: type_name.clone(), version: None, capacities: Vec::new() }
+                }
+                _ => entry.value.to()?,
+            };
+            let info = self
+                .registry()
+                .message(&spec.type_name, spec.version)
+                .map_err(|e| entry.value.error(e.to_string()))?;
+            let (dispatcher, publisher) = self.raw_publisher(&entry.key, info, &spec.capacities)?;
+            publishers.push(NamedPublisher { name: entry.key.clone(), dispatcher, publisher });
+        }
+        Ok(publishers)
     }
 
     /// The types of messages and symbols the engine knows

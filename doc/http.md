@@ -82,6 +82,100 @@ Every response has an `ETag`, a hash of the content. A request whose `If-None-Ma
 `Content-Encoding`, `Vary: Accept-Encoding` and a tag of their own. They are also files of their own:
 `/app.js.br` gets them as they are.
 
+## MsgPublisher
+
+The plugin `MsgPublisher` publishes the messages that requests bring as JSON: a form or a script can send an order.
+
+```yaml
+nodes:
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      listeners: [{ http: ':8080' }]
+      plugins:
+        - type: MsgPublisher
+          path: /publish
+          symbols: main
+          messages:
+            Orders: trading.Order
+            Book: { type: md.Book, capacities: [64, 256] }
+```
+
+| Key | | |
+|---|---|---|
+| `messages` | required | The names it publishes and their types, as the `messages` of a TcpSubscriber: a type, or `{type, version, capacities}` |
+| `symbols` | | The symbol type of the paths. Without it, the messages have no symbol. |
+
+`POST /publish/Orders/AAPL`, or `POST /publish/Orders` without symbol, has the JSON of a message as its body, or an
+array of them. Missing fields are 0. Every message is read before any is published: one that is wrong publishes none.
+
+| Answer | When |
+|---|---|
+| 200 `{"published":2}` | Published |
+| 400 `{"error":"[1] qty: -1 is not an unsigned integer"}` | The body is not JSON, not an object or an array of objects, or a message is wrong: `[i]` is its place in the array |
+| 404 `{"error":"no message Trades here"}` | A name it doesn't publish |
+| 404 `{"error":"unknown symbol IBM"}` | A symbol that is not in the table: it never adds one |
+
+A symbol is the name of a `MainSymbol` (`BRK%20B` for `BRK B`) in a table that `MainSymbol` tells apart, else its ID.
+
+The messages are published on the node's thread, as a node publishes: the threads of the server send it the requests,
+and it publishes them in the order they came, a batch in each turn of its loop. The nodes of the other threads get
+them through a `Disruptor` node. On the engine's thread (no `thread`), the requests wait for `Engine::run` or
+`Engine::poll`. When the server closes, it publishes the requests that wait.
+
+## Lvc
+
+The plugin `Lvc` answers with the latest messages that LVC nodes keep, as JSON.
+
+```yaml
+nodes:
+  - { type: LVC, name: latest, params: { symbols: main, messages: [Quotes] } }
+  - type: HttpServer
+    params:
+      listeners: [{ http: ':8080' }]
+      plugins:
+        - { type: Lvc, path: /latest, messages: [Quotes], symbols: main }
+```
+
+| Key | | |
+|---|---|---|
+| `messages` | required | A list of the names it serves, each kept by an LVC node |
+| `symbols` | required | The symbol type of the LVC nodes |
+
+`GET /latest/Quotes/AAPL` gets `{"symbol":"AAPL","version":2,"message":{"time":"1970-01-01T00:00:00Z","price":101}}`,
+404 if the symbol has no message. `GET /latest/Quotes` gets an array of them, of every symbol that has a message. The
+version counts the messages of the symbol. Every thread of the server reads the LVC, without waiting for its writers.
+The start fails if no LVC node keeps a name.
+
+## Symbols
+
+The plugin `Symbols` serves the symbol tables: their sizes, their symbols, the IDs of symbols, and new symbols.
+
+```yaml
+      plugins:
+        - { type: Symbols, path: /symbols, symbols: [main, test.Stock], maxList: 100 }
+        - { type: Symbols, path: /admin, symbols: test.Stock, operations: [create], roles: [admin] }
+```
+
+| Key | Default | |
+|---|---|---|
+| `symbols` | required | The symbol types of the tables it serves, one or a list |
+| `operations` | `[info, list, get, find]` | What it answers: `info`, `list`, `get`, `find`, `create` |
+| `maxList` | 1000 | The most symbols of an answer |
+
+| Operation | Request | Answer |
+|---|---|---|
+| info | `GET /symbols`, `GET /symbols/test.Stock` | All the tables, or one: `{"type":"test.Stock","version":1,"parents":["main"],"identity":"main","size":2,"capacity":4,"arrays":{"listings":2}}` |
+| list | `GET /symbols/main/symbols?from=0&limit=100` | `{"size":3,"symbols":[{"id":0,"symbol":{"name":"AAPL"}},...],"next":2}`, `next` when more follow |
+| get | `GET /symbols/main/symbols/AAPL`, `GET /symbols/main/ids/0` | `{"id":0,"symbol":{"name":"AAPL"}}`, 404 for none |
+| find | `POST /symbols/main/find` with the JSON of a symbol | `{"id":1}`, 404 for none. With an array: an array, `{"id":null}` for one that is not there. |
+| create | `POST /admin/test.Stock/symbols` with the JSON of a symbol, or an array | `{"id":0,"created":true}` for each: the ID of the symbol with its identity, added if there is none, with its arrays up to the capacities of the table |
+
+Every symbol of a body is read before any is added. When the table has no room for all the new ones, it answers 507
+and adds none. A symbol given twice is added once. The server logs each symbol it adds, with the user of the request.
+The tables are read and written from any thread: every thread of the server answers at once.
+
 ## Writing a plugin
 
 A plugin type implements `HttpPlugin`, and is registered with `register_http_plugin!`. Its `new` reads the entry, and its
@@ -147,13 +241,18 @@ engine.stop()?;
 
 `ctx.params()` reads the keys of the entry besides `type`, `path` and `roles`; `#[serde(deny_unknown_fields)]` refuses
 the others. A plugin that reads no params gets no keys: one is an error. `ctx.entry()` gives the whole entry, for a
-plugin that checks its keys itself, and `ctx.node()` the context of the node.
+plugin that checks its keys itself, and `ctx.node()` the context of the node: its symbol tables, LVC readers and
+publishers.
+
+The routes run on the threads of the server, the node and its publishers on the node's thread. A plugin that publishes
+gives `ctx.poll()` a function that takes the work the routes send it, e.g. through a channel, and does it on the node's
+thread. The node calls it in each turn of the thread, and while it closes, for the requests that wait for it.
 
 A route gets the `Request`, with its whole body, and returns one of:
 
 | Returns | Does |
 |---|---|
-| `Response` (`text()`, `empty()`, or one of `http`) | answers |
+| `Response` (`text()`, `json()`, `empty()`, or one of `http`) | answers |
 | the `Request` | lets the next routes run, and the next plugins |
 | `Outcome` | either |
 | a `Result` of them | an error gets 500 |
@@ -230,7 +329,15 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | `UriTemplateFormat::AddGlobalFormat()` | `UriFormats`, and `HttpPlugins::add_format()` | No global state |
 | `.` of a simple template matches a byte | It matches a character | Paths are UTF-8; the same as the regular expression |
 | The keys of a plugin in `NN_REGISTER_HTTP_PLUGIN` | `ctx.params()` with `deny_unknown_fields` | serde checks them, and their types |
-| `init()`, `onRegisterMsg()` and `close(thread)` of a plugin | None yet | They come with the plugins that publish and subscribe |
+| `init()`, `onRegisterMsg()` and `close(thread)` of a plugin | `ctx.poll()`, `ctx.node()` in `new` | A plugin gets its publishers and readers when it is created, and works on the node's thread through its poller |
+| MsgPublisher needs a `thread` | On the engine's thread too | The node's poller publishes, on any thread: `Engine::run` polls the engine's thread |
+| MsgPublisher publishes on the server's first thread | On the node's thread, which is not one of the server | The server's threads are tokio's |
+| MsgPublisher needs `capacities` for a message with arrays | They may come from the config, or from other publishers | As the `messages` of a TcpSubscriber |
+| A WebSocket on `GET` of MsgPublisher | 404: not there yet | It comes with MsgSubscriber, which streams messages over WebSockets |
+| A body that is not JSON: `the body is the JSON of a message, or an array of them` | The same, with why | `wrong JSON at 2: expected , or ]` tells the client what to fix |
+| An error in an array of one message: no `[0]` | `[0]` whenever the body is an array | As Symbols |
+| The errors of Lvc's `messages` at the configuration | At the start: `node web reads Quotes from an LVC: no LVC of the config keeps it` | As every LVC reader of the Rust engine |
+| A symbol type without `NN_FIELDS` | Without fields: all its fields start with `_`, or its `RecordInfo` has none | The macros describe the fields |
 | A StaticFile response copies its file | It shares the bytes of the file | No copy of a large file for each request |
 | StaticFile serves a file whose name is not UTF-8 | An error at start | Paths are UTF-8 |
-| BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, Lvc, Table, Symbols, MsgSubscriber | None yet | They come in the next PRs |
+| BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, Table, MsgSubscriber | None yet | They come in the next PRs |

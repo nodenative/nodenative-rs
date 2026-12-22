@@ -283,8 +283,10 @@ fn keep(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
                 let known = kept.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>().join(", ");
                 return Err(reader_error(format!("lvc {lvc} has no publisher of it: it keeps {known}")));
             };
-            if graph.info.id != slot.info.id || !graph.info.reads_as(slot.info) {
-                let (reads, is) = (slot.info, graph.info);
+            if let Some(reads) = slot.info
+                && (graph.info.id != reads.id || !graph.info.reads_as(reads))
+            {
+                let is = graph.info;
                 let reason = format!(
                     "it reads {} v{}, the message is {} v{}",
                     reads.name, reads.version, is.name, is.version
@@ -307,7 +309,7 @@ fn keep(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
             let writers =
                 engine.lvcs[at].keep(graph.name.clone(), size, threads, publishers, names).map_err(error)?;
             for slot in here {
-                let _ = slot.started.set(Started { cache: writers[0].cache().clone() });
+                let _ = slot.started.set(Started { cache: writers[0].cache().clone(), info: graph.info });
             }
             let threads: Vec<usize> = graph.publishers.keys().copied().collect();
             for (thread, writer) in threads.into_iter().zip(writers) {

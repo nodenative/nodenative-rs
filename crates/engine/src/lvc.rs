@@ -178,14 +178,16 @@ impl fmt::Display for LvcNode {
 pub(crate) struct ReaderSlot {
     pub node: String,
     pub message: String,
-    /// Of the reader's type
-    pub info: &'static RecordInfo,
+    /// Of the reader's type; `None` for a reader of any type
+    pub info: Option<&'static RecordInfo>,
     pub started: OnceLock<Started>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Started {
     pub cache: Arc<LastValueCache>,
+    /// Of the message name
+    pub info: &'static RecordInfo,
 }
 
 /// Reads the latest message of each symbol of a message name, from the `LVC` node that keeps it: a node gets one with
@@ -274,5 +276,66 @@ impl<M: Message + Pod> LvcReader<M> {
         // A cell of a newer version is larger: its first bytes are M
         let value = cache.read(cell, bytemuck::bytes_of_mut(&mut message));
         (value.version != 0).then_some((value.version, message))
+    }
+}
+
+/// The same for a message name whose type the node knows only when it runs, e.g. to send its messages as text: a node
+/// gets one with [`NodeContext::raw_lvc`](crate::NodeContext::raw_lvc). Clones read the same cells.
+#[derive(Clone)]
+pub struct RawLvcReader {
+    slot: Arc<ReaderSlot>,
+}
+
+impl fmt::Debug for RawLvcReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RawLvcReader({} of node {})", self.slot.message, self.slot.node)
+    }
+}
+
+impl RawLvcReader {
+    pub(crate) fn new(slot: Arc<ReaderSlot>) -> Self {
+        Self { slot }
+    }
+
+    #[inline]
+    fn started(&self) -> &Started {
+        match self.slot.started.get() {
+            Some(started) => started,
+            None => panic!(
+                "node {} reads {} from an LVC before the engine started",
+                self.slot.node, self.slot.message
+            ),
+        }
+    }
+
+    /// The type of the message name, in the version of its dispatchers. Panics before the engine started.
+    pub fn info(&self) -> &'static RecordInfo {
+        self.started().info
+    }
+
+    /// Copies the latest message of a symbol into `buffer`, and returns its version and its bytes there, a record of
+    /// [`info`](Self::info) with its arrays compacted. `None` if there is none yet, or the symbol is beyond the table.
+    /// Panics before the engine started.
+    pub fn read<'b>(&self, symbol: SymbolId, buffer: &'b mut Vec<u64>) -> Option<(u64, RawRecord<'b>)> {
+        let cache = &self.started().cache;
+        let cell = usize::try_from(symbol.0).ok().filter(|&cell| cell < cache.cells())?;
+        buffer.resize(cache.value_size().div_ceil(8), 0);
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(buffer.as_mut_slice());
+        let value = cache.read(cell, bytes);
+        (value.version != 0).then(|| (value.version, RawRecord::from(&bytes[..value.size])))
+    }
+
+    /// The version of the latest message of a symbol, 0 if none
+    pub fn version(&self, symbol: SymbolId) -> u64 {
+        let cache = &self.started().cache;
+        usize::try_from(symbol.0)
+            .ok()
+            .filter(|&cell| cell < cache.cells())
+            .map_or(0, |cell| cache.version(cell))
+    }
+
+    /// The message name
+    pub fn message(&self) -> &str {
+        &self.slot.message
     }
 }
