@@ -1,0 +1,42 @@
+[package]
+name = "nodenative-http"
+description = "The HttpServer node: HTTP/1.1 and HTTP/2, with plugins that the config mounts at paths, and URI templates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+nodenative-config.workspace = true
+nodenative-engine = { workspace = true, default-features = false }
+inventory.workspace = true
+# The regular expressions of URI templates: RE2 in C++, a DFA here too
+regex = "1"
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "http1", "http2"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# TLS with the default provider, aws-lc-rs, as nodenative-net
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "uri_template"
+harness = false
+
+[dev-dependencies]
+# A matcher of its own, to check the one-pass matcher of simple templates
+regex-lite.workspace = true
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+nodenative = { path = "../nodenative" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

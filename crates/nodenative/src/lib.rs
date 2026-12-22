@@ -4,6 +4,9 @@ pub use nodenative_channel as channel;
 pub use nodenative_config as config;
 pub use nodenative_core::*;
 pub use nodenative_engine::*;
+/// The HttpServer node, its plugins and URI templates (feature `http`)
+#[cfg(feature = "http")]
+pub use nodenative_http as http;
 /// Nodes that send messages to other processes and receive them (feature `net`)
 #[cfg(feature = "net")]
 pub use nodenative_net as net;
@@ -34,6 +37,8 @@ mod doc {
     mod lvc {}
     #[doc = include_str!("../../../doc/network.md")]
     mod network {}
+    #[doc = include_str!("../../../doc/http.md")]
+    mod http {}
     #[doc = include_str!("../../../doc/latency.md")]
     mod latency {}
 }

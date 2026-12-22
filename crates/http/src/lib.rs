@@ -1,0 +1,44 @@
+//! The [`HttpServer`] node: HTTP/1.1 and HTTP/2, with plugins that the config mounts at paths ([`HttpPlugin`]), their
+//! [`Routes`], and the [`UriTemplate`]s of both. See `doc/http.md`.
+//!
+//! A program gets the node type with [`add_nodes`], or with `Registry::collect` if it names this crate
+//! (`use nodenative_http as _;`). The plugin types are those of [`register_http_plugin!`], or of [`add_server`].
+
+mod plugin;
+mod request;
+mod routes;
+mod server;
+mod tls;
+mod uri_template;
+
+use std::sync::Arc;
+
+use nodenative_engine::Registry;
+
+/// The types of the `http` crate that routes use, so that a plugin needs no version of its own
+pub use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
+pub use plugin::{HttpPlugin, HttpPlugins, HttpRegistryError, PluginContext};
+pub use request::{Body, BoxError, IntoOutcome, Outcome, Principal, Request, Response, body, empty, text};
+pub use routes::Routes;
+pub use server::HttpServer;
+pub use uri_template::{End, UriFormats, UriTemplate, UriTemplateError, UriValue};
+
+/// For the macros
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::plugin::PluginRegistration;
+    pub use inventory;
+}
+
+nodenative_engine::register_node!(HttpServer);
+
+/// Adds the node type `HttpServer` to a registry, with the plugin types of [`HttpPlugins::collect`]
+pub fn add_nodes(registry: &mut Registry) -> Result<&mut Registry, HttpRegistryError> {
+    Ok(registry.add_node::<HttpServer>("HttpServer")?)
+}
+
+/// Adds the node type `HttpServer` to a registry, with the plugin types and formats of `plugins`
+pub fn add_server(registry: &mut Registry, plugins: HttpPlugins) -> Result<&mut Registry, HttpRegistryError> {
+    let plugins = Arc::new(plugins);
+    Ok(registry.add_node_with("HttpServer", move |ctx| HttpServer::with_plugins(ctx, &plugins))?)
+}
