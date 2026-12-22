@@ -20,7 +20,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Nodes](nodes.md) | `Node`, `NodeContext`, phases, the registry and the engine |
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
-| [Network](network.md) | TcpPublisher and TcpSubscriber: messages to other processes, also C++ ones |
+| [Network](network.md) | TcpPublisher and TcpSubscriber: messages to other processes, also C++ ones, with TLS |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [Config](config.md) | Config files, interpolation, the command line |
 | [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables, latencies and a TCP relay, in Rust and C++; against tokio |
@@ -48,6 +48,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | JSON with comments | [jsonc-parser](https://docs.rs/jsonc-parser), of dprint and Deno |
 | Params as Rust types | [serde](https://serde.rs) |
 | Sockets that don't block, connected in the background | [socket2](https://docs.rs/socket2) |
+| TLS, the authorities of the system | [rustls](https://docs.rs/rustls) with aws-lc-rs, [rustls-native-certs](https://docs.rs/rustls-native-certs) |
 | Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
 
 ## Different from the C++ version
@@ -85,7 +86,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`), MsgPrinter | next |
 | ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
-| TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes | done, without conflation |
+| TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UDP; TCP conflation and UDP recovery; threads that wait for sockets | next |
 | HTTP server | next |
 | JSON Schema of the config, tables of reference data, shared memory | planned |

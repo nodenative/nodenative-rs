@@ -7,7 +7,8 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [LVC](#lvc): the latest value of a cell, written and read by several threads
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
-- [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher
+- [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
+  symbols and with TLS
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -259,21 +260,34 @@ The medians of 5 rounds of 20000 round trips each, 2026-12-22, nodenative at `ff
 reads a socket, publishes, and writes a ring and a socket. The 99th percentile is lower in Rust in every round (89 to 97
 µs, against 114 to 117).
 
-### With symbols
+### With symbols, and with TLS
 
-The same relay with `symbols: main` on every network node (`CASE=symbols`): each subscriber finds the symbol of the
-message in its own table, by the index the publisher sent. Round 1 of
-[2026-12-22-i9-9980HK-relay-symbols.tsv](../bench/results/2026-12-22-i9-9980HK-relay-symbols.tsv), nodenative at
-`bd4265d`, load 2.4 before:
+The three cases in turns, in each round: plain; `symbols: main` on every network node (`CASE=symbols`), where each
+subscriber finds the symbol of the message in its own table, by the index the publisher sent; and TLS on both
+connections (`CASE=tls`), with a server certificate signed by a test authority. The medians of 5 rounds of 20000 round
+trips each, 2026-12-22, nodenative at `7af767d`, load 2.5 before and 3.8 after: indicative. Raw results:
+[2026-12-22-i9-9980HK-relay-tls.tsv](../bench/results/2026-12-22-i9-9980HK-relay-tls.tsv).
 
-| Relay | Plain, median | Symbols, median | Plain, p99 | Symbols, p99 |
-|---|---:|---:|---:|---:|
-| Rust | 21.6 | 21.7 | 95.7 | 93.9 |
-| C++ | 21.1 | 21.5 | 105.7 | 109.8 |
+| Relay | Case | Fastest | Median | 99th percentile |
+|---|---|---:|---:|---:|
+| Rust | plain | 13.1 | 22.4 | 72.8 |
+| C++ | plain | 12.8 | 21.6 | 107.9 |
+| Rust | symbols | 13.7 | 22.6 | 68.9 |
+| C++ | symbols | 12.7 | 22.6 | 85.6 |
+| Rust | TLS | 15.3 | 26.1 | 74.8 |
+| C++ | TLS | 19.1 | 26.6 | 113.4 |
 
-One round only, indicative: a C++ build of another session started during round 2 (load 104), and the bench stopped in
-round 3. Symbols add an array lookup on each side of a message, nanoseconds against the 21 µs of the trip: the same
-within the noise, in both.
+- **Symbols cost nothing visible.** They add an array lookup on each side of a message: nanoseconds against the 22 µs
+  of the trip, in both.
+- **TLS adds 4 to 5 µs a round trip** (3.7 in Rust, 5.0 in C++): two TLS connections, each encrypting and decrypting
+  a record. rustls (aws-lc-rs) and OpenSSL take about the same median. The fastest trip is shorter in Rust in every
+  round, by 2.4 to 3.9 µs.
+- **The 99th percentile is lower in Rust** in 14 rounds of 15. In the other, C++ plain round 5, it has a median of
+  15.2 µs, against 21.4 to 22.6 in its other rounds: the machine, not the relay.
+
+An earlier run of `symbols`, at `bd4265d`, stopped in round 3: the C++ relay logged `connected, from message 2`. The
+Rust subscriber said `connected()` at the TCP connect, before the publisher accepted, and the bench sent its first
+message into that gap. `connected()` now waits for the publisher's first frame ([network](network.md)).
 
 ## Tokio
 

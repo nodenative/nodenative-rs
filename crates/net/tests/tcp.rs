@@ -525,9 +525,40 @@ fn wrong_data_closes_the_connection() {
     out.extend_from_slice(&[12, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // a frame of 12 bytes
     fake.send(&out);
     fake.closed();
-    // It connects again
+    assert_eq!(counts(&mut b).4, 1, "connected at the Hello, before the wrong frame");
+    // It connects again, and counts the connection at the first frame
     fake.accept();
+    let mut hello = Vec::new();
+    wire::append_hello(&mut hello, 8, "fake", 0);
+    fake.send(&hello);
     wait_for("the second connection", || counts(&mut b).4 == 2);
+}
+
+/// Connected means that the publisher accepted: from its first frame, its Hello, not from the TCP connection, which the
+/// system makes before the publisher accepts it. Messages published in between would not reach the subscriber.
+#[test]
+fn connected_at_the_first_frame() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
+    std::thread::sleep(Duration::from_millis(100)); // the system made the TCP connection: nobody accepted it
+    assert_eq!(subscriber(&mut b, |node| (node.connected(), node.connections())), (false, 0));
+    fake.accept();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        subscriber(&mut b, |node| (node.connected(), node.connections())),
+        (false, 0),
+        "accepted, no frame"
+    );
+    let mut hello = Vec::new();
+    wire::append_hello(&mut hello, 7, "fake", 0);
+    let (first, rest) = hello.split_at(hello.len() / 2);
+    fake.send(first);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(subscriber(&mut b, |node| (node.connected(), node.connections())), (false, 0), "half a frame");
+    fake.send(rest);
+    wait_for("the connection", || subscriber(&mut b, |node| node.connected()));
+    assert_eq!(subscriber(&mut b, |node| node.connections()), 1);
 }
 
 #[test]

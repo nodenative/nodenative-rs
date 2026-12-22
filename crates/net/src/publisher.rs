@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use nodenative_channel as channel;
 use nodenative_config::duration;
-use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
+use nodenative_core::latency::{LatencyRecorder, cpu_ticks, format_nanos};
 use nodenative_core::{SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing, RingMessage, RingStart};
+use rustls::{ServerConfig, ServerConnection};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tracing::{info, warn};
@@ -20,7 +21,7 @@ use tracing::{info, warn};
 use crate::params::{
     address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
-use crate::wire;
+use crate::{tls, wire};
 
 /// Messages taken from the ring in one step, before the sockets
 const BATCH: usize = 256;
@@ -28,6 +29,8 @@ const BATCH: usize = 256;
 const CHECK: Duration = Duration::from_millis(1);
 /// Sent bytes kept at the start of a buffer before they are removed
 const KEEP_SENT: usize = 1 << 20;
+/// Bytes given to TLS at once: the most of a record
+const RECORD: usize = 16 << 10;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -40,6 +43,10 @@ struct Params {
     _symbols: Option<IgnoredAny>,
     #[serde(rename = "latency", default)]
     _latency: Option<IgnoredAny>,
+    #[serde(rename = "tls", default)]
+    _tls: Option<IgnoredAny>,
+    #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
+    handshake_timeout: Duration,
     #[serde(default = "default_capacity")]
     capacity: usize,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
@@ -56,6 +63,10 @@ fn default_max_client_buffer() -> usize {
     64 << 20
 }
 
+fn five_seconds() -> Duration {
+    Duration::from_secs(5)
+}
+
 /// Listens on `listen`, and sends each message of the names of `messages` to every subscriber connected then. See
 /// `doc/network.md`.
 ///
@@ -67,12 +78,18 @@ fn default_max_client_buffer() -> usize {
 /// finds the same symbol in its own table. Without, the IDs go as they are.
 ///
 /// With `latency`, it measures the stage `send`: from the publish of a message to its write into the sockets.
+///
+/// With `tls`, it speaks TLS with each subscriber: nothing goes before the handshake, and a subscriber without one
+/// after `handshakeTimeout` is disconnected. With its `clientCa`, a subscriber needs a certificate that one of these
+/// authorities signed. `refused_clients()` counts the failed handshakes.
 pub struct TcpPublisher {
     name: String,
     address: SocketAddr,
     symbols: Option<Arc<SymbolStore>>,
     heartbeat: Duration,
     max_client_buffer: usize,
+    tls: Option<Arc<ServerConfig>>,
+    handshake_timeout: Duration,
     ring: NodeRing,
     latency: Option<Rc<LatencyRecorder>>,
     running: RefCell<Option<Running>>,
@@ -80,6 +97,7 @@ pub struct TcpPublisher {
     sent: Cell<u64>,
     clients: Cell<usize>,
     slow_clients: Cell<u64>,
+    refused_clients: Cell<u64>,
 }
 
 struct Running {
@@ -109,6 +127,9 @@ struct Client {
     names: Vec<bool>,
     /// By symbol of the table: its Symbol frame was sent
     symbols: Vec<bool>,
+    /// With `tls`: until its handshake ends, `out` waits
+    tls: Option<Box<ServerConnection>>,
+    accepted: Instant,
 }
 
 impl Node for TcpPublisher {
@@ -121,7 +142,8 @@ impl Node for TcpPublisher {
             &["conflate", "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval"],
         )?;
         let address = address(&params, "listen")?;
-        let Params { capacity, heartbeat, max_client_buffer, .. } = params.to()?;
+        let Params { capacity, heartbeat, max_client_buffer, handshake_timeout, .. } = params.to()?;
+        let tls = params.get("tls").map(tls::server_config).transpose()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
         let ring = if latency.is_some() {
@@ -137,6 +159,8 @@ impl Node for TcpPublisher {
             symbols,
             heartbeat,
             max_client_buffer,
+            tls,
+            handshake_timeout,
             ring,
             latency,
             running: RefCell::new(None),
@@ -144,6 +168,7 @@ impl Node for TcpPublisher {
             sent: Cell::new(0),
             clients: Cell::new(0),
             slow_clients: Cell::new(0),
+            refused_clients: Cell::new(0),
         })
     }
 
@@ -206,6 +231,11 @@ impl TcpPublisher {
         self.slow_clients.get()
     }
 
+    /// With `tls`: subscribers whose handshake failed, or didn't end within `handshakeTimeout`
+    pub fn refused_clients(&self) -> u64 {
+        self.refused_clients.get()
+    }
+
     /// One turn of its thread: the messages of the ring into the buffers of the subscribers, the buffers into the
     /// sockets, then every millisecond the new and closed connections, and a heartbeat when nothing was sent for
     /// `heartbeat`
@@ -237,6 +267,7 @@ impl TcpPublisher {
             running.next_check = now + CHECK;
             busy |= self.accept(running);
             busy |= self.check_closed(running);
+            busy |= self.check_handshakes(running, now);
             if now.duration_since(running.last_send) >= self.heartbeat {
                 for client in &mut running.clients {
                     wire::append_heartbeat(&mut client.out, running.sequence, 0);
@@ -266,7 +297,7 @@ impl TcpPublisher {
         let mut at = 0;
         while at < running.clients.len() {
             let client = &mut running.clients[at];
-            let error = match client.write() {
+            let error = match client.handshake(&self.name).and_then(|()| client.write()) {
                 Ok(count) => {
                     sent |= count != 0;
                     let pending = client.out.len() - client.sent;
@@ -277,7 +308,7 @@ impl TcpPublisher {
                         None
                     }
                 }
-                Err(e) => Some(e.to_string()),
+                Err(e) => Some(self.failure(client, &e)),
             };
             match error {
                 Some(why) => self.drop_client(running, at, &why),
@@ -303,6 +334,14 @@ impl TcpPublisher {
                 warn!("tcp publisher {}: subscriber {peer}: {e}", self.name);
                 continue;
             }
+            let tls = match self.tls.as_ref().map(|config| ServerConnection::new(config.clone())) {
+                None => None,
+                Some(Ok(connection)) => Some(Box::new(connection)),
+                Some(Err(e)) => {
+                    warn!("tcp publisher {}: subscriber {peer}: TLS: {e}", self.name);
+                    continue;
+                }
+            };
             let mut out = Vec::new();
             wire::append_hello(&mut out, running.session, &self.name, 0);
             info!(
@@ -317,6 +356,8 @@ impl TcpPublisher {
                 sent: 0,
                 names: vec![false; running.messages.len()],
                 symbols: Vec::new(),
+                tls,
+                accepted: Instant::now(),
             });
             self.clients.set(running.clients.len());
         }
@@ -327,20 +368,49 @@ impl TcpPublisher {
         let mut any = false;
         let mut at = 0;
         while at < running.clients.len() {
-            let mut scratch = [0; 256];
-            match (&running.clients[at].stream).read(&mut scratch) {
-                Ok(0) => {
+            let client = &mut running.clients[at];
+            match client.read() {
+                Ok(true) => {
                     self.drop_client(running, at, "closed by the subscriber");
                     any = true;
                 }
-                Err(e) if e.kind() != ErrorKind::WouldBlock && e.kind() != ErrorKind::Interrupted => {
-                    self.drop_client(running, at, &e.to_string());
+                Err(e) => {
+                    let why = self.failure(client, &e);
+                    self.drop_client(running, at, &why);
                     any = true;
                 }
-                _ => at += 1,
+                Ok(false) => at += 1,
             }
         }
         any
+    }
+
+    /// Disconnects the subscribers whose TLS handshake didn't end in time
+    fn check_handshakes(&self, running: &mut Running, now: Instant) -> bool {
+        let mut any = false;
+        let mut at = 0;
+        while at < running.clients.len() {
+            let client = &running.clients[at];
+            if client.handshaking() && now.duration_since(client.accepted) > self.handshake_timeout {
+                self.refused_clients.set(self.refused_clients.get() + 1);
+                let why = format!("no TLS handshake in {}", format_nanos(self.handshake_timeout.as_nanos()));
+                self.drop_client(running, at, &why);
+                any = true;
+            } else {
+                at += 1;
+            }
+        }
+        any
+    }
+
+    /// Why a subscriber is disconnected: a failure during its TLS handshake counts as refused
+    fn failure(&self, client: &Client, error: &std::io::Error) -> String {
+        if client.handshaking() {
+            self.refused_clients.set(self.refused_clients.get() + 1);
+            format!("TLS handshake failed: {error}")
+        } else {
+            error.to_string()
+        }
     }
 
     fn drop_client(&self, running: &mut Running, at: usize, why: &str) {
@@ -381,19 +451,33 @@ impl Client {
         wire::append_message(&mut self.out, sequence, kind, symbol, record, 0);
     }
 
-    /// Writes as much as the socket takes. Returns the bytes written.
+    /// Writes as much as the socket takes; with TLS, after the handshake only. Returns the bytes of `out` written.
     fn write(&mut self) -> std::io::Result<usize> {
         let mut written = 0;
-        while self.sent < self.out.len() {
-            match self.stream.write(&self.out[self.sent..]) {
-                Ok(0) => return Err(ErrorKind::WriteZero.into()),
-                Ok(count) => {
+        match &mut self.tls {
+            None => {
+                while self.sent < self.out.len() {
+                    match self.stream.write(&self.out[self.sent..]) {
+                        Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                        Ok(count) => {
+                            self.sent += count;
+                            written += count;
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Some(tls) if tls.is_handshaking() => return Ok(0),
+            Some(tls) => {
+                // A record at a time, once the previous ones are in the socket: rustls never holds more than one
+                while send_tls(tls, &mut self.stream)? && self.sent < self.out.len() {
+                    let end = self.out.len().min(self.sent + RECORD);
+                    let count = tls.writer().write(&self.out[self.sent..end])?;
                     self.sent += count;
                     written += count;
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
             }
         }
         if self.sent == self.out.len() {
@@ -405,6 +489,89 @@ impl Client {
         }
         Ok(written)
     }
+
+    /// With TLS, during the handshake: reads and writes what it needs
+    fn handshake(&mut self, node: &str) -> std::io::Result<()> {
+        let Some(tls) = &mut self.tls else { return Ok(()) };
+        if !tls.is_handshaking() {
+            return Ok(());
+        }
+        if receive_tls(tls, &mut self.stream)? {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        send_tls(tls, &mut self.stream)?;
+        if !tls.is_handshaking() {
+            let certificate = if tls.peer_certificates().is_some() { ", client certificate" } else { "" };
+            info!("tcp publisher {node}: subscriber {}: TLS {}{certificate}", self.peer, describe(tls));
+        }
+        Ok(())
+    }
+
+    /// Subscribers send nothing, except for TLS: whether the subscriber closed the connection
+    fn read(&mut self) -> std::io::Result<bool> {
+        if let Some(tls) = &mut self.tls {
+            return receive_tls(tls, &mut self.stream);
+        }
+        let mut scratch = [0; 256];
+        match self.stream.read(&mut scratch) {
+            Ok(0) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn handshaking(&self) -> bool {
+        self.tls.as_ref().is_some_and(|tls| tls.is_handshaking())
+    }
+}
+
+/// Writes what TLS has to send, as much as the socket takes. Returns whether all of it went.
+fn send_tls(tls: &mut ServerConnection, stream: &mut TcpStream) -> std::io::Result<bool> {
+    while tls.wants_write() {
+        match tls.write_tls(stream) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+/// Reads what the socket has for TLS, and drops what the subscriber sends in it. Returns whether it closed.
+fn receive_tls(tls: &mut ServerConnection, stream: &mut TcpStream) -> std::io::Result<bool> {
+    loop {
+        match tls.read_tls(stream) {
+            Ok(0) => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = tls.process_new_packets() {
+            let _ = tls.write_tls(stream); // the alert, if the socket takes it: the subscriber learns why
+            return Err(std::io::Error::new(ErrorKind::InvalidData, e));
+        }
+        let mut scratch = [0; 256];
+        loop {
+            match tls.reader().read(&mut scratch) {
+                Ok(0) => return Ok(true), // close_notify
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// `TLSv1_3 TLS13_AES_256_GCM_SHA384`
+pub(crate) fn describe(tls: &rustls::CommonState) -> String {
+    let version = tls.protocol_version().map_or_else(|| "?".into(), |version| format!("{version:?}"));
+    let suite =
+        tls.negotiated_cipher_suite().map_or_else(|| "?".into(), |suite| format!("{:?}", suite.suite()));
+    format!("{version} {suite}")
 }
 
 /// `tcp publisher out (0.0.0.0:9000, port 9000): messages Books, Quotes`
@@ -416,9 +583,13 @@ impl fmt::Display for TcpPublisher {
             write!(f, ": messages {}", names.join(", "))?;
         }
         match &self.symbols {
-            Some(table) => write!(f, "; symbols {}", table.info().name),
-            None => f.write_str("; symbols as they are"),
+            Some(table) => write!(f, "; symbols {}", table.info().name)?,
+            None => f.write_str("; symbols as they are")?,
         }
+        if self.tls.is_some() {
+            f.write_str("; TLS")?;
+        }
+        Ok(())
     }
 }
 

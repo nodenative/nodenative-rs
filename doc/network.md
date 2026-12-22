@@ -33,6 +33,8 @@ nodes:
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
       latency: true                  # optional: measures the stage send (see Latency)
+      tls: { cert: out.pem, key: out-key.pem }   # optional: TLS, see below
+      handshakeTimeout: 5s           # optional: with tls, a subscriber without a handshake by then is disconnected (5s)
 ```
 
 The node has a ring of its own (`NodeContext::ring`): each thread that publishes one of its names writes the message
@@ -61,6 +63,7 @@ nodes:
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
       latency: { publish: true }       # optional: measures the stage publish (see Latency)
+      tls: { ca: out-ca.pem }          # optional: TLS, the authorities of the publisher's certificate, see below
   - type: Strategy
     name: strategy
     thread: net                        # on the thread that publishes Quotes, or behind a Disruptor node
@@ -83,6 +86,10 @@ What it checks:
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (a record that is wrong or too large,
 a name without its Name frame, a symbol that is not in the table, a late one) and those lost; `connected()` and `connections()` give its state.
 
+It counts as connected at the first frame of the publisher, its Hello, which the publisher sends when it accepts the
+connection: from then on, every message it publishes comes. The system makes the TCP connection before the publisher
+accepts it, and messages published in between don't come.
+
 ## Symbols
 
 A symbol ID is an index in the table of one process: another process has the same symbol at another index, or not at
@@ -103,6 +110,49 @@ published as they are; without on the TcpPublisher, the IDs go as they are.
 The identity of a symbol type comes from its Rust type, its `Hash` and `Eq`. For records whose type the code doesn't
 know, `#[symbol]` keeps them in `RecordInfo::key`, as functions of the bytes (`SymbolKey`): the same hash as
 `SymbolTable`.
+
+## TLS
+
+`tls` on both nodes encrypts the stream, and the subscriber checks the publisher's certificate. With `clientCa`, the
+publisher checks the subscribers' certificates too (mutual TLS): only a subscriber with a certificate that one of these
+authorities signed gets the messages.
+
+```yaml
+  - type: TcpPublisher
+    params:
+      listen: 0.0.0.0:9000
+      tls:
+        cert: quotes.pem               # the certificate chain of the publisher (PEM), relative to the config file
+        key: quotes-key.pem            # its private key
+        clientCa: subscribers-ca.pem   # optional: subscribers need a certificate signed by one of these
+      handshakeTimeout: 5s             # optional: a subscriber without a handshake by then is disconnected (5s)
+  - type: TcpSubscriber
+    params:
+      connect: feedhost:9000
+      tls: true                        # the publisher's certificate checked with the system's authorities, or:
+      # tls:
+      #   ca: quotes-ca.pem            #   the authorities of the publisher's certificate
+      #   cert: strategy.pem           #   the subscriber's certificate, for clientCa
+      #   key: strategy-key.pem
+      #   serverName: feed.example     #   the name the certificate must have (default: the host of connect)
+```
+
+The certificate must be for the host of `connect` (a name or an IP address), and within its dates. The handshake
+agrees on the protocol `nn-engine` (ALPN): a publisher that doesn't is refused. A file that can't be read, or isn't a
+certificate or a key, is a config error at its key.
+
+A failed handshake is logged on both sides with its reason, and counted by the publisher's `refused_clients()`. The
+subscriber connects again after `reconnect`. A client that sends something else than TLS is refused at once; one that
+sends nothing is refused after `handshakeTimeout`. Until its handshake ends, the messages for a subscriber wait in its
+buffer, within `maxClientBuffer`: nothing goes to a subscriber that the publisher hasn't checked.
+
+A subscriber counts as connected at the first frame through TLS, as without: with TLS 1.3, the publisher checks the
+subscriber's certificate after the subscriber's part of the handshake.
+
+The node's thread encrypts and decrypts: the publishing threads pay nothing more, and the `send` and `publish` stages
+of `latency` include it. TLS is [rustls](https://docs.rs/rustls) with its default cryptography, aws-lc-rs; a test sends
+messages from Rust to the C++ version and back with mutual TLS (`crates/net/tests/cpp.rs`). What TLS costs on a round
+trip: [benchmarks](benchmarks.md#tcp-relay).
 
 ## Latency
 
@@ -141,6 +191,10 @@ or an unknown kind: the subscriber then disconnects.
 |---|---|---|
 | Atomic counters, read on any thread | `engine.with_node("in", \|node: &TcpSubscriber\| node.gaps())` | The node stays on its thread |
 | `io: libuv`: the thread waits for its sockets | The thread polls them, and waits as its `wait` says | A thread that waits for sockets is next |
+| `connected()` from the TCP connection, without TLS | From the first frame, always | Messages published before the publisher accepts don't come |
+| OpenSSL | rustls | No C library to link and find; the same certificates, files and checks |
+| A self-signed certificate is its own `ca` | A certificate signed by the `ca` | webpki, the checker of rustls, refuses a self-signed leaf: make an authority, then the certificate |
+| The log of a handshake names the peer's certificate (`CN=...`) | It says whether there is one | rustls doesn't parse the names of certificates |
 
 Not there yet, refused by the config: `conflate` and `conflateAfter`, `fullDisruptorReport`; UdpPublisher and
 UdpSubscriber.

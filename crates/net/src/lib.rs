@@ -8,6 +8,7 @@
 mod params;
 mod publisher;
 mod subscriber;
+mod tls;
 pub mod wire;
 
 use nodenative_engine::{Registry, RegistryError};

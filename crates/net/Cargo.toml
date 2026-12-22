@@ -15,11 +15,16 @@ nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
 serde.workspace = true
 libc.workspace = true
+# TLS with the default provider, aws-lc-rs (rustls deprecated ring: no post-quantum key exchange); without `log`
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8"
 socket2 = { version = "0.6", features = ["all"] }
 tracing.workspace = true
 
 [dev-dependencies]
 nodenative = { path = "../nodenative" }
+# Certificates for the tests, made when they run
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [lints]
 workspace = true

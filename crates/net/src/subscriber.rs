@@ -12,12 +12,15 @@ use nodenative_config::{Kind, duration};
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::{Dispatcher, PublishError, RawPublisher, RawRecord, RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult};
+use rustls::ClientConnection;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use socket2::{Domain, Protocol, Socket, Type};
 use tracing::{error, info, warn};
 
 use crate::params::{address, one_second, params, require_thread, symbol_store};
+use crate::publisher::describe;
+use crate::tls::{self, ClientTls};
 use crate::wire::{self, CONFLATED, Frame, WireError};
 
 /// The first size of the buffer of a connection; it doubles for a larger frame
@@ -38,6 +41,8 @@ struct Params {
     _symbols: Option<IgnoredAny>,
     #[serde(rename = "latency", default)]
     _latency: Option<IgnoredAny>,
+    #[serde(rename = "tls", default)]
+    _tls: Option<IgnoredAny>,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
     reconnect: Duration,
     #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
@@ -70,9 +75,14 @@ struct TypeSpec {
 ///
 /// With `latency`, it measures the stage `publish`: from the read of the socket to the publish of each message in it,
 /// its subscribers on the thread included.
+///
+/// With `tls`, it speaks TLS, and checks the publisher's certificate: it must be for the host of `connect` (or
+/// `serverName`), within its dates, and signed by one of the authorities of `ca` (or of the system). It counts as
+/// connected at the first frames through TLS.
 pub struct TcpSubscriber {
     name: String,
     address: SocketAddr,
+    tls: Option<ClientTls>,
     symbols: Option<Arc<SymbolStore>>,
     reconnect: Duration,
     timeout: Duration,
@@ -113,11 +123,23 @@ struct Started {
 
 struct Connection {
     socket: Socket,
-    connecting: bool,
+    phase: Phase,
+    tls: Option<Box<ClientConnection>>,
     /// Aligned to 8, as the records in it
     buffer: Vec<u64>,
     filled: usize,
     last_receive: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// TCP connects
+    Connecting,
+    /// TCP is connected, until the first frame: the publisher accepts, and with TLS the handshake
+    Opening,
+    /// From the first frame of the publisher, its Hello: every message it publishes from then on comes. Counted by
+    /// `connections()`.
+    Connected,
 }
 
 /// What a publisher told: its session, names and sequence
@@ -152,6 +174,13 @@ impl Node for TcpSubscriber {
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
         let address = address(&params, "connect")?;
+        let tls = match params.get("tls") {
+            Some(value) => {
+                let connect: String = params.get("connect").expect("address() read it").to()?;
+                tls::client_config(value, tls::host_of(&connect))?
+            }
+            None => None,
+        };
         let symbols = symbol_store(ctx, &params)?;
         let Params { reconnect, timeout, .. } = params.to()?;
         let messages =
@@ -179,6 +208,7 @@ impl Node for TcpSubscriber {
         Ok(Self {
             name: info.name.clone(),
             address,
+            tls,
             symbols,
             reconnect,
             timeout,
@@ -223,8 +253,10 @@ impl Node for TcpSubscriber {
 /// What a read of the socket gave
 enum Received {
     Nothing,
-    Frames,
-    Lost(String),
+    /// Bytes, and the whole frames handled
+    Frames(u64),
+    /// The connection is lost, after the frames handled
+    Lost(String, u64),
 }
 
 impl TcpSubscriber {
@@ -248,9 +280,10 @@ impl TcpSubscriber {
         self.conflated.get()
     }
 
-    /// Whether it is connected now
+    /// Whether it is connected now: since the first frame of the publisher, which it sends when it accepts the
+    /// connection. From then on, every message it publishes comes.
     pub fn connected(&self) -> bool {
-        self.state.borrow().connection.as_ref().is_some_and(|connection| !connection.connecting)
+        self.state.borrow().connection.as_ref().is_some_and(|connection| connection.phase == Phase::Connected)
     }
 
     /// Connections made since the start
@@ -270,22 +303,20 @@ impl TcpSubscriber {
             }
             return false;
         };
-        if connection.connecting {
-            return match Self::connected_now(&connection.socket) {
-                Ok(false) => false,
+        if connection.phase == Phase::Connecting {
+            match Self::connected_now(&connection.socket) {
+                Ok(false) => return false,
                 Ok(true) => {
-                    connection.connecting = false;
+                    connection.phase = Phase::Opening; // and with TLS the first message of the handshake now
                     connection.last_receive = now;
-                    self.connections.set(self.connections.get() + 1);
-                    info!("tcp subscriber {}: connected to {}", self.name, self.address);
-                    true
                 }
                 Err(e) => {
                     self.disconnect(&mut state, &e.to_string());
-                    true
+                    return true;
                 }
-            };
+            }
         }
+        let opening = connection.phase == Phase::Opening;
         match self.receive(&mut state) {
             Received::Nothing => {
                 let connection = state.connection.as_ref().expect("connected");
@@ -296,15 +327,35 @@ impl TcpSubscriber {
                 }
                 false
             }
-            Received::Frames => {
-                state.connection.as_mut().expect("connected").last_receive = now;
+            Received::Frames(frames) => {
+                let connection = state.connection.as_mut().expect("connected");
+                connection.last_receive = now;
+                if opening && frames != 0 {
+                    self.opened(connection);
+                }
                 true
             }
-            Received::Lost(why) => {
+            Received::Lost(why, frames) => {
+                let connection = state.connection.as_mut().expect("connected");
+                if opening && frames != 0 {
+                    self.opened(connection);
+                }
+                let why = match connection.phase {
+                    Phase::Opening if connection.tls.is_some() => format!("TLS handshake failed: {why}"),
+                    _ => why,
+                };
                 self.disconnect(&mut state, &why);
                 true
             }
         }
+    }
+
+    /// The first frame came: the publisher accepted, and every message it publishes from now on comes
+    fn opened(&self, connection: &mut Connection) {
+        connection.phase = Phase::Connected;
+        self.connections.set(self.connections.get() + 1);
+        let tls = connection.tls.as_deref().map(|tls| format!(", TLS {}", describe(tls))).unwrap_or_default();
+        info!("tcp subscriber {}: connected to {}{tls}", self.name, self.address);
     }
 
     fn connect(&self, state: &mut State) {
@@ -323,9 +374,19 @@ impl TcpSubscriber {
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::EINPROGRESS) => {}
             Err(e) => return self.disconnect(state, &e.to_string()),
         }
+        let tls = match &self.tls {
+            Some(ClientTls { config, server_name }) => {
+                match ClientConnection::new(config.clone(), server_name.clone()) {
+                    Ok(connection) => Some(Box::new(connection)),
+                    Err(e) => return self.disconnect(state, &format!("TLS: {e}")),
+                }
+            }
+            None => None,
+        };
         state.connection = Some(Connection {
             socket,
-            connecting: true,
+            phase: Phase::Connecting,
+            tls,
             buffer: vec![0; BUFFER / 8],
             filled: 0,
             last_receive: Instant::now(),
@@ -345,7 +406,7 @@ impl TcpSubscriber {
     }
 
     fn disconnect(&self, state: &mut State, why: &str) {
-        if state.connection.take().is_some_and(|connection| !connection.connecting) {
+        if state.connection.take().is_some_and(|connection| connection.phase == Phase::Connected) {
             warn!("tcp subscriber {}: disconnected from {}: {why}", self.name, self.address);
         } else {
             warn!("tcp subscriber {}: can't connect to {}: {why}", self.name, self.address);
@@ -362,37 +423,49 @@ impl TcpSubscriber {
             connection.buffer.resize(connection.buffer.len() * 2, 0);
         }
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut connection.buffer);
-        let count = match (&connection.socket).read(&mut bytes[connection.filled..]) {
-            Ok(0) => return Received::Lost("closed by the publisher".into()),
+        let read = match &mut connection.tls {
+            None => (&connection.socket).read(&mut bytes[connection.filled..]),
+            Some(tls) => read_tls(tls, &connection.socket, &mut bytes[connection.filled..]),
+        };
+        let count = match read {
+            Ok(0) => return Received::Lost("closed by the publisher".into(), 0),
             Ok(count) => count,
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
                 return Received::Nothing;
             }
-            Err(e) => return Received::Lost(e.to_string()),
+            Err(e) => return Received::Lost(e.to_string(), 0),
         };
         if self.latency.is_some() {
             self.read_ticks.set(cpu_ticks());
         }
         connection.filled += count;
+        if let Some(tls) = &connection.tls
+            && tls.alpn_protocol() != Some(tls::PROTOCOL)
+        {
+            // Before any frame is handled: data comes after the handshake
+            return Received::Lost("the publisher doesn't speak nn-engine".into(), 0);
+        }
         let mut offset = 0;
+        let mut frames = 0;
         let result = loop {
             match wire::read_frame(&bytes[..connection.filled], &mut offset) {
                 Ok(Some(frame)) => {
                     if let Err(e) = self.handle(source, locals, frame) {
                         break Err(e);
                     }
+                    frames += 1;
                 }
                 Ok(None) => break Ok(()),
                 Err(e) => break Err(e),
             }
         };
         if let Err(e) = result {
-            return Received::Lost(format!("wrong data: {e}"));
+            return Received::Lost(format!("wrong data: {e}"), frames);
         }
         // The start of a frame stays: to the start of the buffer, still aligned to 8
         bytes.copy_within(offset..connection.filled, 0);
         connection.filled -= offset;
-        Received::Frames
+        Received::Frames(frames)
     }
 
     fn handle(&self, source: &mut Source, locals: &mut [Started], frame: Frame<'_>) -> Result<(), WireError> {
@@ -584,5 +657,32 @@ impl fmt::Display for TcpSubscriber {
 impl fmt::Debug for TcpSubscriber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "TcpSubscriber({})", self.name)
+    }
+}
+
+/// Plain bytes from TLS: decrypts what the socket has, and sends what TLS has to send (the handshake). Ok(0) at the end
+/// of the stream, `WouldBlock` when there is nothing now.
+fn read_tls(tls: &mut ClientConnection, mut socket: &Socket, out: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        while tls.wants_write() {
+            match tls.write_tls(&mut socket) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        match tls.reader().read(out) {
+            Ok(count) => return Ok(count),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+        if tls.read_tls(&mut socket)? == 0 {
+            return Ok(0);
+        }
+        if let Err(e) = tls.process_new_packets() {
+            let _ = tls.write_tls(&mut socket); // the alert, if the socket takes it: the publisher learns why
+            return Err(std::io::Error::new(ErrorKind::InvalidData, e));
+        }
     }
 }
