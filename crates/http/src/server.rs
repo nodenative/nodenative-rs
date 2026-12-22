@@ -1,4 +1,5 @@
-//! The HttpServer node: its params, its listeners, and the connections, served by hyper on a tokio runtime of its own
+//! The HttpServer node: its params, its listeners, and the connections, served by hyper (and by quinn and h3 for
+//! HTTP/3, in `quic.rs`) on a tokio runtime of its own
 
 use std::cell::RefCell;
 use std::convert::Infallible;
@@ -26,6 +27,7 @@ use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
 use crate::plugin::{HttpPlugin, HttpPlugins, NODE_KEYS, PluginContext, Poller};
+use crate::quic;
 use crate::request::{BoxError, Connection, Outcome, Request, Response, empty};
 use crate::routes::Routes;
 use crate::tls::{TlsFiles, server_config};
@@ -41,7 +43,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// A listener of the config
 #[derive(Debug)]
 struct Listener {
-    /// `http` or `https`
+    /// `http`, `https` or `h3`
     protocol: &'static str,
     address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
@@ -57,13 +59,13 @@ struct Mount {
 }
 
 /// What the connections share
-struct Shared {
+pub(crate) struct Shared {
     mounts: Vec<Mount>,
     /// Of the plugins that authenticate, for a 401
     challenges: Option<HeaderValue>,
-    idle_timeout: Duration,
+    pub idle_timeout: Duration,
     response_timeout: Duration,
-    max_body_size: usize,
+    pub max_body_size: usize,
 }
 
 /// The server while it listens
@@ -75,7 +77,7 @@ struct Running {
     done: mpsc::Receiver<()>,
 }
 
-/// An HTTP server in the engine: HTTP/1.1 and HTTP/2, with plugins that the config mounts at paths. See
+/// An HTTP server in the engine: HTTP/1.1, HTTP/2 and HTTP/3, with plugins that the config mounts at paths. See
 /// `doc/http.md`.
 ///
 /// ```yaml
@@ -85,6 +87,9 @@ struct Running {
 ///     listeners:
 ///       - http: 0.0.0.0:8080        # HTTP/1.1, and HTTP/2 with prior knowledge (h2c)
 ///       - https: 0.0.0.0:8443       # HTTP/2 or HTTP/1.1, chosen by ALPN
+///         cert: cert.pem
+///         key: key.pem
+///       - h3: 0.0.0.0:8443          # HTTP/3 over QUIC, a UDP port: the https answers tell it (Alt-Svc)
 ///         cert: cert.pem
 ///         key: key.pem
 ///     plugins:
@@ -146,7 +151,7 @@ impl HttpServer {
             found => {
                 let at = found.unwrap_or(&params);
                 let error =
-                    "an HttpServer needs listeners: a list of {http: host:port} or {https: host:port, ...}";
+                    "an HttpServer needs listeners: a list of {http: host:port}, {https: ...} or {h3: ...}";
                 return Err(at.error(error).into());
             }
         };
@@ -216,24 +221,47 @@ impl HttpServer {
             .build()?;
         let (stop, stopped) = watch::channel(false);
         let (finished, done) = mpsc::channel();
+        let entered = runtime.enter();
+        let mut sockets = Vec::new();
         let mut addresses = Vec::new();
         for listener in &self.listeners {
             let cannot = |e: std::io::Error| {
                 let message = format!("cannot listen for {} on {}: {e}", listener.protocol, listener.address);
                 ConfigError::new(message).or_at(listener.location.as_ref())
             };
-            let socket = StdListener::bind(listener.address).map_err(cannot)?;
-            socket.set_nonblocking(true).map_err(cannot)?;
-            addresses.push(socket.local_addr().map_err(cannot)?);
-            let socket = {
-                let _runtime = runtime.enter();
-                TcpListener::from_std(socket).map_err(cannot)?
+            let socket = match &listener.tls {
+                Some(tls) if listener.protocol == "h3" => {
+                    Socket::Quic(quic::endpoint(listener.address, tls.clone(), &self.shared).map_err(cannot)?)
+                }
+                _ => {
+                    let socket = StdListener::bind(listener.address).map_err(cannot)?;
+                    socket.set_nonblocking(true).map_err(cannot)?;
+                    Socket::Tcp(TcpListener::from_std(socket).map_err(cannot)?)
+                }
             };
-            let tls = listener.tls.clone().map(TlsAcceptor::from);
-            let task = accept(socket, tls, self.shared.clone(), stopped.clone(), finished.clone());
-            runtime.spawn(task);
-            tracing::info!("listening for {} on {}", listener.protocol, addresses.last().expect("pushed"));
+            addresses.push(socket.local_addr().map_err(cannot)?);
+            sockets.push(socket);
         }
+        // The https answers tell the clients where HTTP/3 is, as in C++
+        let h3 = self.listeners.iter().zip(&addresses).find(|(listener, _)| listener.protocol == "h3");
+        let alt_svc = h3.map(|(_, address)| {
+            HeaderValue::from_str(&format!("h3=\":{}\"; ma=86400", address.port())).expect("a header")
+        });
+        for ((listener, socket), address) in self.listeners.iter().zip(sockets).zip(&addresses) {
+            let (shared, stopped, finished) = (self.shared.clone(), stopped.clone(), finished.clone());
+            match socket {
+                Socket::Tcp(socket) => {
+                    let tls = listener.tls.clone().map(TlsAcceptor::from);
+                    let alt_svc = alt_svc.clone().filter(|_| tls.is_some());
+                    runtime.spawn(accept(socket, tls, alt_svc, shared, stopped, finished));
+                }
+                Socket::Quic(endpoint) => {
+                    runtime.spawn(quic::accept(endpoint, shared, stopped, finished));
+                }
+            }
+            tracing::info!("listening for {} on {address}", listener.protocol);
+        }
+        drop(entered);
         *self.running.borrow_mut() = Some(Running { runtime, addresses, stop, done });
         Ok(())
     }
@@ -301,6 +329,21 @@ fn timeout(params: &Value, key: &str, default: Duration) -> Result<Duration, Con
     }
 }
 
+/// A socket of a listener, bound
+enum Socket {
+    Tcp(TcpListener),
+    Quic(quinn::Endpoint),
+}
+
+impl Socket {
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        match self {
+            Self::Tcp(socket) => socket.local_addr(),
+            Self::Quic(endpoint) => endpoint.local_addr(),
+        }
+    }
+}
+
 /// "host:port", "[::1]:port" or ":port" (every address). Port 0: a free port.
 fn address(value: &Value) -> Result<SocketAddr, ConfigError> {
     let text: String = value.to()?;
@@ -317,7 +360,8 @@ fn address(value: &Value) -> Result<SocketAddr, ConfigError> {
     addresses.next().ok_or_else(|| value.error(format!("{text} has no address")))
 }
 
-/// An entry of `listeners`: `{http: host:port}` or `{https: host:port, cert, key, clientCa, clientCert}`
+/// An entry of `listeners`: `{http: host:port}`, or `{https: host:port, cert, key, clientCa, clientCert}` and the same
+/// with `h3`
 fn listener(entry: &Value) -> Result<Listener, ConfigError> {
     const KEYS: &str = "http, https, h3, cert, key, clientCa, clientCert";
     let Kind::Map(entries) = &entry.kind else {
@@ -331,7 +375,7 @@ fn listener(entry: &Value) -> Result<Listener, ConfigError> {
             }
             "http" => protocol = Some(("http", &item.value)),
             "https" => protocol = Some(("https", &item.value)),
-            "h3" => return Err(item.value.error("h3 is not there yet: use https")),
+            "h3" => protocol = Some(("h3", &item.value)),
             "cert" | "key" | "clientCa" | "clientCert" => {}
             key => return Err(item.value.error(format!("unknown key {key} in a listener: {KEYS}"))),
         }
@@ -359,7 +403,7 @@ fn listener(entry: &Value) -> Result<Listener, ConfigError> {
                 return Err(mode.error("clientCert needs clientCa: the authorities of the clients"));
             }
             let client_ca = client_ca.map(|ca| (ca, required));
-            Some(server_config(&TlsFiles { cert, key, client_ca })?)
+            Some(server_config(&TlsFiles { cert, key, client_ca }, protocol == "h3")?)
         }
         _ => return Err(entry.error(format!("a listener of {protocol} needs cert and key"))),
     };
@@ -468,12 +512,16 @@ impl Shared {
         Ok(Outcome::Next(request))
     }
 
-    /// The response to a request: 413 for a body over `maxBodySize`, 503 without response in `responseTimeout`, 500
-    /// for an error or a panic of a route, 404 when no route answers
+    /// A `Content-Length` over `maxBodySize`
+    pub(crate) fn too_large(&self, headers: &http::HeaderMap) -> bool {
+        let length = headers.get(header::CONTENT_LENGTH).and_then(|value| value.to_str().ok());
+        length.and_then(|length| length.parse::<u64>().ok()).is_some_and(|n| n > self.max_body_size as u64)
+    }
+
+    /// The response to a request of HTTP/1.1 or HTTP/2: 413 for a body over `maxBodySize`, then as
+    /// [`answer`](Self::answer)
     async fn respond(&self, request: hyper::Request<Incoming>, connection: &Arc<Connection>) -> Response {
-        let length = request.headers().get(header::CONTENT_LENGTH).and_then(|value| value.to_str().ok());
-        if length.and_then(|length| length.parse::<u64>().ok()).is_some_and(|n| n > self.max_body_size as u64)
-        {
+        if self.too_large(request.headers()) {
             return empty(StatusCode::PAYLOAD_TOO_LARGE);
         }
         let (mut head, body) = request.into_parts();
@@ -496,6 +544,17 @@ impl Shared {
                 return empty(StatusCode::BAD_REQUEST);
             }
         };
+        self.answer(head, body, connection).await
+    }
+
+    /// The response to a request with its whole body: 503 without response in `responseTimeout`, 500 for an error or
+    /// a panic of a route, 404 when no route answers
+    pub(crate) async fn answer(
+        &self,
+        head: http::request::Parts,
+        body: bytes::Bytes,
+        connection: &Arc<Connection>,
+    ) -> Response {
         let (method, uri) = (head.method.clone(), head.uri.clone());
         let request = Request::with_connection(http::Request::from_parts(head, body), connection.clone());
         let mut run = pin!(AssertUnwindSafe(self.run(request)).catch_unwind());
@@ -532,6 +591,7 @@ impl Shared {
 async fn accept(
     listener: TcpListener,
     tls: Option<TlsAcceptor>,
+    alt_svc: Option<HeaderValue>,
     shared: Arc<Shared>,
     mut stop: watch::Receiver<bool>,
     finished: mpsc::Sender<()>,
@@ -549,7 +609,13 @@ async fn accept(
             },
             _ = stop.changed() => return,
         };
-        tokio::spawn(serve(stream, remote, tls.clone(), shared.clone(), stop.clone(), finished.clone()));
+        let server = ServerLink {
+            stop: stop.clone(),
+            finished: finished.clone(),
+            activity: Activity::new(),
+            alt_svc: alt_svc.clone(),
+        };
+        tokio::spawn(serve(stream, remote, tls.clone(), shared.clone(), server));
     }
 }
 
@@ -559,12 +625,10 @@ async fn serve(
     remote: SocketAddr,
     tls: Option<TlsAcceptor>,
     shared: Arc<Shared>,
-    stop: watch::Receiver<bool>,
-    _finished: mpsc::Sender<()>,
+    server: ServerLink,
 ) {
     let _ = stream.set_nodelay(true);
-    let activity = Arc::new(Activity { state: Mutex::new((0, Instant::now())) });
-    let server = ServerLink { stop: stop.clone(), finished: _finished.clone(), activity };
+    let stop = server.stop.clone();
     let Some(acceptor) = tls else {
         let connection =
             Arc::new(Connection { remote, secure: false, certificates: None, server: Some(server) });
@@ -588,6 +652,8 @@ pub(crate) struct ServerLink {
     /// The server waits until all are dropped
     pub finished: mpsc::Sender<()>,
     pub activity: Arc<Activity>,
+    /// Of the answers: where HTTP/3 is
+    pub alt_svc: Option<HeaderValue>,
 }
 
 /// The requests and WebSockets that run on a connection, and when the last one ended
@@ -601,13 +667,18 @@ pub(crate) struct Activity {
 pub(crate) struct Active(Arc<Activity>);
 
 impl Activity {
+    /// Of a new connection: idle from now
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new((0, Instant::now())) })
+    }
+
     pub(crate) fn start(self: &Arc<Self>) -> Active {
         self.state.lock().expect("not poisoned").0 += 1;
         Active(self.clone())
     }
 
     /// When the connection is idle for `idle`, if no request runs
-    fn idle_at(&self, idle: Duration) -> Option<Instant> {
+    pub(crate) fn idle_at(&self, idle: Duration) -> Option<Instant> {
         let (running, last) = *self.state.lock().expect("not poisoned");
         (running == 0).then_some(last + idle)
     }
@@ -630,14 +701,20 @@ async fn run_connection<I>(
 ) where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
-    let activity = connection.server.as_ref().expect("a connection of the server").activity.clone();
+    let link = connection.server.as_ref().expect("a connection of the server");
+    let (activity, alt_svc) = (link.activity.clone(), link.alt_svc.clone());
     let service = {
         let (shared, connection, activity) = (shared.clone(), connection.clone(), activity.clone());
         service_fn(move |request| {
             let (shared, connection, activity) = (shared.clone(), connection.clone(), activity.clone());
+            let alt_svc = alt_svc.clone();
             async move {
                 let _active = activity.start();
-                Ok::<_, Infallible>(shared.respond(request, &connection).await)
+                let mut response = shared.respond(request, &connection).await;
+                if let Some(alt_svc) = alt_svc {
+                    response.headers_mut().insert(header::ALT_SVC, alt_svc);
+                }
+                Ok::<_, Infallible>(response)
             }
         })
     };

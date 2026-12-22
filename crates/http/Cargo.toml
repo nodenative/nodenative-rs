@@ -1,6 +1,6 @@
 [package]
 name = "nodenative-http"
-description = "The HttpServer node: HTTP/1.1 and HTTP/2, with plugins that the config mounts at paths, and URI templates"
+description = "The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, with plugins that the config mounts at paths, and URI templates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -34,6 +34,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 # TLS with the default provider, aws-lc-rs, as nodenative-net
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# HTTP/3: QUIC in pure Rust on tokio, with the rustls of the other listeners (aws-lc-rs), and HTTP/3 over it
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+h3 = "0.0.9"
+h3-quinn = { version = "0.0.12", default-features = false }
 
 [lints]
 workspace = true

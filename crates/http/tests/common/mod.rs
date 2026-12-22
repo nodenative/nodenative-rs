@@ -281,3 +281,77 @@ pub async fn web_socket_on(
         tokio_tungstenite::WebSocketStream::from_raw_socket(TokioIo::new(upgraded), role, None).await;
     Ok((head, Some(socket)))
 }
+
+/// A client of HTTP/3: one QUIC connection, whose requests go out one at a time
+pub struct H3Client {
+    pub quic: quinn::Connection,
+    pub sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    /// Ends with the connection: why it closed
+    pub driver: tokio::task::JoinHandle<h3::error::ConnectionError>,
+    /// Of the last response
+    pub trailers: Option<HeaderMap>,
+    /// Lives as long as the connection
+    _endpoint: quinn::Endpoint,
+}
+
+impl H3Client {
+    /// Connects to `localhost` at `address`, with a client certificate if `client` names one (`client-`)
+    pub async fn connect(address: SocketAddr, client: Option<&str>) -> Result<Self, String> {
+        let local: SocketAddr = if address.is_ipv4() { "127.0.0.1:0" } else { "[::1]:0" }.parse().unwrap();
+        let mut endpoint = quinn::Endpoint::client(local).map_err(|e| e.to_string())?;
+        let tls = client_config(Tls { alpn: b"h3", client });
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| e.to_string())?;
+        endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+        let connecting = endpoint.connect(address, "localhost").map_err(|e| e.to_string())?;
+        let quic = connecting.await.map_err(|e| e.to_string())?;
+        let connection = h3_quinn::Connection::new(quic.clone());
+        let (mut driver, sender) = h3::client::new(connection).await.map_err(|e| e.to_string())?;
+        let driver = tokio::spawn(async move { driver.wait_idle().await });
+        Ok(Self { quic, sender, driver, trailers: None, _endpoint: endpoint })
+    }
+
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Result<Reply, String> {
+        let address = self.quic.remote_address();
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://localhost:{}{path}", address.port()));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(()).unwrap();
+        let mut stream = self.sender.send_request(request).await.map_err(|e| e.to_string())?;
+        if !body.is_empty() {
+            stream.send_data(Bytes::from(body.to_string())).await.map_err(|e| e.to_string())?;
+        }
+        stream.finish().await.map_err(|e| e.to_string())?;
+        let head = stream.recv_response().await.map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.recv_data().await.map_err(|e| e.to_string())? {
+            bytes.extend_from_slice(bytes::Buf::chunk(&chunk));
+        }
+        self.trailers = stream.recv_trailers().await.map_err(|e| e.to_string())?;
+        let (head, ()) = head.into_parts();
+        let body = String::from_utf8(bytes).unwrap();
+        Ok(Reply { status: head.status, version: head.version, headers: head.headers, body })
+    }
+}
+
+/// One request of HTTP/3, on a connection of its own
+pub fn send_h3(address: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    runtime().block_on(async {
+        let mut client = H3Client::connect(address, None).await.unwrap();
+        client.send(method, path, headers, body).await.unwrap()
+    })
+}
+
+/// The cert and key of the test server, as keys of a listener
+pub fn tls_files() -> String {
+    let folder = certificates().display().to_string();
+    format!("cert: '{folder}/cert.pem', key: '{folder}/key.pem'")
+}

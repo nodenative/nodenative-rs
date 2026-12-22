@@ -63,9 +63,23 @@ fn application(name: &str) -> PathBuf {
     )
 }
 
-/// One GET over a version: HTTP/1.1 or HTTP/2, plain or over TLS
-fn get(address: SocketAddr, version: (bool, bool), path: &str, headers: &[(&str, &str)]) -> Reply {
-    let (secure, http2) = version;
+/// How a test reaches the server
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Via {
+    Http1,
+    /// HTTP/2 with prior knowledge
+    H2c,
+    Https1,
+    H2,
+    H3,
+}
+
+/// One GET over a version: HTTP/1.1 or HTTP/2, plain or over TLS, or HTTP/3
+fn get(address: SocketAddr, via: Via, path: &str, headers: &[(&str, &str)]) -> Reply {
+    if via == Via::H3 {
+        return send_h3(address, "GET", path, headers, "");
+    }
+    let (secure, http2) = (matches!(via, Via::Https1 | Via::H2), matches!(via, Via::H2c | Via::H2));
     runtime().block_on(async {
         let tls = Tls { alpn: if http2 { b"h2" } else { b"http/1.1" }, client: None };
         let (mut sender, _) = connect(address, http2, secure.then_some(tls)).await.unwrap();
@@ -83,19 +97,28 @@ fn serves_files_on_every_version() {
     let folder = certificates().display().to_string();
     let mut engine = engine(&format!(
         "threads: 2, listeners: [{{ http: '127.0.0.1:0' }}, {{ https: '127.0.0.1:0', cert: '{folder}/cert.pem', key: \
-         '{folder}/key.pem' }}], plugins: [{{ type: Api, path: '/api/:version' }}, {{ type: StaticFile, root: '{}', \
+         '{folder}/key.pem' }}, {{ h3: '127.0.0.1:0', cert: '{folder}/cert.pem', key: '{folder}/key.pem' }}], plugins: [{{ type: Api, path: '/api/:version' }}, {{ type: StaticFile, root: '{}', \
          spa: true, cache: 1h }}]",
         ui.display()
     ));
-    let (plain, secure) = (address(&mut engine, 0), address(&mut engine, 1));
-    for version in [(false, false), (false, true), (true, false), (true, true)] {
-        let web = if version.0 { secure } else { plain };
-        let get = |path: &str, headers: &[(&str, &str)]| get(web, version, path, headers);
-        let context = format!("{version:?}");
+    let (plain, secure, h3) = (address(&mut engine, 0), address(&mut engine, 1), address(&mut engine, 2));
+    for via in [Via::Http1, Via::H2c, Via::Https1, Via::H2, Via::H3] {
+        let web = match via {
+            Via::Http1 | Via::H2c => plain,
+            Via::Https1 | Via::H2 => secure,
+            Via::H3 => h3,
+        };
+        let get = |path: &str, headers: &[(&str, &str)]| get(web, via, path, headers);
+        let context = format!("{via:?}");
         assert_eq!(get("/api/v1/hello", &[]).body, "api v1", "{context}");
 
         let index = get("/", &[]);
-        assert_eq!(index.version, if version.1 { Version::HTTP_2 } else { Version::HTTP_11 });
+        let version = match via {
+            Via::Http1 | Via::Https1 => Version::HTTP_11,
+            Via::H2c | Via::H2 => Version::HTTP_2,
+            Via::H3 => Version::HTTP_3,
+        };
+        assert_eq!(index.version, version);
         assert_eq!(index.body, PAGE, "{context}");
         assert_eq!(header(&index, "content-type"), "text/html; charset=utf-8");
         assert_eq!(header(&index, "cache-control"), "no-cache");
@@ -124,6 +147,7 @@ fn serves_files_on_every_version() {
         assert_eq!((unchanged.status, unchanged.body.as_str()), (StatusCode::NOT_MODIFIED, ""));
         assert_eq!(header(&unchanged, "etag"), etag);
         assert_eq!(header(&unchanged, "content-type"), "");
+        assert_eq!(header(&unchanged, "content-length"), "", "{context}");
         // Another tag, or the tag of another coding: the file
         assert_eq!(get("/app.js", &[("if-none-match", "\"0000000000000000\"")]).status, StatusCode::OK);
         let other = [("if-none-match", etag.as_str()), ("accept-encoding", "br")];
@@ -148,9 +172,10 @@ fn serves_files_on_every_version() {
         assert_eq!(get("/api/v1/nothing", &[]).status, StatusCode::NOT_FOUND);
     }
     // HEAD: the headers without the body; other methods: the next plugins
-    let head = send(plain, false, "HEAD", "/app.js", &[], "");
-    assert_eq!((head.status, head.body.as_str()), (StatusCode::OK, ""));
-    assert_eq!(header(&head, "content-length"), "12");
+    for head in [send(plain, false, "HEAD", "/app.js", &[], ""), send_h3(h3, "HEAD", "/app.js", &[], "")] {
+        assert_eq!((head.status, head.body.as_str()), (StatusCode::OK, ""));
+        assert_eq!(header(&head, "content-length"), "12");
+    }
     assert_eq!(send(plain, false, "POST", "/app.js", &[], "").status, StatusCode::NOT_FOUND);
     engine.stop().unwrap();
 }
@@ -163,7 +188,7 @@ fn under_a_path_and_without_spa() {
         ui.display()
     ));
     let web = address(&mut engine, 0);
-    let get = |path: &str, headers: &[(&str, &str)]| get(web, (false, false), path, headers);
+    let get = |path: &str, headers: &[(&str, &str)]| get(web, Via::Http1, path, headers);
     assert_eq!(get("/static/style.css", &[]).body, "body {}");
     // The index of a folder is `index`, without cache
     let index = get("/static", &[]);
@@ -190,9 +215,9 @@ fn links() {
     let mut engine = engine(&format!("{HTTP}, plugins: [{{ type: StaticFile, root: '{}' }}]", ui.display()));
     let web = address(&mut engine, 0);
     // A link to a file is read with the others; a link to a folder is not followed
-    assert_eq!(get(web, (false, false), "/linked.txt", &[]).body, "secret");
-    assert_eq!(get(web, (false, false), "/folder/secret.txt", &[]).status, StatusCode::NOT_FOUND);
-    assert_eq!(get(web, (false, false), "/broken.txt", &[]).status, StatusCode::NOT_FOUND);
+    assert_eq!(get(web, Via::Http1, "/linked.txt", &[]).body, "secret");
+    assert_eq!(get(web, Via::Http1, "/folder/secret.txt", &[]).status, StatusCode::NOT_FOUND);
+    assert_eq!(get(web, Via::Http1, "/broken.txt", &[]).status, StatusCode::NOT_FOUND);
     engine.stop().unwrap();
 }
 
