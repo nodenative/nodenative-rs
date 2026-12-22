@@ -1,0 +1,505 @@
+//! `TcpSubscriber`: connects to a `TcpPublisher`, and publishes the messages it receives
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::io::{ErrorKind, Read};
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use nodenative_config::{Kind, duration};
+use nodenative_core::{Dispatcher, PublishError, RawPublisher, RawRecord, RecordInfo, SymbolId};
+use nodenative_engine::{Node, NodeContext, NodeResult};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use socket2::{Domain, Protocol, Socket, Type};
+use tracing::{error, info, warn};
+
+use crate::params::{address, one_second, params, refuse_later, require_thread};
+use crate::wire::{self, CONFLATED, Frame, WireError};
+
+/// The first size of the buffer of a connection; it doubles for a larger frame
+const BUFFER: usize = 1 << 20;
+/// The largest name number of a publisher
+const MAX_NAMES: u32 = 1 << 16;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Params {
+    #[serde(rename = "connect")]
+    _connect: IgnoredAny,
+    #[serde(rename = "messages")]
+    _messages: IgnoredAny,
+    #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
+    reconnect: Duration,
+    #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
+    timeout: Duration,
+}
+
+fn five_seconds() -> Duration {
+    Duration::from_secs(5)
+}
+
+/// A message name of `messages`: `Quotes: md.Quote`, or `Book: { type: md.Book, version: 2, capacities: [64] }`
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypeSpec {
+    #[serde(rename = "type")]
+    type_name: String,
+    version: Option<u32>,
+    #[serde(default)]
+    capacities: Vec<u32>,
+}
+
+/// Connects to a `TcpPublisher` at `connect`, again `reconnect` after a loss, and publishes the messages of the names of
+/// `messages` it receives, on its thread. See `doc/network.md`.
+///
+/// What it checks: the type of each name (its ID and arrays; another version is converted), each record (its arrays
+/// inside it, and within the capacities of the name), and the sequence of the messages (`gaps()` counts those lost).
+pub struct TcpSubscriber {
+    name: String,
+    address: SocketAddr,
+    reconnect: Duration,
+    timeout: Duration,
+    names: Vec<LocalName>,
+    state: RefCell<State>,
+    received: Cell<u64>,
+    dropped: Cell<u64>,
+    gaps: Cell<u64>,
+    conflated: Cell<u64>,
+    connections: Cell<u64>,
+}
+
+/// A name this node publishes
+struct LocalName {
+    name: String,
+    dispatcher: Rc<Dispatcher>,
+    publisher: RawPublisher,
+}
+
+#[derive(Default)]
+struct State {
+    connection: Option<Connection>,
+    next_attempt: Option<Instant>,
+    source: Source,
+    /// By name: from the start, a buffer for another version
+    locals: Vec<Started>,
+}
+
+struct Started {
+    /// The version of the dispatchers
+    info: &'static RecordInfo,
+    /// Holds a record of that version with the capacities of the name
+    converted: Vec<u64>,
+}
+
+struct Connection {
+    socket: Socket,
+    connecting: bool,
+    /// Aligned to 8, as the records in it
+    buffer: Vec<u64>,
+    filled: usize,
+    last_receive: Instant,
+}
+
+/// What a publisher told: its session, names and sequence
+#[derive(Default)]
+struct Source {
+    session: u64,
+    publisher: String,
+    /// By the publisher's number
+    names: Vec<RemoteName>,
+    /// Of the next message, 0 before the first
+    next_sequence: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RemoteName {
+    known: bool,
+    /// Index in `names` of the node, `None` for a name it doesn't publish or of another type
+    local: Option<usize>,
+    /// Of the publisher's struct
+    fixed_size: u32,
+}
+
+impl Node for TcpSubscriber {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let info = ctx.info().clone();
+        require_thread(&info, "publishes from a thread of its own")?;
+        let params = params(&info);
+        refuse_later(&params, &["symbols", "latency"])?;
+        let address = address(&params, "connect")?;
+        let Params { reconnect, timeout, .. } = params.to()?;
+        let messages =
+            params.get("messages").ok_or_else(|| params.error("messages: the names to publish"))?;
+        let Kind::Map(entries) = &messages.kind else {
+            return Err(messages.error("messages: a map from message names to their types").into());
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let spec = match &entry.value.kind {
+                Kind::String(type_name) => {
+                    TypeSpec { type_name: type_name.clone(), version: None, capacities: Vec::new() }
+                }
+                _ => entry.value.to()?,
+            };
+            let type_info = ctx
+                .registry()
+                .message(&spec.type_name, spec.version)
+                .map_err(|e| entry.value.error(e.to_string()))?;
+            let (dispatcher, publisher) = ctx.raw_publisher(&entry.key, type_info, &spec.capacities)?;
+            names.push(LocalName { name: entry.key.clone(), dispatcher, publisher });
+        }
+        ctx.poll(Self::step);
+        Ok(Self {
+            name: info.name.clone(),
+            address,
+            reconnect,
+            timeout,
+            names,
+            state: RefCell::default(),
+            received: Cell::new(0),
+            dropped: Cell::new(0),
+            gaps: Cell::new(0),
+            conflated: Cell::new(0),
+            connections: Cell::new(0),
+        })
+    }
+
+    fn pre_start_publish(&self) -> NodeResult {
+        let mut state = self.state.borrow_mut();
+        state.locals = self
+            .names
+            .iter()
+            .map(|local| {
+                let (info, capacities) = (local.dispatcher.info(), local.dispatcher.capacities());
+                let size = info.required_size(&capacities).expect("the dispatcher checked the capacities");
+                Started { info, converted: vec![0; size.div_ceil(8)] }
+            })
+            .collect();
+        state.next_attempt = Some(Instant::now());
+        info!("{self}");
+        Ok(())
+    }
+
+    fn pre_stop_publish(&self) -> NodeResult {
+        let mut state = self.state.borrow_mut();
+        state.next_attempt = None;
+        if state.connection.take().is_some() {
+            info!("tcp subscriber {}: disconnected from {}: the node stops", self.name, self.address);
+        }
+        Ok(())
+    }
+}
+
+/// What a read of the socket gave
+enum Received {
+    Nothing,
+    Frames,
+    Lost(String),
+}
+
+impl TcpSubscriber {
+    /// Messages published
+    pub fn received(&self) -> u64 {
+        self.received.get()
+    }
+
+    /// Messages not published: an unknown name, a record that is wrong or too large, a sequence already seen
+    pub fn dropped(&self) -> u64 {
+        self.dropped.get()
+    }
+
+    /// Messages lost: holes in the sequence of the publisher
+    pub fn gaps(&self) -> u64 {
+        self.gaps.get()
+    }
+
+    /// Messages published that were the latest of their name and symbol, sent instead of those missed
+    pub fn conflated(&self) -> u64 {
+        self.conflated.get()
+    }
+
+    /// Whether it is connected now
+    pub fn connected(&self) -> bool {
+        self.state.borrow().connection.as_ref().is_some_and(|connection| !connection.connecting)
+    }
+
+    /// Connections made since the start
+    pub fn connections(&self) -> u64 {
+        self.connections.get()
+    }
+
+    /// One turn of its thread: connects when it is time, and publishes the frames that are there
+    fn step(&self) -> bool {
+        let mut state = self.state.borrow_mut();
+        let now = Instant::now();
+        let Some(connection) = &mut state.connection else {
+            if state.next_attempt.is_some_and(|at| now >= at) {
+                state.next_attempt = None;
+                self.connect(&mut state);
+                return true;
+            }
+            return false;
+        };
+        if connection.connecting {
+            return match Self::connected_now(&connection.socket) {
+                Ok(false) => false,
+                Ok(true) => {
+                    connection.connecting = false;
+                    connection.last_receive = now;
+                    self.connections.set(self.connections.get() + 1);
+                    info!("tcp subscriber {}: connected to {}", self.name, self.address);
+                    true
+                }
+                Err(e) => {
+                    self.disconnect(&mut state, &e.to_string());
+                    true
+                }
+            };
+        }
+        match self.receive(&mut state) {
+            Received::Nothing => {
+                let connection = state.connection.as_ref().expect("connected");
+                if now.duration_since(connection.last_receive) > self.timeout {
+                    let why = format!("nothing received for {:?}", self.timeout);
+                    self.disconnect(&mut state, &why);
+                    return true;
+                }
+                false
+            }
+            Received::Frames => {
+                state.connection.as_mut().expect("connected").last_receive = now;
+                true
+            }
+            Received::Lost(why) => {
+                self.disconnect(&mut state, &why);
+                true
+            }
+        }
+    }
+
+    fn connect(&self, state: &mut State) {
+        let socket = Socket::new(Domain::for_address(self.address), Type::STREAM, Some(Protocol::TCP))
+            .and_then(|socket| {
+                socket.set_nonblocking(true)?;
+                socket.set_tcp_nodelay(true)?;
+                Ok(socket)
+            });
+        let socket = match socket {
+            Ok(socket) => socket,
+            Err(e) => return self.disconnect(state, &e.to_string()),
+        };
+        match socket.connect(&self.address.into()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::EINPROGRESS) => {}
+            Err(e) => return self.disconnect(state, &e.to_string()),
+        }
+        state.connection = Some(Connection {
+            socket,
+            connecting: true,
+            buffer: vec![0; BUFFER / 8],
+            filled: 0,
+            last_receive: Instant::now(),
+        });
+    }
+
+    /// Whether a connection in progress is made
+    fn connected_now(socket: &Socket) -> std::io::Result<bool> {
+        if let Some(e) = socket.take_error()? {
+            return Err(e);
+        }
+        match socket.peer_addr() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotConnected => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn disconnect(&self, state: &mut State, why: &str) {
+        if state.connection.take().is_some_and(|connection| !connection.connecting) {
+            warn!("tcp subscriber {}: disconnected from {}: {why}", self.name, self.address);
+        } else {
+            warn!("tcp subscriber {}: can't connect to {}: {why}", self.name, self.address);
+        }
+        state.next_attempt = Some(Instant::now() + self.reconnect);
+    }
+
+    /// Reads the socket, and publishes the whole frames
+    fn receive(&self, state: &mut State) -> Received {
+        let State { connection, source, locals, .. } = state;
+        let connection = connection.as_mut().expect("connected");
+        if connection.filled == connection.buffer.len() * 8 {
+            // A frame larger than the buffer: room for it, aligned to 8 as the frames in it
+            connection.buffer.resize(connection.buffer.len() * 2, 0);
+        }
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut connection.buffer);
+        let count = match (&connection.socket).read(&mut bytes[connection.filled..]) {
+            Ok(0) => return Received::Lost("closed by the publisher".into()),
+            Ok(count) => count,
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
+                return Received::Nothing;
+            }
+            Err(e) => return Received::Lost(e.to_string()),
+        };
+        connection.filled += count;
+        let mut offset = 0;
+        let result = loop {
+            match wire::read_frame(&bytes[..connection.filled], &mut offset) {
+                Ok(Some(frame)) => {
+                    if let Err(e) = self.handle(source, locals, frame) {
+                        break Err(e);
+                    }
+                }
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        if let Err(e) = result {
+            return Received::Lost(format!("wrong data: {e}"));
+        }
+        // The start of a frame stays: to the start of the buffer, still aligned to 8
+        bytes.copy_within(offset..connection.filled, 0);
+        connection.filled -= offset;
+        Received::Frames
+    }
+
+    fn handle(&self, source: &mut Source, locals: &mut [Started], frame: Frame<'_>) -> Result<(), WireError> {
+        match frame.kind {
+            wire::Kind::Hello => {
+                let hello = frame.hello()?;
+                if hello.session != source.session {
+                    // A new publisher, or the same one started again: its numbers start again
+                    *source = Source {
+                        session: hello.session,
+                        publisher: hello.publisher.into(),
+                        ..Source::default()
+                    };
+                    info!(
+                        "tcp subscriber {}: publisher {}, session {:016x}",
+                        self.name, source.publisher, hello.session
+                    );
+                }
+            }
+            wire::Kind::Name => {
+                let view = frame.name()?;
+                let id = view.name.name_id;
+                if id >= MAX_NAMES {
+                    return Err(WireError(format!("message name number {id}, at most {}", MAX_NAMES - 1)));
+                }
+                if source.names.len() <= id as usize {
+                    source.names.resize(id as usize + 1, RemoteName::default());
+                }
+                let first = !source.names[id as usize].known;
+                let mut remote = RemoteName { known: true, local: None, fixed_size: view.name.fixed_size };
+                if let Some(at) = self.names.iter().position(|local| local.name == view.text) {
+                    let info = locals[at].info;
+                    let same = view.name.type_id == info.id.0
+                        && view.name.dims as usize == info.arrays.len()
+                        && (info.arrays.is_empty() || view.name.dims_offset == info.dims_offset);
+                    if same {
+                        remote.local = Some(at);
+                    } else if first {
+                        error!(
+                            "tcp subscriber {}: message {} of publisher {} has type {} version {}, not {info}: not \
+                             published",
+                            self.name, view.text, source.publisher, view.type_name, view.name.version
+                        );
+                    }
+                }
+                source.names[id as usize] = remote;
+            }
+            wire::Kind::Symbol => {
+                frame.symbol()?; // symbols with their records are not there yet: the indexes go as they are
+            }
+            wire::Kind::Message => self.handle_message(source, locals, frame)?,
+            wire::Kind::Heartbeat => {
+                let heartbeat = frame.heartbeat()?;
+                let last = heartbeat.last_sequence;
+                if frame.header.flags & CONFLATED != 0 {
+                    // The end of latest values: the messages go on after it
+                    source.next_sequence = source.next_sequence.max(last + 1);
+                } else if source.next_sequence != 0 && last >= source.next_sequence {
+                    self.gaps.set(self.gaps.get() + last - source.next_sequence + 1);
+                    source.next_sequence = last + 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_message(
+        &self,
+        source: &mut Source,
+        locals: &mut [Started],
+        frame: Frame<'_>,
+    ) -> Result<(), WireError> {
+        let view = frame.message()?;
+        let drop = || self.dropped.set(self.dropped.get() + 1);
+        let sequence = frame.header.sequence;
+        let conflated = frame.header.flags & CONFLATED != 0;
+        if !conflated {
+            if source.next_sequence != 0 {
+                if sequence < source.next_sequence {
+                    drop(); // late, or twice
+                    return Ok(());
+                }
+                self.gaps.set(self.gaps.get() + sequence - source.next_sequence);
+            }
+            source.next_sequence = sequence + 1;
+        }
+        let remote = source.names.get(view.message.name_id as usize).copied().unwrap_or_default();
+        if !remote.known {
+            drop(); // its Name frame didn't come
+            return Ok(());
+        }
+        let Some(at) = remote.local else { return Ok(()) }; // not one of ours
+        let Started { info, converted, .. } = &mut locals[at];
+        let record = view.record;
+        if !info.check_received(remote.fixed_size, record) {
+            drop();
+            return Ok(());
+        }
+        let message = if info.read_as_is(remote.fixed_size, record) {
+            record
+        } else {
+            let out: &mut [u8] = bytemuck::cast_slice_mut(converted);
+            let size = info.convert_from(remote.fixed_size, record, out);
+            &out[..size]
+        };
+        // SAFETY: a record of the dispatcher's version, aligned to 8: the publisher's record, which check_received()
+        // found aligned and whole, read as it is by this version; or its conversion, in a buffer of u64
+        let published = unsafe {
+            self.names[at].publisher.publish(SymbolId(view.message.symbol), RawRecord::from(message))
+        };
+        match published {
+            Ok(()) => {
+                self.received.set(self.received.get() + 1);
+                if conflated {
+                    self.conflated.set(self.conflated.get() + 1);
+                }
+            }
+            // Arrays beyond the capacities of the config, which size the dispatchers and rings
+            Err(PublishError::Invalid) => drop(),
+            Err(e) => {
+                warn!("tcp subscriber {}: message {}: {e}", self.name, self.names[at].name);
+                drop();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `tcp subscriber in (127.0.0.1:9000): messages Books, Quotes`
+impl fmt::Display for TcpSubscriber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.names.iter().map(|local| local.name.as_str()).collect();
+        write!(f, "tcp subscriber {} ({}): messages {}", self.name, self.address, names.join(", "))
+    }
+}
+
+impl fmt::Debug for TcpSubscriber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TcpSubscriber({})", self.name)
+    }
+}

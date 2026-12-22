@@ -1,0 +1,371 @@
+//! The frames that the network nodes send and read, the same as the C++ nodenative's (`Wire.hpp`): records as they are
+//! in memory, little endian, with a header. A TCP connection is a stream of frames; a UDP datagram holds whole frames.
+//!
+//! Every frame starts with a [`Header`] and is a multiple of 8 bytes, so the records in it stay aligned to 8 when frames
+//! follow each other in an aligned buffer. The publisher numbers its Message frames 1, 2, 3...: the same sequence for
+//! every connection, so that a subscriber sees the messages it missed. The other frames have the sequence 0.
+//!
+//! | Frame | Content |
+//! |---|---|
+//! | Hello | the session (random, new at each start of the publisher) and the publisher's name: first on a connection |
+//! | Name | a message name and its type: the publisher's number for it, the type ID and version, the sizes |
+//! | Symbol | a symbol of the publisher's table: its index there and its record |
+//! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
+//! | Heartbeat | the sequence of the last Message, sent when there is nothing else to send |
+//!
+//! A Message with the flag [`CONFLATED`] is the latest message of its name and symbol, with the sequence it had: its
+//! sequence is not checked for gaps. A Heartbeat with the flag ends such a run.
+
+use std::fmt;
+
+use bytemuck::{Pod, Zeroable};
+use nodenative_core::{MAX_ARRAYS, RecordInfo};
+
+#[cfg(not(target_endian = "little"))]
+compile_error!("the frames are little endian, as the records in memory");
+
+/// "NNWW"
+pub const MAGIC: u32 = 0x5757_4E4E;
+pub const PROTOCOL: u16 = 1;
+/// The largest frame a reader accepts
+pub const MAX_FRAME_SIZE: u32 = 64 << 20;
+/// [`Message::symbol`] and [`Symbol::index`] for a message without symbol
+pub const NO_SYMBOL: u64 = u64::MAX;
+/// [`Header::flags`]: the latest message of its name and symbol, or the end of a run of them
+pub const CONFLATED: u16 = 1;
+
+/// The kind of a frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Kind {
+    Hello = 1,
+    Name = 2,
+    Symbol = 3,
+    Message = 4,
+    Heartbeat = 5,
+}
+
+impl Kind {
+    fn of(value: u16) -> Option<Self> {
+        Some(match value {
+            1 => Self::Hello,
+            2 => Self::Name,
+            3 => Self::Symbol,
+            4 => Self::Message,
+            5 => Self::Heartbeat,
+            _ => return None,
+        })
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Header {
+    /// Of the frame, the header included: a multiple of 8
+    pub size: u32,
+    pub kind: u16,
+    /// [`CONFLATED`], or 0
+    pub flags: u16,
+    /// Message: 1, 2, 3... of the publisher; 0 for the other kinds
+    pub sequence: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Hello {
+    pub magic: u32,
+    pub protocol: u16,
+    /// Of the publisher's name, which follows
+    pub name_length: u16,
+    /// Random, new at each start of the publisher
+    pub session: u64,
+    /// UDP: the TCP port that sends the latest values after a gap, 0 for none
+    pub recovery_port: u16,
+    pub _pad0: u16,
+    pub _pad1: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Name {
+    /// The publisher's number of the message name, which its Message frames use
+    pub name_id: u32,
+    pub version: u32,
+    /// `RecordId` of the type
+    pub type_id: u64,
+    /// Of the publisher's struct
+    pub fixed_size: u32,
+    /// Its number of arrays
+    pub dims: u32,
+    pub dims_offset: u32,
+    /// The name, then the type's name, follow
+    pub name_length: u16,
+    pub type_length: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Symbol {
+    /// In the publisher's table
+    pub index: u64,
+    /// `RecordId` of the table's type
+    pub type_id: u64,
+    pub version: u32,
+    /// Of the publisher's struct
+    pub fixed_size: u32,
+    /// Of the record that follows, its arrays compacted
+    pub size: u32,
+    pub _pad0: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Message {
+    pub name_id: u32,
+    /// Of the record that follows, its arrays compacted
+    pub size: u32,
+    /// Index in the publisher's table, or [`NO_SYMBOL`]
+    pub symbol: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Heartbeat {
+    pub last_sequence: u64,
+}
+
+const _: () = assert!(
+    size_of::<Header>() == 16
+        && size_of::<Hello>() == 24
+        && size_of::<Name>() == 32
+        && size_of::<Symbol>() == 32
+        && size_of::<Message>() == 16
+        && size_of::<Heartbeat>() == 8
+);
+
+const HEADER: usize = size_of::<Header>();
+
+/// Why bytes are not frames
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireError(pub String);
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WireError {}
+
+// Writing: each appends one frame
+
+/// Appends a header and a body of `parts`, padded with zeros to 8 bytes
+fn append(out: &mut Vec<u8>, kind: Kind, sequence: u64, flags: u16, parts: &[&[u8]]) {
+    let body: usize = parts.iter().map(|part| part.len()).sum();
+    let size = HEADER + body.next_multiple_of(8);
+    let size32 = u32::try_from(size).expect("the callers check the sizes of the frames");
+    let header = Header { size: size32, kind: kind as u16, flags, sequence };
+    out.reserve(size);
+    out.extend_from_slice(bytemuck::bytes_of(&header));
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    out.resize(out.len() + body.next_multiple_of(8) - body, 0);
+}
+
+/// The length of a text in a frame. The nodes check the names when they start.
+fn length(text: &str) -> u16 {
+    u16::try_from(text.len()).expect("the nodes check that names are below 64 KiB")
+}
+
+pub fn append_hello(out: &mut Vec<u8>, session: u64, publisher: &str, recovery_port: u16) {
+    let hello = Hello {
+        magic: MAGIC,
+        protocol: PROTOCOL,
+        name_length: length(publisher),
+        session,
+        recovery_port,
+        _pad0: 0,
+        _pad1: 0,
+    };
+    append(out, Kind::Hello, 0, 0, &[bytemuck::bytes_of(&hello), publisher.as_bytes()]);
+}
+
+pub fn append_name(out: &mut Vec<u8>, name_id: u32, name: &str, info: &RecordInfo) {
+    let header = Name {
+        name_id,
+        version: info.version,
+        type_id: info.id.0,
+        fixed_size: info.size,
+        dims: info.arrays.len() as u32,
+        dims_offset: info.dims_offset,
+        name_length: length(name),
+        type_length: length(info.name),
+    };
+    append(out, Kind::Name, 0, 0, &[bytemuck::bytes_of(&header), name.as_bytes(), info.name.as_bytes()]);
+}
+
+/// `record` has the layout of `info`, with its arrays compacted
+pub fn append_symbol(out: &mut Vec<u8>, index: u64, info: &RecordInfo, record: &[u8]) {
+    let header = Symbol {
+        index,
+        type_id: info.id.0,
+        version: info.version,
+        fixed_size: info.size,
+        size: record.len() as u32,
+        _pad0: 0,
+    };
+    append(out, Kind::Symbol, 0, 0, &[bytemuck::bytes_of(&header), record]);
+}
+
+/// `record` has the layout of the name's type, with its arrays compacted
+pub fn append_message(
+    out: &mut Vec<u8>,
+    sequence: u64,
+    name_id: u32,
+    symbol: u64,
+    record: &[u8],
+    flags: u16,
+) {
+    let header = Message { name_id, size: record.len() as u32, symbol };
+    append(out, Kind::Message, sequence, flags, &[bytemuck::bytes_of(&header), record]);
+}
+
+pub fn append_heartbeat(out: &mut Vec<u8>, last_sequence: u64, flags: u16) {
+    append(out, Kind::Heartbeat, 0, flags, &[bytemuck::bytes_of(&Heartbeat { last_sequence })]);
+}
+
+// Reading
+
+/// A frame in a buffer. Its body is aligned to 8 if the buffer and the frames before it are.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame<'a> {
+    pub header: Header,
+    pub kind: Kind,
+    pub body: &'a [u8],
+}
+
+/// The frame at `offset`, which then moves after it. `Ok(None)`: the data ends inside the frame (TCP: read more). An
+/// error for a size that is not a multiple of 8, too small or above [`MAX_FRAME_SIZE`], or an unknown kind.
+pub fn read_frame<'a>(data: &'a [u8], offset: &mut usize) -> Result<Option<Frame<'a>>, WireError> {
+    let rest = &data[*offset..];
+    if rest.len() < HEADER {
+        return Ok(None);
+    }
+    let header: Header = bytemuck::pod_read_unaligned(&rest[..HEADER]);
+    if (header.size as usize) < HEADER || !header.size.is_multiple_of(8) || header.size > MAX_FRAME_SIZE {
+        return Err(WireError(format!(
+            "a frame of {} bytes: from 16 to 64 MiB, a multiple of 8",
+            header.size
+        )));
+    }
+    let kind =
+        Kind::of(header.kind).ok_or_else(|| WireError(format!("a frame of unknown kind {}", header.kind)))?;
+    if rest.len() < header.size as usize {
+        return Ok(None);
+    }
+    *offset += header.size as usize;
+    Ok(Some(Frame { header, kind, body: &rest[HEADER..header.size as usize] }))
+}
+
+/// A Hello frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HelloView<'a> {
+    pub session: u64,
+    pub recovery_port: u16,
+    pub publisher: &'a str,
+}
+
+/// A Name frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameView<'a> {
+    pub name: Name,
+    /// The message name
+    pub text: &'a str,
+    /// The name of its type
+    pub type_name: &'a str,
+}
+
+/// A Symbol frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolView<'a> {
+    pub symbol: Symbol,
+    pub record: &'a [u8],
+}
+
+/// A Message frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageView<'a> {
+    pub message: Message,
+    pub record: &'a [u8],
+}
+
+impl<'a> Frame<'a> {
+    /// The fixed part of the body, and what follows it
+    fn split<T: Pod>(&self, what: &str) -> Result<(T, &'a [u8]), WireError> {
+        if self.body.len() < size_of::<T>() {
+            return Err(WireError(format!("{what} frame of {} bytes: too small", self.header.size)));
+        }
+        let (fixed, rest) = self.body.split_at(size_of::<T>());
+        Ok((bytemuck::pod_read_unaligned(fixed), rest))
+    }
+
+    /// The first `size` bytes after the fixed part
+    fn take(&self, rest: &'a [u8], size: usize, fixed: usize, what: &str) -> Result<&'a [u8], WireError> {
+        rest.get(..size).ok_or_else(|| {
+            WireError(format!(
+                "{what} frame of {} bytes, it needs {}",
+                self.header.size,
+                HEADER + fixed + size
+            ))
+        })
+    }
+
+    fn text(bytes: &'a [u8], what: &str) -> Result<&'a str, WireError> {
+        std::str::from_utf8(bytes).map_err(|_| WireError(format!("a {what} that is not UTF-8")))
+    }
+
+    pub fn hello(&self) -> Result<HelloView<'a>, WireError> {
+        let (hello, rest) = self.split::<Hello>("Hello")?;
+        let name = self.take(rest, hello.name_length.into(), size_of::<Hello>(), "Hello")?;
+        if hello.magic != MAGIC || hello.protocol != PROTOCOL {
+            return Err(WireError(format!(
+                "not a nodenative publisher, or another protocol: magic {}, protocol {}",
+                hello.magic, hello.protocol
+            )));
+        }
+        let publisher = Self::text(name, "publisher name")?;
+        Ok(HelloView { session: hello.session, recovery_port: hello.recovery_port, publisher })
+    }
+
+    pub fn name(&self) -> Result<NameView<'a>, WireError> {
+        let (name, rest) = self.split::<Name>("Name")?;
+        let texts = usize::from(name.name_length) + usize::from(name.type_length);
+        let texts = self.take(rest, texts, size_of::<Name>(), "Name")?;
+        if name.dims as usize > MAX_ARRAYS {
+            return Err(WireError(format!("Name frame with {} arrays, at most {MAX_ARRAYS}", name.dims)));
+        }
+        let (text, type_name) = texts.split_at(name.name_length.into());
+        Ok(NameView {
+            name,
+            text: Self::text(text, "message name")?,
+            type_name: Self::text(type_name, "type name")?,
+        })
+    }
+
+    pub fn symbol(&self) -> Result<SymbolView<'a>, WireError> {
+        let (symbol, rest) = self.split::<Symbol>("Symbol")?;
+        let record = self.take(rest, symbol.size as usize, size_of::<Symbol>(), "Symbol")?;
+        Ok(SymbolView { symbol, record })
+    }
+
+    pub fn message(&self) -> Result<MessageView<'a>, WireError> {
+        let (message, rest) = self.split::<Message>("Message")?;
+        let record = self.take(rest, message.size as usize, size_of::<Message>(), "Message")?;
+        Ok(MessageView { message, record })
+    }
+
+    pub fn heartbeat(&self) -> Result<Heartbeat, WireError> {
+        Ok(self.split::<Heartbeat>("Heartbeat")?.0)
+    }
+}

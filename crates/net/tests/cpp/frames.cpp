@@ -1,0 +1,57 @@
+// Prints the frames that the C++ nodenative writes, in hex, one per line: crates/net/tests/wire.rs checks that the
+// Rust frames are the same bytes. Build and run it from the root of this repo, with ../nodenative next to it:
+//   clang++ -std=c++23 -I../nodenative/include crates/net/tests/cpp/frames.cpp ../nodenative/src/engine/Wire.cpp \
+//     -o "$TMPDIR/frames" && "$TMPDIR/frames"
+#include "native/engine/Wire.hpp"
+
+#include <cstdio>
+
+using namespace native::engine;
+
+namespace {
+
+void print(const char *what, const std::string &frame) {
+  std::printf("%s ", what);
+  for (const char c : frame) {
+    std::printf("%02x", static_cast<unsigned char>(c));
+  }
+  std::printf("\n");
+}
+
+} // namespace
+
+int main() {
+  std::string out;
+  wire::appendHello(out, 0x0102030405060708, "feed", 9002);
+  print("hello", out);
+
+  // md.Book version 2: a struct of 40 bytes, 2 arrays with their descriptors at 8
+  RecordInfo info{};
+  info.id = typeIdOf("md.Book");
+  info.type = "md.Book";
+  info.version = 2;
+  info.size = 40;
+  info.dims = 2;
+  info.dimsOffset = 8;
+  out.clear();
+  wire::appendName(out, 3, "Books", info);
+  print("name", out);
+
+  const uint64_t record[3] = {7, 8, 9};
+  out.clear();
+  wire::appendSymbol(out, 12, info, record, 20);
+  print("symbol", out);
+
+  out.clear();
+  wire::appendMessage(out, 1000, 3, 12, record, 24, wire::Conflated);
+  print("message", out);
+
+  out.clear();
+  wire::appendMessage(out, 1001, 3, wire::NoSymbol, record, 4);
+  print("message-no-symbol", out);
+
+  out.clear();
+  wire::appendHeartbeat(out, 1001);
+  print("heartbeat", out);
+  return 0;
+}

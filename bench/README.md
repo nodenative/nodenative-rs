@@ -9,6 +9,7 @@ The code, the scripts and the results of the benchmarks. What they say is in
 | `ring` | a frame between threads through a Disruptor | [ring.rs](../crates/channel/benches/ring.rs) | [ring.cpp](cpp/ring.cpp) | [2026-12-21](results/2026-12-21-i9-9980HK-all.tsv) |
 | `lvc` | writes and reads of a last value cache | [lvc.rs](../crates/channel/benches/lvc.rs) | [lvc.cpp](cpp/lvc.cpp) | [2026-12-22](results/2026-12-22-i9-9980HK-lvc-read.tsv); [before nodenative PR 14](results/2026-12-21-i9-9980HK-lvc.tsv), [before the Rust read by index](results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv) |
 | `symbols` | finding and adding symbols | [symbols.rs](../crates/core/benches/symbols.rs) | [symbols.cpp](cpp/symbols.cpp) | [2026-12-21](results/2026-12-21-i9-9980HK-all.tsv) |
+| `relay` | a round trip over TCP through a relay, Rust or C++ | [relay.rs](../crates/net/benches/relay.rs) | the C++ sample engine, configured by relay.rs | [2026-12-22](results/2026-12-22-i9-9980HK-relay.tsv) |
 | `tokio` | the dispatcher and the ring against tokio | [tokio.rs](../crates/nodenative/benches/tokio.rs) | | [2026-12-21](results/2026-12-21-i9-9980HK-tokio.tsv) |
 
 Each C++ program has the same cases and the same harness as its Rust one: the same sizes, the same loops, the same

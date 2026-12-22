@@ -20,15 +20,16 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Nodes](nodes.md) | `Node`, `NodeContext`, phases, the registry and the engine |
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
+| [Network](network.md) | TcpPublisher and TcpSubscriber: messages to other processes, also C++ ones |
 | [Config](config.md) | Config files, interpolation, the command line |
-| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC and the symbol tables, in Rust and C++; against tokio |
+| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables and a TCP relay, in Rust and C++; against tokio |
 
 ## Crates
 
 ```text
-nodenative ──> nodenative-engine ──> nodenative-core ──> nodenative-macros
-                      ├────────────> nodenative-config
-                      └────────────> nodenative-channel
+nodenative ──> nodenative-net ──> nodenative-engine ──> nodenative-core ──> nodenative-macros
+                                         ├────────────> nodenative-config
+                                         └────────────> nodenative-channel
 ```
 
 `nodenative-core` knows nothing about configs, nodes or logs, so that the hot path stays small. An application depends
@@ -45,6 +46,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | YAML 1.2 with positions | [saphyr-parser](https://docs.rs/saphyr-parser) |
 | JSON with comments | [jsonc-parser](https://docs.rs/jsonc-parser), of dprint and Deno |
 | Params as Rust types | [serde](https://serde.rs) |
+| Sockets that don't block, connected in the background | [socket2](https://docs.rs/socket2) |
 | Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
 
 ## Different from the C++ version
@@ -81,8 +83,10 @@ records and of the descriptors of their arrays, and the rules for versions.
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`), MsgPrinter | next |
 | ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
-| JSON Schema of the config, tables of reference data | planned |
-| Network, shared memory, HTTP server | planned |
+| TcpPublisher and TcpSubscriber, the frames of the C++ version | done, without symbols and conflation |
+| Symbols between processes; UDP; TCP conflation and UDP recovery; threads that wait for sockets | next |
+| HTTP server | next |
+| JSON Schema of the config, tables of reference data, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).
 

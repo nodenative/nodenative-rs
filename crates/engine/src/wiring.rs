@@ -4,12 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use nodenative_channel as channel;
 use nodenative_core::{RecordInfo, SymbolId};
 use tracing::{info, warn};
 
 use crate::engine::Engine;
 use crate::error::EngineError;
 use crate::lvc::{ReaderSlot, Started};
+use crate::ring::{RingMessage, RingStart};
 
 /// The nodes on one side of a message name, by thread
 type Side = BTreeMap<usize, Vec<String>>;
@@ -61,6 +63,7 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
     for at in 0..engine.disruptors.len() {
         connect(engine, at, &graphs)?;
     }
+    feed_rings(engine, &graphs)?;
     keep(engine, &graphs)
 }
 
@@ -180,6 +183,58 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
         let messages = carried.iter().map(|graph| here(graph).then(|| graph.name.clone())).collect();
         let name = engine.disruptors[at].name().to_string();
         engine.call(thread, move |local| local.add_input(&name, subscriber, messages, batch))??;
+    }
+    Ok(())
+}
+
+/// Creates the rings of the nodes that asked for one, with a publisher on each thread that publishes a name it matches
+fn feed_rings(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
+    for slot in engine.shared.rings() {
+        let error = |reason: String| EngineError::Ring { node: slot.node.clone(), reason };
+        let thread = engine.thread_index(slot.thread.as_deref()).expect("the node runs on it");
+        let carried: Vec<&Graph> = graphs.iter().filter(|graph| slot.filter.matches(&graph.name)).collect();
+        if carried.is_empty() {
+            return Err(error(format!("no message name with a publisher matches {}", slot.filter)));
+        }
+        if let Some(graph) = carried.iter().find(|graph| graph.publishers.contains_key(&thread)) {
+            return Err(error(format!(
+                "the thread {} publishes {} and reads the ring: when the ring is full, it would wait for itself. \
+                 Give the node another thread",
+                engine.thread_name(thread),
+                graph.name
+            )));
+        }
+        let from = unique(carried.iter().flat_map(|graph| graph.publishers.keys().copied()).collect());
+        let largest = carried.iter().map(|graph| graph.info.required_size(&graph.capacities)).max().flatten();
+        let largest = largest.expect("Local::message() checked the capacities, and the sizes are below 4 GB");
+        let builder = channel::Disruptor::builder(slot.capacity, size_of::<SymbolId>() + largest);
+        let builder = from.iter().fold(builder, |builder, &at| builder.publisher(engine.thread_name(at)));
+        let (ring, publishers, mut readers) =
+            builder.subscriber(slot.node.clone()).build().map_err(|e| error(e.to_string()))?;
+        for (&at, publisher) in from.iter().zip(publishers) {
+            let messages = carried.iter().enumerate().filter(|(_, graph)| graph.publishers.contains_key(&at));
+            let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
+            let node = slot.node.clone();
+            engine.call(at, move |local| local.add_output(&node, publisher, messages, None))??;
+        }
+        let messages: Vec<RingMessage> = carried
+            .iter()
+            .map(|graph| RingMessage {
+                name: graph.name.clone(),
+                info: graph.info,
+                capacities: graph.capacities.clone(),
+            })
+            .collect();
+        let names = messages.iter().map(|message| message.name.as_str()).collect::<Vec<_>>().join(", ");
+        info!(
+            "ring of node {}: messages {names}; from {}; {} slots of {} bytes",
+            slot.node,
+            ring.publishers().join(", "),
+            ring.slots(),
+            ring.frame_size()
+        );
+        let reader = readers.pop().expect("one subscriber");
+        *slot.started.lock() = Some(RingStart { reader, messages });
     }
     Ok(())
 }

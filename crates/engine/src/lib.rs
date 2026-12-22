@@ -6,6 +6,7 @@
 //! - [`Engine`]: symbol tables, message names and nodes, and the phases of their start and stop
 //! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
 //! - [`LvcNode`], [`LvcReader`]: the latest message of each symbol, for nodes of any thread
+//! - [`NodeRing`]: the messages of any names, from all threads, for one node
 //! - [`run`]: the `main()` of an application (feature `runner`)
 
 mod configure;
@@ -17,6 +18,7 @@ mod local;
 mod lvc;
 mod node;
 mod registry;
+mod ring;
 #[cfg(feature = "runner")]
 mod runner;
 mod thread;
@@ -28,6 +30,7 @@ pub use error::EngineError;
 pub use lvc::{LvcNode, LvcReader};
 pub use node::{Node, NodeContext, NodeInfo, NodeResult};
 pub use registry::{Registry, RegistryError};
+pub use ring::{NodeRing, RingMessage, RingStart};
 #[cfg(feature = "runner")]
 pub use runner::{Args, load_config, run, run_with};
 pub use thread::Wait;

@@ -17,6 +17,7 @@ use crate::error::EngineError;
 use crate::lvc::{LvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
+use crate::ring::RingSlot;
 
 /// What all threads of an engine see
 pub(crate) struct Shared {
@@ -27,6 +28,8 @@ pub(crate) struct Shared {
     pub panicked: OnceLock<String>,
     /// Of the `LVC` nodes, until the start gives them their cells
     lvc_readers: Mutex<Vec<Arc<ReaderSlot>>>,
+    /// Of the nodes that asked for a ring of their own
+    rings: Mutex<Vec<Arc<RingSlot>>>,
 }
 
 #[derive(Default)]
@@ -51,6 +54,7 @@ impl Shared {
             names: Mutex::default(),
             panicked: OnceLock::new(),
             lvc_readers: Mutex::default(),
+            rings: Mutex::default(),
         }
     }
 
@@ -96,6 +100,14 @@ impl Shared {
 
     pub(crate) fn lvc_readers(&self) -> Vec<Arc<ReaderSlot>> {
         self.lvc_readers.lock().clone()
+    }
+
+    pub(crate) fn add_ring(&self, slot: Arc<RingSlot>) {
+        self.rings.lock().push(slot);
+    }
+
+    pub(crate) fn rings(&self) -> Vec<Arc<RingSlot>> {
+        self.rings.lock().clone()
     }
 
     pub(crate) fn name(&self, name: &str) -> Option<Name> {
@@ -167,6 +179,8 @@ pub(crate) struct Local {
     messages: BTreeMap<String, Rc<Dispatcher>>,
     nodes: Vec<Rc<dyn AnyNode>>,
     pub pollers: Vec<Poller>,
+    /// Of [`NodeContext::poll_input`](crate::NodeContext::poll_input), called while receiving
+    pub input_pollers: Vec<Poller>,
     inputs: Vec<Input>,
     /// Takes messages from other threads
     pub receiving: bool,
@@ -181,6 +195,7 @@ impl Local {
             messages: BTreeMap::new(),
             nodes: Vec::new(),
             pollers: Vec::new(),
+            input_pollers: Vec::new(),
             inputs: Vec::new(),
             receiving: false,
             publishing: false,
@@ -362,7 +377,8 @@ impl Local {
 
     /// Whether `turn()` can have something to do
     pub(crate) fn busy(&self) -> bool {
-        (self.receiving && !self.inputs.is_empty()) || (self.publishing && !self.pollers.is_empty())
+        (self.receiving && !(self.inputs.is_empty() && self.input_pollers.is_empty()))
+            || (self.publishing && !self.pollers.is_empty())
     }
 
     /// Takes messages from other threads, a batch of each ring. Returns whether there were any.
@@ -372,6 +388,9 @@ impl Local {
         if self.receiving {
             for input in &mut self.inputs {
                 taken += input.receive();
+            }
+            for poll in &self.input_pollers {
+                taken += usize::from(poll());
             }
         }
         taken != 0
@@ -384,6 +403,9 @@ impl Local {
             let batch = std::mem::replace(&mut input.batch, input.subscriber.slots());
             any |= input.receive() != 0;
             input.batch = batch;
+        }
+        for poll in &self.input_pollers {
+            any |= poll();
         }
         any
     }

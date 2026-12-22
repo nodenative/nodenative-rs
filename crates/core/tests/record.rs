@@ -116,3 +116,73 @@ fn versions() {
         conflict(OrderMsg::INFO, &renamed).starts_with("same ID, different types: trading.Order version 1")
     );
 }
+
+/// Bytes of a record in a buffer aligned to 8, as they come from another process
+fn received(record: &[u8]) -> Vec<u64> {
+    let mut words = vec![0u64; record.len().div_ceil(8)];
+    bytemuck::cast_slice_mut::<u64, u8>(&mut words)[..record.len()].copy_from_slice(record);
+    words
+}
+
+#[test]
+fn bytes_from_another_process() {
+    let info = <Flex<BookMsg>>::INFO;
+    let mut book = BookMsg::boxed(2, 1);
+    book.seq = 4;
+    book.array_mut(BookMsg::LEVELS).push(level(1)).unwrap();
+    book.array_mut(BookMsg::LEVELS).push(level(2)).unwrap();
+    let words = received(book.raw().bytes());
+    let bytes: &[u8] = bytemuck::cast_slice(&words);
+    assert!(info.check_received(info.size, bytes));
+    assert!(info.read_as_is(info.size, bytes));
+    assert_eq!(bytes.len(), 48 + 2 * 16 + 16, "the struct, 2 levels, room for a trade");
+    assert!(info.check_received(info.size, &bytes[..80]), "without the room of the empty trades");
+    assert!(!info.check_received(info.size, &bytes[..72]), "the levels go past the end");
+    assert!(!info.check_received(16, bytes), "the descriptors go past the struct");
+    let misaligned = received(&[[0; 4].as_slice(), bytes].concat());
+    assert!(!info.check_received(info.size, &bytemuck::cast_slice::<u64, u8>(&misaligned)[4..]));
+
+    // A descriptor that another process wrote: each wrong field alone
+    let wrong = |change: fn(&mut nodenative::Dim)| {
+        let mut words = words.clone();
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
+        let mut dim: nodenative::Dim = bytemuck::pod_read_unaligned(&bytes[..16]);
+        change(&mut dim);
+        bytes[..16].copy_from_slice(bytemuck::bytes_of(&dim));
+        info.check_received(info.size, bytes)
+    };
+    assert!(wrong(|_| {}), "unchanged");
+    assert!(!wrong(|dim| dim.count = dim.capacity + 1));
+    assert!(!wrong(|dim| dim.elem_size = 0));
+    assert!(!wrong(|dim| dim.offset += 4), "not aligned");
+    assert!(!wrong(|dim| dim.offset -= 8), "inside the struct");
+    assert!(!wrong(|dim| dim.count = u32::MAX), "past the end, with any capacity");
+}
+
+#[test]
+fn bytes_of_another_version() {
+    let (v1, v2) = (<Flex<BookMsg>>::INFO, <Flex<BookV2Msg>>::INFO);
+    let mut book = BookMsg::boxed(2, 1);
+    book.seq = 4;
+    book.array_mut(BookMsg::LEVELS).push(BookLevel { price: 1, qty: 3, _pad0: 0 }).unwrap();
+    let words = received(book.raw().bytes());
+    let bytes: &[u8] = bytemuck::cast_slice(&words);
+    assert!(v2.check_received(v1.size, bytes), "any version");
+    assert!(!v2.read_as_is(v1.size, bytes), "an older struct, and smaller levels");
+
+    let mut out = vec![0u64; v2.required_size(&[1, 0]).unwrap() / 8];
+    let size = v2.convert_from(v1.size, bytes, bytemuck::cast_slice_mut(&mut out));
+    assert_eq!(size, 56 + 24, "the struct, one level");
+    // SAFETY: convert_from wrote a record of this layout
+    let newer = unsafe {
+        <Flex<BookV2Msg>>::from_raw(nodenative::RawRecord::from(&bytemuck::cast_slice(&out)[..size]))
+    };
+    assert_eq!((newer.seq, newer.flags), (4, 0));
+    assert_eq!(newer.array(BookV2Msg::LEVELS)[0], BookLevelV2 { price: 1, qty: 3, ..Default::default() });
+    assert!(newer.array(BookV2Msg::TRADES).is_empty());
+
+    // The newer record, read by the older version as it is
+    let words = received(newer.raw().bytes());
+    assert!(v1.check_received(v2.size, bytemuck::cast_slice(&words)));
+    assert!(v1.read_as_is(v2.size, bytemuck::cast_slice(&words)));
+}

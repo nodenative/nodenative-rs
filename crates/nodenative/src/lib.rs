@@ -4,6 +4,9 @@ pub use nodenative_channel as channel;
 pub use nodenative_config as config;
 pub use nodenative_core::*;
 pub use nodenative_engine::*;
+/// Nodes that send messages to other processes and receive them (feature `net`)
+#[cfg(feature = "net")]
+pub use nodenative_net as net;
 
 /// For the code the macros generate
 #[doc(hidden)]
@@ -29,4 +32,6 @@ mod doc {
     mod threads {}
     #[doc = include_str!("../../../doc/lvc.md")]
     mod lvc {}
+    #[doc = include_str!("../../../doc/network.md")]
+    mod network {}
 }

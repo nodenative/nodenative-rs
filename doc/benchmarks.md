@@ -6,6 +6,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Rings](#rings): a frame between threads through a Disruptor
 - [LVC](#lvc): the latest value of a cell, written and read by several threads
 - [Symbols](#symbols): finding and adding symbols in a table
+- [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -173,6 +174,26 @@ and [symbols.cpp](../bench/cpp/symbols.cpp).
 The same run as the rings. Both hash the key and probe an open-addressing index; Rust hashes with
 [foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once show that readers don't slow each other
 down, in both.
+
+## TCP relay
+
+The round trip of a message over TCP on one machine, in µs: a Rust engine sends it (a node, then a TcpPublisher), a
+relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust engine receives it (a
+TcpSubscriber, then a node), which lets the first one send the next. One message is on the way at a time. The relay is a
+Rust engine, or the C++ sample engine (`out/cmake/engine_sample`) with the same config, in turns:
+[relay.rs](../crates/net/benches/relay.rs). Every thread spins: `wait: spin` in Rust, `io: busy` in C++.
+
+| Relay | Fastest | Median | 99th percentile |
+|---|---:|---:|---:|
+| Rust | 12.8 | 21.6 | 94.1 |
+| C++ | 12.8 | 22.0 | 115.5 |
+
+The medians of 5 rounds of 20000 round trips each, 2026-12-22, nodenative at `ff9265d`, load 2.6 to 3.2 (11 over the
+5 minutes before): indicative. Raw results: [2026-12-22-i9-9980HK-relay.tsv](../bench/results/2026-12-22-i9-9980HK-relay.tsv).
+
+**The relays cost the same.** Two trips through the loopback of the kernel take most of the 22 µs: each relay only
+reads a socket, publishes, and writes a ring and a socket. The 99th percentile is lower in Rust in every round (89 to 97
+µs, against 114 to 117).
 
 ## Tokio
 

@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use nodenative_config::{Kind, Value};
 use nodenative_core::{
-    DispatchError, Dispatcher, Message, Publisher, RawRecord, Symbol, SymbolId, SymbolTable,
+    DispatchError, Dispatcher, Message, Publisher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId,
+    SymbolTable,
 };
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -14,6 +15,8 @@ use serde::de::DeserializeOwned;
 use crate::error::EngineError;
 use crate::local::Local;
 use crate::lvc::LvcReader;
+use crate::registry::Registry;
+use crate::ring::{NodeRing, RingSlot};
 
 /// The result of what a node does at the start and stop. `?` works with any error.
 pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -293,6 +296,42 @@ impl<N: Node> NodeContext<'_, N> {
         Ok(())
     }
 
+    /// The publisher of a message name whose type the node knows only when it runs, from the
+    /// [`registry`](Self::registry): for a node that brings messages from elsewhere. `info` is the version the node
+    /// publishes, which must be the one of the name's dispatchers ([`RawPublisher::publish`]).
+    pub fn raw_publisher(
+        &mut self,
+        name: &str,
+        info: &'static RecordInfo,
+        capacities: &[u32],
+    ) -> NodeResult<(Rc<Dispatcher>, RawPublisher)> {
+        let dispatcher = self.local.message(name, info, capacities)?;
+        dispatcher.check(info, Some(&self.info.name))?;
+        let publisher = dispatcher.raw_publisher(Some(&self.info.name))?;
+        self.local.shared.announce(name);
+        Ok((dispatcher, publisher))
+    }
+
+    /// The types of messages and symbols the engine knows
+    pub fn registry(&self) -> &Registry {
+        &self.local.shared.registry
+    }
+
+    /// A ring that brings this node the messages of the names that `messages` matches (names, or regular
+    /// expressions between slashes, as the `messages` of a `Disruptor`), from every thread that publishes them, with
+    /// room for `capacity` messages, rounded up to a power of 2. For a node that takes messages of any type off the
+    /// hot path, e.g. to send them: a publisher only writes the message into the ring, and the node reads it on its own
+    /// thread, which publishes none of these names. The start fails if no name with a publisher matches.
+    pub fn ring(&mut self, messages: &Value, capacity: usize) -> NodeResult<NodeRing> {
+        if !(2..=1 << 31).contains(&capacity) {
+            return Err(messages.error("the capacity of a ring: from 2 to 2^31 messages").into());
+        }
+        let (node, thread) = (self.info.name.clone(), self.info.thread.clone());
+        let slot = Arc::new(RingSlot::new(node, thread, messages, capacity)?);
+        self.local.shared.add_ring(slot.clone());
+        Ok(NodeRing::new(slot))
+    }
+
     /// The table of a symbol type of the config, or the only one of a type derived from it
     pub fn symbol_table<S: Symbol + ?Sized>(&self) -> NodeResult<SymbolTable<S>> {
         self.local.shared.symbol_table().map_err(Into::into)
@@ -308,6 +347,20 @@ impl<N: Node> NodeContext<'_, N> {
         self.bindings.push(Box::new(move |node, local| {
             let node = node.clone();
             local.pollers.push(Box::new(move || poll(&node)));
+            Ok(())
+        }));
+    }
+
+    /// The same, from the end of `start_receive` until the stop of the receiving side, while the thread takes the
+    /// messages of other threads: to read the [`ring`](Self::ring) of the node, which other nodes may fill from their
+    /// `start_publish`. It must not publish: nodes don't publish before `start_publish`.
+    pub fn poll_input<F>(&mut self, poll: F)
+    where
+        F: Fn(&N) -> bool + 'static,
+    {
+        self.bindings.push(Box::new(move |node, local| {
+            let node = node.clone();
+            local.input_pollers.push(Box::new(move || poll(&node)));
             Ok(())
         }));
     }

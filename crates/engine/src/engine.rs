@@ -109,6 +109,12 @@ impl Engine {
         (0..=self.workers.len()).map(|thread| self.thread_name(thread))
     }
 
+    /// The index of a thread that exists
+    pub(crate) fn thread_index(&self, name: Option<&str>) -> Option<usize> {
+        let Some(name) = name.filter(|name| *name != ENGINE_THREAD) else { return Some(0) };
+        self.workers.iter().position(|worker| worker.name == name).map(|at| at + 1)
+    }
+
     /// The thread of a node, which is started if it is the first
     fn thread(&mut self, name: Option<&str>) -> Result<usize, EngineError> {
         let Some(name) = name.filter(|name| *name != ENGINE_THREAD) else { return Ok(0) };

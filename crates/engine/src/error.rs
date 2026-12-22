@@ -44,6 +44,8 @@ pub enum EngineError {
     Disruptor { disruptor: String, reason: String },
     #[error("lvc {lvc}: {reason}")]
     Lvc { lvc: String, reason: String },
+    #[error("the ring of node {node}: {reason}")]
+    Ring { node: String, reason: String },
     #[error("node {node} reads {message} from an LVC: {reason}")]
     LvcReader { node: String, message: String, reason: String },
     #[error("can't start the thread {thread}: {source}")]

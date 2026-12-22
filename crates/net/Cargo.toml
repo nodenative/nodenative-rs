@@ -1,0 +1,29 @@
+[package]
+name = "nodenative-net"
+description = "Nodes that send messages to other processes and receive them, over TCP and UDP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+nodenative-channel.workspace = true
+nodenative-config.workspace = true
+nodenative-core.workspace = true
+nodenative-engine = { workspace = true, default-features = false }
+serde.workspace = true
+libc = "0.2"
+socket2 = { version = "0.6", features = ["all"] }
+tracing.workspace = true
+
+[dev-dependencies]
+nodenative = { path = "../nodenative" }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "relay"
+harness = false

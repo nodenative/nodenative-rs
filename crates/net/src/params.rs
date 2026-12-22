@@ -1,0 +1,51 @@
+//! What the network nodes read from their config
+
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::{Duration, SystemTime};
+
+use nodenative_config::{ConfigError, Kind, Value};
+use nodenative_engine::NodeInfo;
+
+/// The params of a node, or an empty map
+pub(crate) fn params(info: &NodeInfo) -> Value {
+    let none = Value::new(Kind::Map(Vec::new()), info.config.location.clone());
+    info.config.get("params").cloned().unwrap_or(none)
+}
+
+/// Keys of the C++ nodenative that the Rust one doesn't have yet: refused, rather than ignored
+pub(crate) fn refuse_later(params: &Value, keys: &[&str]) -> Result<(), ConfigError> {
+    match keys.iter().find_map(|key| params.get(key).map(|value| (key, value))) {
+        Some((key, value)) => Err(value.error(format!("{key} is not there yet"))),
+        None => Ok(()),
+    }
+}
+
+/// The I/O thread of a node is its own: the config gives it
+pub(crate) fn require_thread(info: &NodeInfo, what: &str) -> Result<(), ConfigError> {
+    match &info.thread {
+        Some(_) => Ok(()),
+        None => Err(info.config.error(format!("a {} {what}: give the node a thread", info.node_type))),
+    }
+}
+
+/// `host:port` of a param, resolved now: a wrong address fails the configuration, not the start
+pub(crate) fn address(params: &Value, key: &str) -> Result<SocketAddr, ConfigError> {
+    let value = params.get(key).ok_or_else(|| params.error(format!("{key}: host:port is missing")))?;
+    let text: String = value.to()?;
+    let mut addresses =
+        text.to_socket_addrs().map_err(|e| value.error(format!("{key}: {text} is not host:port: {e}")))?;
+    addresses.next().ok_or_else(|| value.error(format!("{key}: {text} has no address")))
+}
+
+pub(crate) fn one_second() -> Duration {
+    Duration::from_secs(1)
+}
+
+/// Random, never 0: a publisher that starts again has another one
+pub(crate) fn random_session() -> u64 {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher
+        .write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    hasher.finish().max(1)
+}
