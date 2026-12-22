@@ -259,7 +259,7 @@ impl UriTemplate {
                 let length = match_parts(parts, path, 0, end, captures)?;
                 values.text.replace_range(.., &path[..length]);
                 for (name, &(from, to)) in self.params.iter().zip(captures.iter()) {
-                    values.set(name, &path[from..to]);
+                    values.set(name, &path[from..to]).children.clear();
                 }
                 Some(length)
             }
@@ -283,8 +283,13 @@ impl UriTemplate {
         for (name, format) in self.params.iter().zip(&self.formats) {
             let child = values.set(name, found.get(*group).map_or("", |text| text.as_str()));
             *group += 1;
-            if let Some(format) = format {
-                format.save(child, found, group);
+            match format {
+                // The children the format sets are kept, with their memory: an extract doesn't allocate them again
+                Some(format) => {
+                    child.children.retain(|name, _| format.params.contains(name));
+                    format.save(child, found, group);
+                }
+                None => child.children.clear(),
             }
         }
     }
@@ -471,14 +476,13 @@ impl UriValue {
         self.children.is_empty()
     }
 
-    /// Sets a parameter, without children: a value it had is replaced, and its memory kept
+    /// Sets the text of a parameter, whose children stay: a value it had is replaced, and its memory kept
     fn set(&mut self, name: &str, text: &str) -> &mut UriValue {
         if !self.children.contains_key(name) {
             self.children.insert(name.into(), UriValue::default());
         }
         let child = self.children.get_mut(name).expect("inserted");
         child.text.replace_range(.., text);
-        child.children.clear();
         child
     }
 }

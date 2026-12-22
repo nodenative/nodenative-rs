@@ -146,9 +146,22 @@ fn extract_replaces_values() {
     assert!(values.get("x").unwrap().is_empty());
     template("/c/{z}").extract("/c/3", End::Whole, &mut values).unwrap();
     assert_eq!((values.str("x"), values.str("y"), values.str("z")), (Some("1"), Some("2"), Some("3")));
+    // Another format: only its own children
+    let mut formats = formats();
+    formats.add("Other", "{format1:formatName1}~{other:FormatName6}").unwrap();
+    let other = UriTemplate::with_formats("/d/{x:Other}", &formats).unwrap();
+    template("/a/{x:FormatComplex}").extract("/a/AC_1/01JAN15", End::Whole, &mut values).unwrap();
+    other.extract("/d/AB~XYZ", End::Whole, &mut values).unwrap();
+    let x = values.get("x").unwrap();
+    let names: Vec<&str> = x.children().map(|(name, _)| name).collect();
+    assert_eq!(names, ["format1", "other"]);
+    assert_eq!((x.str("format1"), x.str("other")), (Some("AB"), Some("XYZ")));
+    // A plain parameter of a template with a format: without children
+    template("/e/{x}/{f:FormatName6}").extract("/e/1/ABC", End::Whole, &mut values).unwrap();
+    assert!(values.get("x").unwrap().is_empty());
     // No match: nothing changes
     assert_eq!(template("/c/{z}").extract("/d/4", End::Whole, &mut values), None);
-    assert_eq!((values.text(), values.str("z")), ("/c/3", Some("3")));
+    assert_eq!((values.text(), values.str("z")), ("/e/1/ABC", Some("3")));
 }
 
 #[test]

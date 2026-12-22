@@ -9,6 +9,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
+- [URI templates](#uri-templates): matching the path of an HTTP request
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -398,6 +399,41 @@ version of the change, which wrote again after the periodic work, ran the same w
 TCP 74 ns faster in each of the 10 rounds, UDP 5 ns, within the noise
 ([2026-12-22-i9-9980HK-send-second-flush.tsv](../bench/results/2026-12-22-i9-9980HK-send-second-flush.tsv)). The
 `send()` and `write()` system calls are most of the stage: 3.5 µs on macOS.
+## URI templates
+
+The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:
+[uri_template.rs](../crates/http/benches/uri_template.rs) and [uri_template.cpp](../bench/cpp/uri_template.cpp). With
+values, one `UriValue` serves all the calls, as a server keeps one per request. 2026-12-22, 5 rounds, load 2.4 to 2.3,
+C++ `a94d868`: [2026-12-22-i9-9980HK-uri-template-children.tsv](../bench/results/2026-12-22-i9-9980HK-uri-template-children.tsv).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| literal, segments: `/api/orders` on `/api/orders/42` | 10.3 | 10.1 | 11.4 | 9.3 |
+| simple, match: `/users/{id}/roles` | 46.5 | 29.9 | 29.9 | 32.2 |
+| simple, extract | 70.6 | 57.3 | 68.3 | 65.0 |
+| simple, extract, backtracking: `/{a}-{b}` on `/x-y-z` | 111.6 | 94.7 | 116.1 | 93.3 |
+| regex, match: `/flights/{leg:Leg}` | 160.3 | 169.8 | 51.4 | 43.0 |
+| regex, extract, with the values of `Leg` | 519.6 | 463.4 | 319.6 | 271.9 |
+| 20 routes on a path | 201.4 | 188.3 | 183.6 | 160.8 |
+
+The literal and simple templates use the same matchers in both, a comparison and a one-pass matcher, and cost the
+same within the noise. The templates with a
+format are regular expressions: C++ runs RE2, Rust the `regex` crate, both with a DFA, and Rust matches in a third of
+the time. Extracting their values allocates in both: the captures, and in C++ a copy of the path too.
+
+Two steps before these numbers, each found by this bench:
+
+| Case | regex-lite | `regex`, children cleared | `regex`, children kept |
+|---|---:|---:|---:|
+| simple, extract | 121.8 | 69.0 | 68.3 |
+| regex, match | 849.5 | 49.4 | 51.4 |
+| regex, extract | 1516.6 | 609.1 | 319.6 |
+
+Rust LTO left out; it moved the same. regex-lite has no DFA: 850 ns a match, against 164 for RE2. Each extract also
+allocated the name of every value, then cleared the children of a value and allocated them again. The first column is a
+smoke run of 1 round on a loaded machine ([2026-12-22-i9-9980HK-uri-template-smoke.tsv](../bench/results/2026-12-22-i9-9980HK-uri-template-smoke.tsv),
+load 3.9 to 7.8), the second 5 rounds at load 2.8 to 2.1 ([2026-12-22-i9-9980HK-uri-template.tsv](../bench/results/2026-12-22-i9-9980HK-uri-template.tsv)):
+indicative for the first.
 
 ## Tokio
 

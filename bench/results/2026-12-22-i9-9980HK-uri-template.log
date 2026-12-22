@@ -1,0 +1,18 @@
+11:48  up 5 days, 14:17, 2 users, load averages: 2.76 5.86 8.38
+building
+round 1 of 5
+round 2 of 5
+round 3 of 5
+round 4 of 5
+round 5 of 5
+
+uri_template, ns, median                         C++   C++ LTO      Rust  Rust LTO
+literal, segments                               8.96      8.26      9.88      8.45
+simple, match                                  39.72     30.08     28.53     28.52
+simple, extract                                72.38     58.31     68.98     62.53
+simple, extract, backtracking                 100.24     95.50    102.30     95.11
+regex, match                                  146.30    162.64     49.44     43.96
+regex, extract                                461.19    460.48    609.09    583.71
+20 routes on a path                           188.36    179.83    150.57    158.00
+exit 0
+11:49  up 5 days, 14:18, 2 users, load averages: 2.09 5.19 7.98

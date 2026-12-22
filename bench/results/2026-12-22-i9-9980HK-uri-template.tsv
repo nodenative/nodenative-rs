@@ -1,0 +1,141 @@
+bench	program	case	fastest	median	p99
+uri_template	cpp-lto	literal, segments	10.04	10.10	14.67
+uri_template	cpp-lto	simple, match	29.36	34.26	49.66
+uri_template	cpp-lto	simple, extract	54.92	65.59	98.89
+uri_template	cpp-lto	simple, extract, backtracking	89.73	106.65	133.71
+uri_template	cpp-lto	regex, match	157.23	175.31	262.97
+uri_template	cpp-lto	regex, extract	409.27	457.91	576.53
+uri_template	cpp-lto	20 routes on a path	168.13	194.90	260.45
+uri_template	rust	literal, segments	9.82	11.68	16.68
+uri_template	rust	simple, match	28.05	28.53	52.80
+uri_template	rust	simple, extract	63.61	78.35	121.64
+uri_template	rust	simple, extract, backtracking	96.74	102.57	133.64
+uri_template	rust	regex, match	47.84	47.85	77.69
+uri_template	rust	regex, extract	549.93	609.09	878.07
+uri_template	rust	20 routes on a path	151.23	158.07	229.20
+uri_template	rust-lto	literal, segments	8.73	10.11	11.05
+uri_template	rust-lto	simple, match	26.48	30.36	60.03
+uri_template	rust-lto	simple, extract	54.99	64.86	124.84
+uri_template	rust-lto	simple, extract, backtracking	87.50	95.12	121.73
+uri_template	rust-lto	regex, match	38.49	40.41	79.48
+uri_template	rust-lto	regex, extract	518.64	598.98	781.09
+uri_template	rust-lto	20 routes on a path	146.10	160.09	293.22
+uri_template	cpp	literal, segments	8.11	8.54	13.08
+uri_template	cpp	simple, match	36.96	39.72	44.49
+uri_template	cpp	simple, extract	60.96	72.38	132.61
+uri_template	cpp	simple, extract, backtracking	102.44	106.17	111.79
+uri_template	cpp	regex, match	135.40	144.72	172.56
+uri_template	cpp	regex, extract	430.17	478.27	659.26
+uri_template	cpp	20 routes on a path	174.14	188.36	305.19
+uri_template	rust	literal, segments	9.16	9.88	11.42
+uri_template	rust	simple, match	26.14	29.19	51.99
+uri_template	rust	simple, extract	61.15	69.08	104.82
+uri_template	rust	simple, extract, backtracking	95.23	102.30	113.77
+uri_template	rust	regex, match	48.34	49.44	58.55
+uri_template	rust	regex, extract	539.50	600.91	769.77
+uri_template	rust	20 routes on a path	137.81	148.59	204.67
+uri_template	rust-lto	literal, segments	7.85	7.87	11.23
+uri_template	rust-lto	simple, match	26.49	28.30	42.20
+uri_template	rust-lto	simple, extract	55.11	62.53	117.22
+uri_template	rust-lto	simple, extract, backtracking	87.18	91.09	104.15
+uri_template	rust-lto	regex, match	41.96	43.94	51.39
+uri_template	rust-lto	regex, extract	500.82	555.59	748.08
+uri_template	rust-lto	20 routes on a path	148.13	159.53	223.03
+uri_template	cpp	literal, segments	8.47	9.14	11.12
+uri_template	cpp	simple, match	36.05	38.27	41.97
+uri_template	cpp	simple, extract	64.70	69.01	131.28
+uri_template	cpp	simple, extract, backtracking	92.00	98.37	167.24
+uri_template	cpp	regex, match	141.61	148.02	193.72
+uri_template	cpp	regex, extract	418.66	441.43	530.39
+uri_template	cpp	20 routes on a path	171.92	192.67	337.50
+uri_template	cpp-lto	literal, segments	8.21	8.26	13.02
+uri_template	cpp-lto	simple, match	28.09	30.08	34.67
+uri_template	cpp-lto	simple, extract	55.13	58.31	65.14
+uri_template	cpp-lto	simple, extract, backtracking	81.93	96.49	157.38
+uri_template	cpp-lto	regex, match	147.31	162.04	227.43
+uri_template	cpp-lto	regex, extract	409.67	459.16	706.28
+uri_template	cpp-lto	20 routes on a path	157.43	177.01	254.37
+uri_template	rust-lto	literal, segments	8.44	8.45	8.65
+uri_template	rust-lto	simple, match	28.14	28.52	33.07
+uri_template	rust-lto	simple, extract	54.94	60.81	80.41
+uri_template	rust-lto	simple, extract, backtracking	88.77	97.34	125.51
+uri_template	rust-lto	regex, match	43.89	47.10	52.52
+uri_template	rust-lto	regex, extract	508.71	583.71	749.45
+uri_template	rust-lto	20 routes on a path	142.12	156.12	227.82
+uri_template	cpp	literal, segments	8.66	8.96	22.03
+uri_template	cpp	simple, match	37.82	40.59	66.42
+uri_template	cpp	simple, extract	61.10	72.44	80.62
+uri_template	cpp	simple, extract, backtracking	89.37	100.24	162.25
+uri_template	cpp	regex, match	135.49	145.12	258.55
+uri_template	cpp	regex, extract	410.75	461.19	589.33
+uri_template	cpp	20 routes on a path	167.86	192.02	247.50
+uri_template	cpp-lto	literal, segments	8.20	9.30	17.68
+uri_template	cpp-lto	simple, match	28.02	30.08	42.87
+uri_template	cpp-lto	simple, extract	54.81	58.14	63.79
+uri_template	cpp-lto	simple, extract, backtracking	91.06	95.50	101.46
+uri_template	cpp-lto	regex, match	154.39	162.09	231.22
+uri_template	cpp-lto	regex, extract	403.12	474.17	505.30
+uri_template	cpp-lto	20 routes on a path	157.57	180.16	231.36
+uri_template	rust	literal, segments	8.96	10.70	28.47
+uri_template	rust	simple, match	29.46	30.34	56.28
+uri_template	rust	simple, extract	63.40	65.69	69.88
+uri_template	rust	simple, extract, backtracking	93.01	100.67	144.92
+uri_template	rust	regex, match	46.88	51.47	84.23
+uri_template	rust	regex, extract	536.85	596.21	788.29
+uri_template	rust	20 routes on a path	137.80	154.34	193.86
+uri_template	cpp	literal, segments	8.52	9.32	18.61
+uri_template	cpp	simple, match	37.69	38.28	83.83
+uri_template	cpp	simple, extract	64.76	69.06	74.95
+uri_template	cpp	simple, extract, backtracking	89.57	101.86	170.94
+uri_template	cpp	regex, match	136.68	150.70	227.50
+uri_template	cpp	regex, extract	410.13	449.57	651.45
+uri_template	cpp	20 routes on a path	174.22	184.70	198.80
+uri_template	cpp-lto	literal, segments	7.69	8.11	22.98
+uri_template	cpp-lto	simple, match	26.31	30.09	56.11
+uri_template	cpp-lto	simple, extract	52.40	56.73	86.50
+uri_template	cpp-lto	simple, extract, backtracking	80.87	91.42	148.05
+uri_template	cpp-lto	regex, match	145.72	162.64	259.63
+uri_template	cpp-lto	regex, extract	388.79	460.48	589.19
+uri_template	cpp-lto	20 routes on a path	156.29	179.83	276.80
+uri_template	rust	literal, segments	9.16	9.39	13.34
+uri_template	rust	simple, match	26.12	28.52	42.68
+uri_template	rust	simple, extract	65.10	68.98	104.53
+uri_template	rust	simple, extract, backtracking	92.62	100.61	191.86
+uri_template	rust	regex, match	47.85	59.49	94.13
+uri_template	rust	regex, extract	523.35	615.07	811.31
+uri_template	rust	20 routes on a path	137.80	146.33	189.44
+uri_template	rust-lto	literal, segments	7.89	7.91	11.91
+uri_template	rust-lto	simple, match	26.29	28.28	57.10
+uri_template	rust-lto	simple, extract	55.58	61.32	126.99
+uri_template	rust-lto	simple, extract, backtracking	87.40	92.60	100.48
+uri_template	rust-lto	regex, match	42.90	43.96	55.04
+uri_template	rust-lto	regex, extract	518.78	588.78	761.92
+uri_template	rust-lto	20 routes on a path	148.71	158.00	206.19
+uri_template	cpp-lto	literal, segments	8.20	8.26	18.98
+uri_template	cpp-lto	simple, match	28.02	28.13	47.64
+uri_template	cpp-lto	simple, extract	52.56	65.19	119.87
+uri_template	cpp-lto	simple, extract, backtracking	86.03	92.36	114.04
+uri_template	cpp-lto	regex, match	152.85	168.84	232.50
+uri_template	cpp-lto	regex, extract	408.40	488.56	622.09
+uri_template	cpp-lto	20 routes on a path	158.53	179.43	222.47
+uri_template	rust	literal, segments	8.96	9.19	24.21
+uri_template	rust	simple, match	26.26	27.29	39.08
+uri_template	rust	simple, extract	62.30	68.53	108.29
+uri_template	rust	simple, extract, backtracking	99.56	104.95	115.19
+uri_template	rust	regex, match	45.76	48.96	78.05
+uri_template	rust	regex, extract	553.67	617.28	731.24
+uri_template	rust	20 routes on a path	137.90	150.57	217.56
+uri_template	rust-lto	literal, segments	8.07	8.46	10.07
+uri_template	rust-lto	simple, match	28.07	28.95	37.19
+uri_template	rust-lto	simple, extract	57.39	63.24	113.78
+uri_template	rust-lto	simple, extract, backtracking	82.30	95.11	131.07
+uri_template	rust-lto	regex, match	42.79	44.79	77.32
+uri_template	rust-lto	regex, extract	527.81	572.81	800.37
+uri_template	rust-lto	20 routes on a path	139.78	156.69	201.19
+uri_template	cpp	literal, segments	8.50	8.94	19.05
+uri_template	cpp	simple, match	36.17	40.87	61.58
+uri_template	cpp	simple, extract	68.44	73.66	104.79
+uri_template	cpp	simple, extract, backtracking	93.56	99.15	149.01
+uri_template	cpp	regex, match	139.86	146.30	266.39
+uri_template	cpp	regex, extract	405.18	465.18	616.96
+uri_template	cpp	20 routes on a path	174.73	186.00	233.41
