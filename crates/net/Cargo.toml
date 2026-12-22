@@ -40,3 +40,7 @@ harness = false
 [[bench]]
 name = "announcing"
 harness = false
+
+[[bench]]
+name = "send"
+harness = false

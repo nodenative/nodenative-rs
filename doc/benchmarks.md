@@ -8,7 +8,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
-  symbols, with TLS, and over UDP
+  symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -372,6 +372,32 @@ percentile 610 µs); the median of the rounds leaves it out.
 Sending a datagram at each step, at most one every 5 µs, or one every 10 µs gave the same within the noise
 ([the smoke runs](../bench/results/2026-12-22-i9-9980HK-announcing-smoke.tsv)): 10 µs keeps a subscriber slower than
 the publisher's `send()` from falling behind, for a compare a step. It is the default of `announceGap`.
+
+### The stage `send`
+
+What a publisher measures with `latency`: from the publish of a message, on the feed's thread, to the end of its write
+into the socket ([send.rs](../crates/net/benches/send.rs): a message every 10 µs, 200000 of them, buckets of 1 ns; a
+thread of the bench reads the socket). Before, the step of a publisher read the clock (`Instant::now()`, 31 ns: see
+[Latency](#latency)) between taking the messages and writing them, and the TcpPublisher also accepted new connections
+and looked for closed ones there, once a millisecond: system calls. Now the messages go first, then the clock and the
+periodic work; what that work adds goes at the next step.
+
+The two builds in turns, the order swapped each round, 10 rounds, 2026-12-22 10:35, load 2.7 to 3.3: indicative. The
+median of the rounds, in ns, and the median of the differences of the rounds
+([2026-12-22-i9-9980HK-send.tsv](../bench/results/2026-12-22-i9-9980HK-send.tsv)).
+
+| ns from publish to socket | Median | 99th percentile | Mean | Before - after, by round |
+|---|---:|---:|---:|---:|
+| UdpPublisher, before | 3666 | 20038 | 4030 | |
+| UdpPublisher, after | 3623 | 18290 | 3954 | 51 (-88 to 175), 8 rounds of 10 faster |
+| TcpPublisher, before | 3506 | 18877 | 3849 | |
+| TcpPublisher, after | 3408 | 19173 | 3816 | 51 (-35 to 426), 7 rounds of 10 faster |
+
+About 50 ns less at the median, for both, in most rounds but not all: a round spreads by more than that. A first
+version of the change, which wrote again after the periodic work, ran the same way 7 minutes before (load 2.9 to 3.5):
+TCP 74 ns faster in each of the 10 rounds, UDP 5 ns, within the noise
+([2026-12-22-i9-9980HK-send-second-flush.tsv](../bench/results/2026-12-22-i9-9980HK-send-second-flush.tsv)). The
+`send()` and `write()` system calls are most of the stage: 3.5 µs on macOS.
 
 ## Tokio
 

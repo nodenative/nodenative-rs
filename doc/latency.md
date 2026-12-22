@@ -43,6 +43,7 @@ Without `latency`, a node doesn't read the clock.
 | Node | Stage | From | To |
 |---|---|---|---|
 | TcpPublisher | `send` | the publish of the message, on the thread of its publisher | the end of the write to the sockets, on the node's thread (or into the buffer of a slow subscriber) |
+| UdpPublisher | `send` | the publish of the message, on the thread of its publisher | the end of the send of its datagram, on the node's thread |
 | TcpSubscriber | `publish` | the read from the socket that completed the message | the end of its publish: the subscribers on the node's thread, or its entry into a ring |
 
 The `send` stage includes the wait in the ring of the node. The frames of that ring then start with the clock of the

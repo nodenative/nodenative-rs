@@ -217,8 +217,8 @@ impl TcpPublisher {
     }
 
     /// One turn of its thread: the messages of the ring into the buffers of the subscribers, the buffers into the
-    /// sockets, then every millisecond the new and closed connections, and a heartbeat when nothing was sent for
-    /// `heartbeat`
+    /// sockets. Then the clock: every millisecond the new and closed connections, and a heartbeat when nothing was sent
+    /// for `heartbeat`. What they add goes at the next step, which comes at once: the step is busy.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
@@ -230,8 +230,14 @@ impl TcpPublisher {
             }
         });
         self.sent.set(self.sent.get() + taken as u64);
+        // The messages go before the clock is read: about 30 ns
+        let sent = self.flush(running);
+        running.feed.sent(self.latency.as_deref());
         let now = Instant::now();
-        let mut busy = taken != 0;
+        let mut busy = taken != 0 || sent;
+        if sent {
+            running.last_send = now;
+        }
         if now >= running.next_check {
             running.next_check = now + CHECK;
             busy |= self.accept(running);
@@ -242,13 +248,9 @@ impl TcpPublisher {
                     wire::append_heartbeat(&mut client.frames.out, running.feed.sequence, 0);
                 }
                 running.last_send = now;
+                busy = true;
             }
         }
-        if self.flush(running) {
-            running.last_send = now;
-            busy = true;
-        }
-        running.feed.sent(self.latency.as_deref());
         busy
     }
 

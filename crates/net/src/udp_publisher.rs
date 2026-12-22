@@ -199,8 +199,9 @@ impl UdpPublisher {
         self.send_error.get()
     }
 
-    /// One turn of its thread: the messages of the ring into frames, every millisecond the start of an announcement
-    /// and the heartbeat when it is time, a part of the announcement, then the frames into datagrams
+    /// One turn of its thread: the messages of the ring into frames, and the frames into datagrams. Then the clock:
+    /// every millisecond the start of an announcement and the heartbeat when it is time, and a part of the
+    /// announcement. They go at the next step, which comes at once: the step is busy.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
@@ -208,6 +209,9 @@ impl UdpPublisher {
         let symbols = self.symbols.as_deref();
         let taken = feed.take(|taken, buffer| stream.encode(&taken, symbols, buffer));
         self.sent.set(self.sent.get() + taken as u64);
+        // The messages go before the clock is read: about 30 ns
+        let sent = self.flush(running);
+        running.feed.sent(self.latency.as_deref());
         let now = Instant::now();
         if now >= running.next_check {
             running.next_check = now + CHECK;
@@ -215,7 +219,7 @@ impl UdpPublisher {
                 running.stream.announce(running.session, &self.name, 0, &running.feed.messages);
                 running.last_announce = now;
             }
-            if now.duration_since(running.last_send) >= self.heartbeat {
+            if !sent && now.duration_since(running.last_send) >= self.heartbeat {
                 wire::append_heartbeat(&mut running.stream.out, running.feed.sequence, 0);
             }
         }
@@ -223,12 +227,10 @@ impl UdpPublisher {
             running.stream.announce_more(self.max_datagram);
             running.next_part = now + self.announce_gap;
         }
-        let sent = self.flush(running);
         if sent {
             running.last_send = now;
         }
-        running.feed.sent(self.latency.as_deref());
-        taken != 0 || sent
+        taken != 0 || sent || !running.stream.out.is_empty()
     }
 
     /// Sends the frames in datagrams: whole frames in each, at most `maxDatagram` bytes, a larger frame alone.
