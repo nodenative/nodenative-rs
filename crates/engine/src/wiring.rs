@@ -10,6 +10,7 @@ use tracing::{info, warn};
 
 use crate::engine::Engine;
 use crate::error::EngineError;
+use crate::local::Output;
 use crate::lvc::{ReaderSlot, Started};
 use crate::ring::{RingMessage, RingStart};
 
@@ -163,8 +164,24 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
     };
     let (from_names, to_names) = (names(engine, &from), names(engine, &to));
     let messages = carried.iter().map(|graph| graph.name.clone()).collect();
+    let publishing: Vec<Vec<usize>> = carried.iter().map(|graph| senders(graph, at).collect()).collect();
+    let gated: Vec<_> = carried
+        .iter()
+        .zip(&publishing)
+        .map(|(graph, from)| (graph.name.as_str(), graph.info, from.len()))
+        .collect();
+    let gates = match engine.disruptors[at].gates(&gated) {
+        Ok(gates) => gates,
+        Err(reason) => return Err(error(engine, reason)),
+    };
     let disruptor = &mut engine.disruptors[at];
-    let handles = disruptor.build(messages, size_of::<SymbolId>() + largest, &from_names, &to_names);
+    let handles = disruptor.build(
+        messages,
+        gates.clone().unwrap_or_default(),
+        size_of::<SymbolId>() + largest,
+        &from_names,
+        &to_names,
+    );
     let handles = match handles {
         Ok(handles) => handles,
         Err(e) => return Err(error(engine, e.to_string())),
@@ -172,9 +189,12 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
     info!("{}", engine.disruptors[at]);
     let batch = engine.disruptors[at].batch();
     for (&thread, publisher) in from.iter().zip(handles.publishers) {
-        let messages =
-            carried.iter().enumerate().filter(|(_, graph)| senders(graph, at).any(|from| from == thread));
-        let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
+        let mut messages = Vec::new();
+        for (kind, (graph, senders)) in carried.iter().zip(&publishing).enumerate() {
+            let Some(index) = senders.iter().position(|&from| from == thread) else { continue };
+            let gate = gates.as_ref().map(|gates| (gates[kind].clone(), index));
+            messages.push(Output { name: graph.name.clone(), kind: kind as u32, gate });
+        }
         let (name, report) = (engine.disruptors[at].name().to_string(), handles.report.clone());
         engine.call(thread, move |local| local.add_output(&name, publisher, messages, report, false))??;
     }
@@ -214,7 +234,12 @@ fn feed_rings(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> 
             builder.subscriber(slot.node.clone()).build().map_err(|e| error(e.to_string()))?;
         for (&at, publisher) in from.iter().zip(publishers) {
             let messages = carried.iter().enumerate().filter(|(_, graph)| graph.publishers.contains_key(&at));
-            let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
+            let messages = messages.map(|(kind, graph)| Output {
+                name: graph.name.clone(),
+                kind: kind as u32,
+                gate: None,
+            });
+            let messages = messages.collect();
             let node = slot.node.clone();
             let timed = slot.timed;
             engine.call(at, move |local| local.add_output(&node, publisher, messages, None, timed))??;

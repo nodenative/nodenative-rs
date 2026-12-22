@@ -301,7 +301,7 @@ impl Engine {
 
     pub(crate) fn add_disruptor(&mut self, info: NodeInfo) -> Result<(), EngineError> {
         self.check_not_started(|| format!("disruptor {}", info.name))?;
-        self.disruptors.push(DisruptorNode::new(Arc::new(info))?);
+        self.disruptors.push(DisruptorNode::new(Arc::new(info), &self.shared)?);
         Ok(())
     }
 

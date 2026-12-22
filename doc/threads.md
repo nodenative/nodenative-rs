@@ -102,6 +102,41 @@ is the one of the [channel](../crates/channel) crate:
 
 `engine.disruptor(name)` gives the ring of a Disruptor node, its message names, and `full_count()`.
 
+### ThrottleDisruptor node
+
+A Disruptor node that forwards at most one message in an interval for each message name and symbol, and drops the
+others. Its interval is measured with the field `time` of the messages, a `#[timestamp]`, not with a clock: a message
+passes if its time is at least the interval after the time of the last one that passed, of the same name and symbol.
+
+```yaml
+symbols: [{ type: main, capacity: 1000 }]
+nodes:
+  - { type: Feed, thread: io }
+  - { type: Chart }
+  - type: ThrottleDisruptor
+    name: slow
+    params:
+      capacity: 1024
+      symbols: main
+      messages: { Quotes: 100ms, '/Book.*/': 1s }
+```
+
+| Param | |
+|---|---|
+| `capacity` | as for a Disruptor node |
+| `symbols` | the symbol type: one interval for each symbol of its table, and one that the symbols outside it share |
+| `messages` | a map of message names, or regular expressions, to their interval: the first entry that matches a name gives it |
+| `threads`, `fullDisruptorReport`, `fullDisruptorInterval` | as for a Disruptor node |
+
+- It runs on the publishing thread, before the ring: a dropped message takes no slot.
+- Nodes on the publisher's thread get every message; only those of other threads get one in an interval.
+- When several threads publish a name, each passes a message with a compare-and-swap: a time passes once.
+- A message name whose type has no field `time` that is a timestamp can't go through it: the start fails.
+
+`engine.disruptor(name)` also gives `dropped(message)`, the messages of a name it dropped, and `interval(message)`. Its
+log line: `throttle disruptor slow (main, 4 symbols): messages Ticks every 100ns, Trades every 1us; from io; to engine;
+64 slots of 32 bytes` (from `crates/engine/tests/throttle.rs`).
+
 ### The stop
 
 The engine stops the pollers of the nodes, runs the publish stop phases, then lets every thread take what is in the
@@ -135,8 +170,9 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | A Disruptor node carries all the names that match | Only those that a thread needs | A message that no other thread wants costs nothing |
 | A Disruptor node takes a message name from one thread | From any number of threads | Each publishing thread has a publisher of the ring |
 | One publisher and one subscriber use an `SpscRing` | Always the ring of slots | The slots were faster in both languages, see [benchmarks](benchmarks.md#rings) |
+| A ThrottleDisruptor takes a message name from one thread | From any number of threads | Each compares and swaps the time of the next message that may pass |
 | `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait }]` | There is no event loop yet. `cpu` (pinning) comes later. |
 
-Not there yet: ThrottleDisruptor and ConflatedDisruptor nodes, Disruptor nodes in shared memory.
+Not there yet: ConflatedDisruptor nodes, Disruptor nodes in shared memory.
 
 The latest message of each symbol, without every message: an [LVC node](lvc.md).
