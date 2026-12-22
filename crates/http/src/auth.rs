@@ -322,8 +322,12 @@ pub fn new_token() -> String {
 /// The SHA-256 of a token in hexadecimal, as a table of tokens has it: a copy of the config doesn't give the tokens. A
 /// token is random, so a fast hash is enough.
 pub fn token_hash(token: &str) -> String {
-    let hash = digest::digest(&digest::SHA256, token.as_bytes());
-    hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(digest::digest(&digest::SHA256, token.as_bytes()).as_ref())
+}
+
+/// Lowercase hexadecimal
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The bytes of a SHA-256 in hexadecimal, of either case
@@ -464,6 +468,101 @@ impl TokenAuth {
             return unauthorized(&self.refusal);
         };
         request.set_principal(principal);
+        Outcome::Next(request)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SslParams {
+    name: Option<String>,
+    #[serde(rename = "users")]
+    _users: Option<String>,
+}
+
+/// The field of a certificate that is the name of its user
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NameField {
+    CommonName,
+    /// The first rfc822Name of the subjectAltName
+    Email,
+    Subject,
+    Fingerprint,
+}
+
+/// The users of the clients' certificates, from a listener with `clientCa`: see `doc/http.md`
+#[derive(Debug)]
+pub struct SslAuth {
+    name: NameField,
+    /// With `users`: only theirs, with their roles. Without: every certificate is a user without roles.
+    users: Option<HashMap<String, Principal>>,
+}
+
+impl HttpPlugin for SslAuth {
+    fn new(ctx: &mut PluginContext<'_, '_>) -> NodeResult<Self> {
+        let entry = ctx.entry().clone();
+        let params: SslParams = ctx.params()?;
+        let name = match (params.name.as_deref(), entry.get("name")) {
+            (Some("commonName") | None, _) => NameField::CommonName,
+            (Some("email"), _) => NameField::Email,
+            (Some("subject"), _) => NameField::Subject,
+            (Some("fingerprint"), _) => NameField::Fingerprint,
+            (Some(_), at) => {
+                let at = at.unwrap_or(&entry);
+                return Err(at
+                    .error("name is the field of the certificate: commonName, email, subject or fingerprint")
+                    .into());
+            }
+        };
+        let users = match entry.get("users") {
+            Some(value) => {
+                let users = users_of(ctx, Some(value), &entry)?;
+                let principal = |user: &User| Principal {
+                    name: user.name.clone(),
+                    roles: user.roles.clone(),
+                    scheme: "Certificate".into(),
+                };
+                Some(users.users().iter().map(|user| (user.name.clone(), principal(user))).collect())
+            }
+            None => None,
+        };
+        if !ctx.asks_client_certificates() {
+            return Err(entry
+                .error("SslAuth needs a listener with clientCa: the authorities of the clients")
+                .into());
+        }
+        Ok(Self { name, users })
+    }
+
+    fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
+        routes.any("/", move |request| {
+            let outcome = self.authenticate(request);
+            async move { outcome }
+        })?;
+        Ok(())
+    }
+}
+
+impl SslAuth {
+    /// A request without a certificate, or whose user is not in `users`, goes on, to the next plugins
+    fn authenticate(&self, mut request: Request) -> Outcome {
+        let Some(certificate) = request.peer_certificate() else { return Outcome::Next(request) };
+        let name = match self.name {
+            NameField::CommonName => &certificate.common_name,
+            NameField::Email => certificate.emails.first().map_or("", String::as_str),
+            NameField::Subject => &certificate.subject,
+            NameField::Fingerprint => &certificate.fingerprint,
+        };
+        let principal = match (&self.users, name) {
+            (_, "") => None,
+            (Some(users), name) => users.get(name).cloned(),
+            (None, name) => {
+                Some(Principal { name: name.into(), roles: Vec::new(), scheme: "Certificate".into() })
+            }
+        };
+        if let Some(principal) = principal {
+            request.set_principal(principal);
+        }
         Outcome::Next(request)
     }
 }

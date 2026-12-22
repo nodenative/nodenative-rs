@@ -2,7 +2,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -12,6 +12,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Frame, SizeHint};
 use rustls::pki_types::CertificateDer;
 
+use crate::certificate::PeerCertificate;
 use crate::server::ServerLink;
 use crate::uri_template::{End, UriTemplate, UriValue};
 
@@ -137,6 +138,8 @@ pub(crate) struct Connection {
     pub certificates: Option<Vec<CertificateDer<'static>>>,
     /// `None` for a request that didn't come from the server
     pub server: Option<ServerLink>,
+    /// The first of `certificates`, read once for the requests of the connection
+    pub peer: OnceLock<Option<PeerCertificate>>,
 }
 
 /// A request with its whole body, as the routes see it. A route takes it, and gives it back to let the next routes
@@ -157,7 +160,13 @@ impl Request {
     /// from `0.0.0.0:0`, not secure
     pub fn new(request: http::Request<Bytes>) -> Self {
         let remote = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-        let connection = Arc::new(Connection { remote, secure: false, certificates: None, server: None });
+        let connection = Arc::new(Connection {
+            remote,
+            secure: false,
+            certificates: None,
+            server: None,
+            peer: OnceLock::new(),
+        });
         Self::with_connection(request, connection)
     }
 
@@ -270,6 +279,15 @@ impl Request {
     /// The certificates of a client over TLS that sent one (a listener with `clientCa`), its own first
     pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
         self.connection.certificates.as_deref()
+    }
+
+    /// The fields of the client's own certificate, read once for the connection: `None` without one, or for one that
+    /// rustls accepted and that is not X.509
+    pub fn peer_certificate(&self) -> Option<&PeerCertificate> {
+        let connection = &self.connection;
+        let read =
+            || connection.certificates.as_ref()?.first().and_then(|der| PeerCertificate::from_der(der).ok());
+        connection.peer.get_or_init(read).as_ref()
     }
 
     /// The request asks for a WebSocket: a `GET` with `Upgrade: websocket`. On HTTP/2 it is an extended `CONNECT`

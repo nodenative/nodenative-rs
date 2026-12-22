@@ -6,6 +6,7 @@
 //! [`MsgSubscriber`], [`Lvc`], [`Symbols`]) and those of [`register_http_plugin!`], or those of [`add_server`].
 
 mod auth;
+mod certificate;
 mod json;
 mod messages;
 mod plugin;
@@ -25,9 +26,10 @@ use std::sync::Arc;
 use nodenative_engine::Registry;
 
 pub use auth::{
-    BasicAuth, PASSWORD_ITERATIONS, TokenAuth, User, Users, hash_password, new_token, split_roles,
+    BasicAuth, PASSWORD_ITERATIONS, SslAuth, TokenAuth, User, Users, hash_password, new_token, split_roles,
     token_hash, verify_password,
 };
+pub use certificate::{CertificateError, PeerCertificate};
 /// The types of the `http` crate that routes use, so that a plugin needs no version of its own
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
 pub use messages::{Lvc, MsgPublisher};

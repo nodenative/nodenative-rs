@@ -7,7 +7,7 @@ use std::fmt;
 use std::net::{SocketAddr, TcpListener as StdListener, ToSocketAddrs};
 use std::panic::AssertUnwindSafe;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -48,6 +48,8 @@ struct Listener {
     protocol: &'static str,
     address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
+    /// Asks the clients for a certificate: `clientCa`
+    client_ca: bool,
     location: Option<Location>,
 }
 
@@ -156,6 +158,7 @@ impl HttpServer {
                 return Err(at.error(error).into());
             }
         };
+        let client_certificates = listeners.iter().any(|listener| listener.client_ca);
         let mut mounts = Vec::new();
         let mut pollers = Vec::new();
         let mut challenges: Vec<String> = Vec::new();
@@ -165,7 +168,7 @@ impl HttpServer {
             None => Vec::new(),
         };
         for entry in &entries {
-            let (mount, plugin) = mount(ctx, &mut pollers, plugins, entry)?;
+            let (mount, plugin) = mount(ctx, &mut pollers, plugins, entry, client_certificates)?;
             if let Some(challenge) = plugin.challenge().filter(|c| !c.is_empty() && !challenges.contains(c)) {
                 challenges.push(challenge);
             }
@@ -411,7 +414,7 @@ fn listener(entry: &Value) -> Result<Listener, ConfigError> {
         }
         _ => return Err(entry.error(format!("a listener of {protocol} needs cert and key"))),
     };
-    Ok(Listener { protocol, address, tls, location: entry.location.clone() })
+    Ok(Listener { protocol, address, tls, client_ca: client_ca.is_some(), location: entry.location.clone() })
 }
 
 /// An entry of `plugins`: the plugin, created, at its path
@@ -420,6 +423,7 @@ fn mount(
     pollers: &mut Vec<Poller>,
     plugins: &HttpPlugins,
     entry: &Value,
+    client_certificates: bool,
 ) -> NodeResult<(Mount, Arc<dyn HttpPlugin>)> {
     let Some(type_value) = entry.get("type").filter(|_| matches!(entry.kind, Kind::Map(_))) else {
         return Err(entry.error("a plugin is a map with its type: {type: StaticFile, path: /, ...}").into());
@@ -455,7 +459,7 @@ fn mount(
             Err(error) => Box::new(entry.error(format!("plugin {plugin_type}: {error}"))),
         }
     };
-    let mut plugin_ctx = PluginContext::new(ctx, pollers, entry, plugins.formats());
+    let mut plugin_ctx = PluginContext::new(ctx, pollers, entry, plugins.formats(), client_certificates);
     let plugin = match plugins.create(&plugin_type, &mut plugin_ctx) {
         Some(plugin) => plugin.map_err(failed)?,
         None => {
@@ -629,8 +633,13 @@ async fn serve(
     let _ = stream.set_nodelay(true);
     let stop = server.stop.clone();
     let Some(acceptor) = tls else {
-        let connection =
-            Arc::new(Connection { remote, secure: false, certificates: None, server: Some(server) });
+        let connection = Arc::new(Connection {
+            remote,
+            secure: false,
+            certificates: None,
+            server: Some(server),
+            peer: OnceLock::new(),
+        });
         return run_connection(TokioIo::new(stream), connection, shared, stop).await;
     };
     let stream = match tokio::time::timeout(shared.idle_timeout, acceptor.accept(stream)).await {
@@ -639,7 +648,13 @@ async fn serve(
         Err(_) => return tracing::debug!("{remote}: no TLS handshake in {:?}", shared.idle_timeout),
     };
     let certificates = stream.get_ref().1.peer_certificates().map(<[_]>::to_vec);
-    let connection = Arc::new(Connection { remote, secure: true, certificates, server: Some(server) });
+    let connection = Arc::new(Connection {
+        remote,
+        secure: true,
+        certificates,
+        server: Some(server),
+        peer: OnceLock::new(),
+    });
     run_connection(TokioIo::new(stream), connection, shared, stop).await
 }
 

@@ -41,6 +41,8 @@ h3-quinn = { version = "0.0.12", default-features = false }
 # The passwords of BasicAuth (PBKDF2), the hashes of tokens (SHA-256), random bytes: the crypto of rustls
 aws-lc-rs = "1.20"
 base64 = "0.23"
+# The fields of the certificates of clients, for SslAuth: subject, subjectAltName, serial number
+x509-parser = { version = "0.18", default-features = false }
 parking_lot.workspace = true
 
 [lints]

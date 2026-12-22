@@ -16,7 +16,10 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use nodenative::config::parse_yaml;
 use nodenative::http::{HttpServer, add_nodes};
 use nodenative::{Engine, Registry};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    SanType,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::net::TcpStream;
@@ -155,8 +158,9 @@ pub fn address(engine: &mut Engine, index: usize) -> SocketAddr {
 
 pub const HTTP: &str = "listeners: [{ http: '127.0.0.1:0' }]";
 
-/// The test certificates, made once: `ca.pem` signs `cert.pem` (localhost), `client-ca.pem` signs `client-cert.pem`;
-/// each key is in `x-key.pem`
+/// The test certificates, made once: `ca.pem` signs `cert.pem` (localhost), `client-ca.pem` signs `client-cert.pem`,
+/// `ann-cert.pem` (CN=ann, the e-mail ann@example.com) and `bob-cert.pem` (CN=bob), and `ann-chain-cert.pem` and
+/// `bob-chain-cert.pem` with the authority after them; each key is in `x-key.pem`
 pub fn certificates() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
@@ -180,7 +184,25 @@ pub fn certificates() -> &'static Path {
             write(&format!("{prefix}key.pem"), &key.serialize_pem());
         };
         leaf(&["localhost"], &authority("test servers", "ca.pem"), "");
-        leaf(&[], &authority("test clients", "client-ca.pem"), "client-");
+        let clients = authority("test clients", "client-ca.pem");
+        let clients_pem = std::fs::read_to_string(folder.join("client-ca.pem")).unwrap();
+        leaf(&[], &clients, "client-");
+        let person = |name: &str, email: Option<&str>| {
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.distinguished_name = DistinguishedName::new();
+            params.distinguished_name.push(DnType::CommonName, name);
+            params.subject_alt_names =
+                email.map(|email| SanType::Rfc822Name(email.try_into().unwrap())).into_iter().collect();
+            let key = KeyPair::generate().unwrap();
+            let certificate = params.signed_by(&key, &clients).unwrap().pem();
+            write(&format!("{name}-cert.pem"), &certificate);
+            write(&format!("{name}-key.pem"), &key.serialize_pem());
+            // The same with the authority after it: a chain
+            write(&format!("{name}-chain-cert.pem"), &(certificate + &clients_pem));
+            write(&format!("{name}-chain-key.pem"), &key.serialize_pem());
+        };
+        person("ann", Some("ann@example.com"));
+        person("bob", None);
         folder
     })
 }
@@ -196,8 +218,10 @@ pub fn client_config(tls: Tls<'_>) -> Arc<rustls::ClientConfig> {
         .with_root_certificates(roots);
     let mut config = match tls.client {
         Some(prefix) => {
-            let chain =
-                vec![CertificateDer::from_pem_file(folder.join(format!("{prefix}cert.pem"))).unwrap()];
+            let chain = CertificateDer::pem_file_iter(folder.join(format!("{prefix}cert.pem")))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
             let key = PrivateKeyDer::from_pem_file(folder.join(format!("{prefix}key.pem"))).unwrap();
             builder.with_client_auth_cert(chain, key).unwrap()
         }

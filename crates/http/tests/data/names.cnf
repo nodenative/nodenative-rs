@@ -1,0 +1,34 @@
+[req]
+distinguished_name = dn
+prompt = no
+string_mask = utf8only
+[dn]
+1.CN = a
+SN = b
+serialNumber = c
+C = DE
+L = e
+ST = f
+street = g
+O = h
+OU = i
+title = j
+description = k
+businessCategory = l
+postalCode = m
+name = n
+GN = o
+initials = p
+generationQualifier = q
+dnQualifier = r
+pseudonym = s
+role = t
+organizationIdentifier = u
+UID = v
+DC = w
+emailAddress = x@y
+jurisdictionL = z
+jurisdictionST = zz
+jurisdictionC = FR
+postalAddress = pa
+2.CN = a2

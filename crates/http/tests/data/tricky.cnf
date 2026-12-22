@@ -1,0 +1,22 @@
+oid_section = oids
+[oids]
+myAttr = 1.2.3.4
+[req]
+distinguished_name = dn
+prompt = no
+utf8 = yes
+string_mask = utf8only
+x509_extensions = ext
+[dn]
+1.DC = com
+2.DC = example
+O = Café, \"Ltd\" <x>;y\\z=1
+1.OU = "#desk "
+2.OU = " lead"
+CN = ann
++UID = a1
+emailAddress = ann@example.com
+myAttr = other
+serialNumber = 42
+[ext]
+subjectAltName = DNS:a.example,email:ann@mail.example,email:second@example.com

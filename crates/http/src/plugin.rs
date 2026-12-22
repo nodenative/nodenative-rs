@@ -8,7 +8,7 @@ use nodenative_config::{Kind, Value};
 use nodenative_engine::{NodeContext, NodeResult};
 use serde::de::DeserializeOwned;
 
-use crate::auth::{BasicAuth, TokenAuth};
+use crate::auth::{BasicAuth, SslAuth, TokenAuth};
 use crate::messages::{Lvc, MsgPublisher};
 use crate::routes::Routes;
 use crate::server::HttpServer;
@@ -87,6 +87,8 @@ pub struct PluginContext<'a, 'b> {
     formats: &'a Arc<UriFormats>,
     /// The plugin read its keys: else, a key is an error
     read: bool,
+    /// A listener of the node asks the clients for a certificate
+    client_certificates: bool,
 }
 
 /// The keys of an entry that the node reads
@@ -98,12 +100,13 @@ impl<'a, 'b> PluginContext<'a, 'b> {
         pollers: &'a mut Vec<Poller>,
         entry: &'a Value,
         formats: &'a Arc<UriFormats>,
+        client_certificates: bool,
     ) -> Self {
         let mut params = Value::new(Kind::Map(Vec::new()), entry.location.clone());
         if let (Kind::Map(entries), Kind::Map(own)) = (&entry.kind, &mut params.kind) {
             own.extend(entries.iter().filter(|e| !NODE_KEYS.contains(&e.key.as_str())).cloned());
         }
-        Self { node, pollers, entry, params, formats, read: false }
+        Self { node, pollers, entry, params, formats, read: false, client_certificates }
     }
 
     /// The keys of the entry besides `type`, `path` and `roles`. Errors have the place of the wrong value; add
@@ -118,6 +121,11 @@ impl<'a, 'b> PluginContext<'a, 'b> {
     pub fn entry(&mut self) -> &Value {
         self.read = true;
         self.entry
+    }
+
+    /// A listener of the node asks the clients for a certificate: it has `clientCa`
+    pub fn asks_client_certificates(&self) -> bool {
+        self.client_certificates
     }
 
     /// The formats of the node's URI templates, for templates of the plugin's own
@@ -199,7 +207,7 @@ impl Default for HttpPlugins {
 
 impl HttpPlugins {
     /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`MsgSubscriber`], [`Lvc`],
-    /// [`Symbols`], [`BasicAuth`], [`TokenAuth`]
+    /// [`Symbols`], [`BasicAuth`], [`TokenAuth`], [`SslAuth`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
         plugins
@@ -210,6 +218,7 @@ impl HttpPlugins {
             .and_then(|plugins| plugins.add_plugin::<Symbols>("Symbols"))
             .and_then(|plugins| plugins.add_plugin::<BasicAuth>("BasicAuth"))
             .and_then(|plugins| plugins.add_plugin::<TokenAuth>("TokenAuth"))
+            .and_then(|plugins| plugins.add_plugin::<SslAuth>("SslAuth"))
             .expect("names of their own");
         plugins
     }
