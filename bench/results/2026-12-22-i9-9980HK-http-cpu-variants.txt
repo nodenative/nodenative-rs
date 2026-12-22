@@ -1,0 +1,51 @@
+The CPU time of a request in variants of the Rust HttpServer, 2026-12-22 12:38 to 12:55, i9-9980HK, macOS, load 2.3 to 2.6.
+
+Each line: a server of a config with one StaticFile, warmed with 2000 requests, then 100000 GETs of its file of 1 KiB,
+one at a time on one connection, by a Python client (what bench/http_cpu.sh does now); the CPU time of the server
+process from `ps` before and after, divided by the requests. The Rust servers were a temporary example that became
+crates/http/examples/serve.rs. "client" is the mean round trip that the Python client saw.
+
+1. Total CPU (user + system), Rust and C++ in turns, µs per request:
+
+1 rust: client 40.0 us per request, server CPU 24.5
+1 cpp: client 35.9 us per request, server CPU 18.8
+2 rust: client 40.4 us per request, server CPU 24.4
+2 cpp: client 35.8 us per request, server CPU 18.6
+3 rust: client 40.8 us per request, server CPU 24.6
+3 cpp: client 38.0 us per request, server CPU 19.7
+
+2. Variants of crates/http/src/server.rs, total CPU, µs per request:
+
+notimers: `match tokio::time::timeout(self.response_timeout, run).await` became `match Ok::<_, ()>(run.await)`, and
+  the line `builder.http1().timer(TokioTimer::new()).header_read_timeout(...)` was removed
+notimers 1: client 38.4 us per request, server CPU 22.8
+notimers 2: client 39.7 us per request, server CPU 23.7
+current: a tokio current-thread runtime on a thread of its own instead of the multi-thread runtime of 1 worker
+current 1: client 40.1 us per request, server CPU 24.0
+current 2: client 37.7 us per request, server CPU 22.5
+
+3. User and system time, µs per request:
+
+rust 1: client 37.8 us per request; user 11.1, system 12.0
+cpp 1: client 36.0 us per request; user 9.0, system 9.5
+rust 2: client 40.6 us per request; user 11.8, system 12.9
+cpp 2: client 38.0 us per request; user 9.6, system 10.2
+hyper only: the service of run_connection answered a fixed response of 1 KiB (Bytes::from_static, with Content-Type)
+  without calling Shared::respond: no body collect, Request, mounts, routes or StaticFile
+hyper only 1: client 35.0 us per request; user 8.8, system 11.5
+hyper only 2: client 37.0 us per request; user 9.3, system 12.2
+
+4. Allocations of a request (a counting global allocator, 10000 requests):
+
+full: 10.00 allocations per request
+hyper only: 6.00 allocations per request
+
+These were runs of one turn each, in separate minutes: the user time of the full Rust server was 11.1 and 11.8 here,
+and 10.0 in the later runs. bench/http_cpu.sh, and the full and hyper-only servers in turns in 2026-12-22-i9-9980HK-http-cpu-hyper.tsv,
+measure it again in one session: that file is the one the doc uses.
+
+5. `sample` of each server for 5 s under the same client (not kept: the sampler stops the process, and the numbers
+move with it). The Rust thread `http`: kevent 1645 samples, writev 786, recvfrom 189, the rest in user code, the
+largest tokio's ScheduledIo::wake (106), then pthread_mutex_lock, memmove, hyper's encode and parse. Both servers
+send a response in one segment: a raw client read 1211 bytes (Rust, with `date`) or 1198 (C++, with
+`Connection: keep-alive`) in one recv, 2000 times of 2000.

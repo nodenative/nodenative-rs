@@ -15,6 +15,8 @@ The code, the scripts and the results of the benchmarks. What they say is in
 | `announcing` | the latency of messages over UDP while 10000 symbols are announced every 50 ms | [announcing.rs](../crates/net/benches/announcing.rs) | | [2026-12-22](results/2026-12-22-i9-9980HK-announcing.tsv) |
 | `send` | the stage `send` of a UdpPublisher and a TcpPublisher, as they measure it | [send.rs](../crates/net/benches/send.rs) | | [2026-12-22](results/2026-12-22-i9-9980HK-send.tsv) |
 | `uri_template` | matching a URI template on a path, with and without values | [uri_template.rs](../crates/http/benches/uri_template.rs) | [uri_template.cpp](cpp/uri_template.cpp), with RE2 of the C++ build | [2026-12-22](results/2026-12-22-i9-9980HK-uri-template-children.tsv), [before](results/2026-12-22-i9-9980HK-uri-template.tsv) |
+| `round_trip` | an HTTP request to a StaticFile and its response, Rust or C++ server | [round_trip.rs](../crates/http/benches/round_trip.rs) | the C++ sample engine, configured by round_trip.rs | [2026-12-22](results/2026-12-22-i9-9980HK-round-trip.tsv), [smoke](results/2026-12-22-i9-9980HK-round-trip-smoke.tsv) |
+| `http_cpu` | the CPU time and the allocations of an HTTP request, Rust or C++ server | [http_cpu.sh](http_cpu.sh), with [serve.rs](../crates/http/examples/serve.rs) and [http_client.py](http_client.py) | the C++ sample engine | [2026-12-22](results/2026-12-22-i9-9980HK-http-cpu-hyper.tsv), [one run](results/2026-12-22-i9-9980HK-http-cpu.tsv), [variants](results/2026-12-22-i9-9980HK-http-cpu-variants.txt) |
 | `tokio` | the dispatcher and the ring against tokio | [tokio.rs](../crates/nodenative/benches/tokio.rs) | | [2026-12-21](results/2026-12-21-i9-9980HK-tokio.tsv) |
 
 Each C++ program has the same cases and the same harness as its Rust one: the same sizes, the same loops, the same
@@ -48,6 +50,14 @@ c++ -std=c++23 -O2 -DNDEBUG -DNN_RING_SLOTS -DQUILL_DISABLE_NON_PREFIXED_MACROS 
 /tmp/ring-slots
 ```
 
+The relay and the HTTP round trip run a server in turns: a Rust engine, and the C++ sample engine of a build of
+nodenative when `NODENATIVE_CPP_ENGINE` names it (Rust only without it):
+
+```bash
+NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-http --bench round_trip
+bench/http_cpu.sh 3 100000       # the CPU of a request in the Rust and the C++ servers, from ps
+```
+
 The tokio bench is Rust only, and doesn't need nodenative's sources:
 
 ```bash
@@ -65,7 +75,7 @@ Numbers of a laptop are noisy: the doc says the load of the machine for each run
 ### Every run
 
 Every run is kept, also those that the tables of the doc don't use: a run on a loaded machine, a run that stopped. The
-relay prints `relay`, `case`, `round`, `fastest`, `median`, `p99`, in µs. All of them on the i9-9980HK laptop, macOS. An
+relay prints `relay`, `case`, `round`, `fastest`, `median`, `p99`, in µs, and round_trip the same with `server`. All of them on the i9-9980HK laptop, macOS. An
 empty cell: the section of the doc says it.
 
 | File | When | nodenative (C++) | Load | What it is |
@@ -102,3 +112,10 @@ empty cell: the section of the doc says it.
 | [2026-12-22-i9-9980HK-uri-template-refused.log](results/2026-12-22-i9-9980HK-uri-template-refused.log) | 2026-12-22 11:46 | `a94d868` | 2.7, then 3.1 after its build | refused by compare.sh: it checks the load after building, and the C++ build raised it. No numbers. |
 | [2026-12-22-i9-9980HK-uri-template.tsv](results/2026-12-22-i9-9980HK-uri-template.tsv), [its log](results/2026-12-22-i9-9980HK-uri-template.log) | 2026-12-22 11:48 | `a94d868` | 2.8 to 2.1 | 5 rounds with the `regex` crate, before the children of a value were kept: regex extract 609 ns against 461 for C++. [URI templates](../doc/benchmarks.md#uri-templates), second column. |
 | [2026-12-22-i9-9980HK-uri-template-children.tsv](results/2026-12-22-i9-9980HK-uri-template-children.tsv), [its log](results/2026-12-22-i9-9980HK-uri-template-children.log) | 2026-12-22 11:49 | `a94d868` | 2.4 to 2.3 | [URI templates](../doc/benchmarks.md#uri-templates), the children of a value kept: regex extract 320 ns |
+| [2026-12-22-i9-9980HK-round-trip-smoke.tsv](results/2026-12-22-i9-9980HK-round-trip-smoke.tsv) | 2026-12-22 12:26 | `c643d0c` | 7.0, then 2.4 ([log](results/2026-12-22-i9-9980HK-round-trip-smoke.log)) | [HTTP round trip](../doc/benchmarks.md#http-round-trip), 5 rounds on a loaded machine, to check both servers: each median within 1 µs of the full run, but C++ `h1`: 49.3 against 46.8. Not in the tables. |
+| [2026-12-22-i9-9980HK-round-trip.tsv](results/2026-12-22-i9-9980HK-round-trip.tsv) | 2026-12-22 12:28 | `c643d0c` | 2.3, 5 over 5 minutes ([log](results/2026-12-22-i9-9980HK-round-trip.log)) | [HTTP round trip](../doc/benchmarks.md#http-round-trip) |
+| [2026-12-22-i9-9980HK-round-trip-writev.tsv](results/2026-12-22-i9-9980HK-round-trip-writev.tsv) | 2026-12-22 12:35 | `c643d0c` | 2.8 to 2.0 ([log](results/2026-12-22-i9-9980HK-round-trip-writev.log)) | `h1` and `h1-100k` with hyper's `writev` (as it is) and `writev(false)`, in turns, 2 turns of 5 rounds: no gain, and 3 µs more for 100 KiB |
+| [2026-12-22-i9-9980HK-http-cpu-variants.txt](results/2026-12-22-i9-9980HK-http-cpu-variants.txt) | 2026-12-22 12:38 to 12:50 | `c643d0c` | 2.3 to 2.6 | the CPU of a request in variants of the server: without timers, a current-thread runtime, hyper only; allocations; what `sample` showed. Runs of one turn each. |
+| [2026-12-22-i9-9980HK-http-cpu.tsv](results/2026-12-22-i9-9980HK-http-cpu.tsv) | 2026-12-22 12:51 | `c643d0c` | 2.5 | [The CPU of a request](../doc/benchmarks.md#the-cpu-of-a-request): `http_cpu.sh`, 3 rounds |
+| [2026-12-22-i9-9980HK-http-cpu-hyper.tsv](results/2026-12-22-i9-9980HK-http-cpu-hyper.tsv) | 2026-12-22 12:54 | `c643d0c` | 2.5 to 1.9 | [The CPU of a request](../doc/benchmarks.md#the-cpu-of-a-request): the server and hyper only, in turns, 3 turns |
+| [2026-12-22-i9-9980HK-http-cpu-check.tsv](results/2026-12-22-i9-9980HK-http-cpu-check.tsv) | 2026-12-22 12:56 | `c643d0c` | 1.7 | `http_cpu.sh 1 2000`, to check the script as the doc runs it: `ps` counts hundredths of a second, so 2000 requests give steps of 5 µs. Not in the tables. |

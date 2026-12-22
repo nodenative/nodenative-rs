@@ -34,6 +34,10 @@ workspace = true
 name = "uri_template"
 harness = false
 
+[[bench]]
+name = "round_trip"
+harness = false
+
 [dev-dependencies]
 # A matcher of its own, to check the one-pass matcher of simple templates
 regex-lite.workspace = true
