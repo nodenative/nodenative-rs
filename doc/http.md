@@ -374,6 +374,33 @@ A wrong token gets 401 at once, with `Bearer error="invalid_token"`. With a head
 challenge to the 401 of the plugins with `roles`, and a wrong token gets `Bearer`. The configuration fails when a hash
 is not 64 hexadecimal digits, when a token is in the table twice, or when the user of a token is not in `users`.
 
+## SslAuth
+
+The certificate of the client names the user: it needs a listener with `clientCa`, `https` or `h3`.
+
+```yaml
+      listeners:
+        - { https: ':8443', cert: cert.pem, key: key.pem, clientCa: clients-ca.pem }
+      plugins:
+        - { type: SslAuth, users: users }
+        - { type: StaticFile, path: /admin, roles: [admin], root: admin }
+```
+
+| Key | Default | |
+|---|---|---|
+| `name` | `commonName` | The field of the certificate that is the user's name: `commonName`, `email` (the first e-mail of its subjectAltName), `subject` (RFC 2253: `CN=ann,O=Example`), or `fingerprint` (its SHA-256 in hexadecimal) |
+| `users` | | A table of users: the user must be there, and gets its roles |
+
+Without `users`, every certificate that the authorities signed is a user without roles: enough for `roles: "*"`. A
+request without a certificate, or whose user is not in the table, goes on to the next plugins: SslAuth has no
+challenge, and refuses nothing.
+
+`Request::peer_certificate()` gives the fields of the client's certificate to any plugin, read once for the
+connection: `subject`, `common_name`, `emails`, `dns_names`, `issuer`, `serial_number` and `fingerprint`. They are those
+of the C++ version, which reads them with OpenSSL. The subject is written as `X509_NAME_print_ex` writes it with
+`XN_FLAG_RFC2253`: the last attribute first, OpenSSL's short names, `\,` and the other escapes, `\C3\A9` for the bytes
+that are not ASCII, and an attribute other than the 28 usual ones as its OID, `#` and its DER.
+
 ## Writing a plugin
 
 A plugin type implements `HttpPlugin`, and is registered with `register_http_plugin!`. Its `new` reads the entry, and its
@@ -600,4 +627,7 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | Each thread of the server remembers checked passwords | One cache of the plugin, behind a lock | tokio moves the tasks between its threads; the lock is held for a lookup, not for PBKDF2 |
 | BasicAuth checks passwords on libuv's thread pool | On tokio's blocking threads | The same: not on the threads that serve requests |
 | A realm with a control character goes into the header | An error at the configuration | `HeaderValue` refuses it: the header would break |
-| SslAuth, OAuth, KerberosAuth, Table | None yet | They come in the next PRs |
+| `tls::PeerCertificate` of the connection | `Request::peer_certificate()`, read once for the connection | The same fields |
+| The subject names each attribute that OpenSSL knows | 28 usual attributes by name, the others by OID and DER | A name that is not in the table needs no table of every OID |
+| SslAuth keeps the users of a certificate in a cache of each thread | It makes the user of each request | tokio moves the tasks between its threads, and the certificate is read once for the connection |
+| OAuth, KerberosAuth, Table | None yet | They come in the next PRs |

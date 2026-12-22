@@ -101,8 +101,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |
 | The plugin MsgSubscriber of the HTTP server: messages to browsers, streamed, by WebSocket or long polling | done |
-| The plugins BasicAuth and TokenAuth of the HTTP server: users and tokens of tables, PBKDF2 passwords, `nn-auth` | done |
-| The other plugins of the HTTP server: SslAuth, OAuth, Kerberos, tables | next |
+| The plugins BasicAuth, TokenAuth and SslAuth of the HTTP server: users and tokens of tables, PBKDF2 passwords, `nn-auth`, client certificates | done |
+| The other plugins of the HTTP server: OAuth, Kerberos, tables | next |
 | Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | JSON Schema of the config, shared memory; DuckDB (`parquet`, `sql`) | planned |

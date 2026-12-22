@@ -11,6 +11,8 @@ use nodenative::http::{
     HttpPlugin, PASSWORD_ITERATIONS, PluginContext, Routes, add_nodes, hash_password, text, token_hash,
 };
 use nodenative::{Engine, NodeResult, Registry};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 
 mod common;
 
@@ -40,8 +42,13 @@ nodenative::http::register_http_plugin!(WhoAmI);
 
 /// A config of these tables and an HttpServer `web` with these plugins
 fn config(tables: &str, plugins: &str) -> String {
+    config_with(tables, HTTP, plugins)
+}
+
+/// The same with these listeners
+fn config_with(tables: &str, listeners: &str, plugins: &str) -> String {
     format!(
-        "{tables}nodes:\n  - {{ type: HttpServer, name: web, params: {{ {HTTP}, plugins: [{plugins}] }} }}\n"
+        "{tables}nodes:\n  - {{ type: HttpServer, name: web, params: {{ {listeners}, plugins: [{plugins}] }} }}\n"
     )
 }
 
@@ -374,5 +381,125 @@ fn token_config_errors() {
         &config(&table(&good), "{ type: TokenAuth, token: apiKeys }"),
         "token:",
         "unknown field `token`, expected one of `tokens`, `users`, `header`",
+    );
+}
+
+/// An https and an h3 listener that ask the clients for a certificate of `client-ca.pem`
+fn asking_listeners() -> String {
+    let ca = certificates().join("client-ca.pem").display().to_string();
+    let files = tls_files();
+    format!(
+        "listeners: [{{ https: '127.0.0.1:0', {files}, clientCa: '{ca}' }}, {{ h3: '127.0.0.1:0', {files}, clientCa: '{ca}' }}]"
+    )
+}
+
+/// Requests on one HTTP/2 connection with the certificate `client` (`ann-`...), if any
+fn ask_tls(address: std::net::SocketAddr, client: Option<&str>, paths: &[&str]) -> Vec<Reply> {
+    runtime().block_on(async {
+        let (mut sender, _) = connect(address, true, Some(Tls { alpn: b"h2", client })).await.unwrap();
+        let mut replies = Vec::new();
+        for path in paths {
+            replies.push(sender.send("GET", path, &[], "").await.unwrap());
+        }
+        replies
+    })
+}
+
+fn bodies(replies: &[Reply]) -> Vec<&str> {
+    replies.iter().map(|reply| reply.body.as_str()).collect()
+}
+
+#[test]
+fn users_of_certificates() {
+    let hash = hash_password(b"pw", 1000);
+    let tables = format!(
+        "tables:\n  - name: staff\n    rows: [{{ name: ann, roles: admin }}, {{ name: carol, password: '{hash}' }}]\n"
+    );
+    let plugins =
+        "{ type: SslAuth, users: staff }, { type: WhoAmI, path: /admin, roles: [admin] }, { type: WhoAmI }";
+    let mut engine = start(&config_with(&tables, &asking_listeners(), plugins));
+    let (https, h3) = (address(&mut engine, 0), address(&mut engine, 1));
+    // The user of the table, with its roles, for each request of the connection
+    let ann = ask_tls(https, Some("ann-"), &["/who", "/admin/who", "/who"]);
+    assert_eq!(bodies(&ann), ["ann admin by Certificate"; 3]);
+    // A client that sends its chain: its own certificate is the first
+    assert_eq!(ask_tls(https, Some("ann-chain-"), &["/who"])[0].body, "ann admin by Certificate");
+    let reply = runtime().block_on(async {
+        let mut client = H3Client::connect(h3, Some("ann-")).await.unwrap();
+        client.send("GET", "/admin/who", &[], "").await.unwrap()
+    });
+    assert_eq!(reply.body, "ann admin by Certificate");
+    // Not in the table, or no certificate: no user, and the next plugins decide
+    for client in [Some("bob-"), Some("client-"), None] {
+        let replies = ask_tls(https, client, &["/who", "/admin/who"]);
+        assert_eq!(replies[0].body, "nobody", "{client:?}");
+        assert_eq!(replies[1].status, StatusCode::UNAUTHORIZED);
+        assert!(!replies[1].headers.contains_key("www-authenticate"), "SslAuth has no challenge");
+    }
+    engine.stop().unwrap();
+}
+
+#[test]
+fn names_of_certificates() {
+    let fingerprint = |client: &str| -> String {
+        let der = CertificateDer::from_pem_file(certificates().join(format!("{client}-cert.pem"))).unwrap();
+        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &der);
+        hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let (ann_print, bob_print) = (fingerprint("ann"), fingerprint("bob"));
+    for (name, ann, bob) in [
+        ("", "ann", Some("bob")),
+        ("name: commonName", "ann", Some("bob")),
+        ("name: email", "ann@example.com", None),
+        ("name: subject", "CN=ann", Some("CN=bob")),
+        ("name: fingerprint", &ann_print, Some(&bob_print)),
+    ] {
+        let plugins = format!("{{ type: SslAuth, {name} }}, {{ type: WhoAmI, roles: '*' }}");
+        let mut engine = start(&config_with("", &asking_listeners(), &plugins));
+        let https = address(&mut engine, 0);
+        // Without `users`: every certificate of the authorities, a user without roles
+        assert_eq!(
+            ask_tls(https, Some("ann-"), &["/who"])[0].body,
+            format!("{ann}  by Certificate"),
+            "{name}"
+        );
+        let reply = &ask_tls(https, Some("bob-"), &["/who"])[0];
+        match bob {
+            Some(bob) => assert_eq!(reply.body, format!("{bob}  by Certificate"), "{name}"),
+            // Without the field: no user
+            None => assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{name}"),
+        }
+        engine.stop().unwrap();
+    }
+}
+
+#[test]
+fn certificate_config_errors() {
+    let check = |config: &str, at: &str, message: &str| {
+        let (error, place) = error(config, at);
+        assert_eq!(error, format!("{place}{message}"), "{config}");
+    };
+    let needs = "SslAuth needs a listener with clientCa: the authorities of the clients";
+    check(&config("", "{ type: SslAuth }"), "{ type: Ssl", needs);
+    let https = format!("listeners: [{{ https: '127.0.0.1:0', {} }}]", tls_files());
+    check(&config_with("", &https, "{ type: SslAuth }"), "{ type: Ssl", needs);
+    // One listener that asks is enough
+    let mixed = asking_listeners().replace("listeners: [", "listeners: [{ http: '127.0.0.1:0' }, ");
+    start(&config_with("", &mixed, "{ type: SslAuth }")).stop().unwrap();
+    let asking = asking_listeners();
+    check(
+        &config_with("", &asking, "{ type: SslAuth, name: cn }"),
+        "cn }",
+        "name is the field of the certificate: commonName, email, subject or fingerprint",
+    );
+    check(
+        &config_with("", &asking, "{ type: SslAuth, users: staff }"),
+        "staff",
+        "no table staff of users: add it to tables",
+    );
+    check(
+        &config_with("", &asking, "{ type: SslAuth, names: x }"),
+        "names",
+        "unknown field `names`, expected `name` or `users`",
     );
 }

@@ -16,7 +16,10 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use nodenative::config::parse_yaml;
 use nodenative::http::{HttpServer, add_nodes};
 use nodenative::{Engine, Registry};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    SanType,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::net::TcpStream;
@@ -84,6 +87,25 @@ where
 }
 
 impl Sender {
+    /// Sends a request once the connection is ready: it may still be busy with the last response, and hyper refuses a
+    /// request until then. The error has its cause: "operation was canceled" alone doesn't say why.
+    pub async fn send_request(
+        &mut self,
+        request: http::Request<Full<Bytes>>,
+    ) -> Result<http::Response<hyper::body::Incoming>, String> {
+        match self {
+            Sender::One(sender) => match sender.ready().await {
+                Ok(()) => sender.send_request(request).await,
+                Err(e) => Err(e),
+            },
+            Sender::Two(sender) => match sender.ready().await {
+                Ok(()) => sender.send_request(request).await,
+                Err(e) => Err(e),
+            },
+        }
+        .map_err(|e| format!("{e:?}"))
+    }
+
     pub async fn send(
         &mut self,
         method: &str,
@@ -96,11 +118,7 @@ impl Sender {
             request = request.header(*name, *value);
         }
         let request = request.body(Full::new(Bytes::from(body.to_string()))).unwrap();
-        let response = match self {
-            Sender::One(sender) => sender.send_request(request).await,
-            Sender::Two(sender) => sender.send_request(request).await,
-        }
-        .map_err(|e| e.to_string())?;
+        let response = self.send_request(request).await?;
         let (head, body) = response.into_parts();
         let body = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
         let body = String::from_utf8(body.to_vec()).unwrap();
@@ -155,8 +173,9 @@ pub fn address(engine: &mut Engine, index: usize) -> SocketAddr {
 
 pub const HTTP: &str = "listeners: [{ http: '127.0.0.1:0' }]";
 
-/// The test certificates, made once: `ca.pem` signs `cert.pem` (localhost), `client-ca.pem` signs `client-cert.pem`;
-/// each key is in `x-key.pem`
+/// The test certificates, made once: `ca.pem` signs `cert.pem` (localhost), `client-ca.pem` signs `client-cert.pem`,
+/// `ann-cert.pem` (CN=ann, the e-mail ann@example.com) and `bob-cert.pem` (CN=bob), and `ann-chain-cert.pem` and
+/// `bob-chain-cert.pem` with the authority after them; each key is in `x-key.pem`
 pub fn certificates() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
@@ -180,7 +199,25 @@ pub fn certificates() -> &'static Path {
             write(&format!("{prefix}key.pem"), &key.serialize_pem());
         };
         leaf(&["localhost"], &authority("test servers", "ca.pem"), "");
-        leaf(&[], &authority("test clients", "client-ca.pem"), "client-");
+        let clients = authority("test clients", "client-ca.pem");
+        let clients_pem = std::fs::read_to_string(folder.join("client-ca.pem")).unwrap();
+        leaf(&[], &clients, "client-");
+        let person = |name: &str, email: Option<&str>| {
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.distinguished_name = DistinguishedName::new();
+            params.distinguished_name.push(DnType::CommonName, name);
+            params.subject_alt_names =
+                email.map(|email| SanType::Rfc822Name(email.try_into().unwrap())).into_iter().collect();
+            let key = KeyPair::generate().unwrap();
+            let certificate = params.signed_by(&key, &clients).unwrap().pem();
+            write(&format!("{name}-cert.pem"), &certificate);
+            write(&format!("{name}-key.pem"), &key.serialize_pem());
+            // The same with the authority after it: a chain
+            write(&format!("{name}-chain-cert.pem"), &(certificate + &clients_pem));
+            write(&format!("{name}-chain-key.pem"), &key.serialize_pem());
+        };
+        person("ann", Some("ann@example.com"));
+        person("bob", None);
         folder
     })
 }
@@ -196,8 +233,10 @@ pub fn client_config(tls: Tls<'_>) -> Arc<rustls::ClientConfig> {
         .with_root_certificates(roots);
     let mut config = match tls.client {
         Some(prefix) => {
-            let chain =
-                vec![CertificateDer::from_pem_file(folder.join(format!("{prefix}cert.pem"))).unwrap()];
+            let chain = CertificateDer::pem_file_iter(folder.join(format!("{prefix}cert.pem")))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
             let key = PrivateKeyDer::from_pem_file(folder.join(format!("{prefix}key.pem"))).unwrap();
             builder.with_client_auth_cert(chain, key).unwrap()
         }
@@ -263,11 +302,7 @@ pub async fn web_socket_on(
     if http2 {
         request.extensions_mut().insert(hyper::ext::Protocol::from_static("websocket"));
     }
-    let response = match sender {
-        Sender::One(sender) => sender.send_request(request).await,
-        Sender::Two(sender) => sender.send_request(request).await,
-    }
-    .map_err(|e| e.to_string())?;
+    let response = sender.send_request(request).await?;
     let accepted = response.status() == if http2 { StatusCode::OK } else { StatusCode::SWITCHING_PROTOCOLS };
     let (head, body) = response.into_parts();
     if !accepted {

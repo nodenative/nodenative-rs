@@ -2,7 +2,7 @@
 //! the same plugins as those of HTTP/1.1 and HTTP/2, with the same limits.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::{HeaderValue, Method, StatusCode, header};
@@ -92,7 +92,13 @@ async fn serve(incoming: quinn::Incoming, shared: Arc<Shared>, server: ServerLin
         .and_then(|identity| identity.downcast::<Vec<CertificateDer<'static>>>().ok())
         .map(|certificates| *certificates);
     let (mut stop, activity) = (server.stop.clone(), server.activity.clone());
-    let connection = Arc::new(Connection { remote, secure: true, certificates, server: Some(server) });
+    let connection = Arc::new(Connection {
+        remote,
+        secure: true,
+        certificates,
+        server: Some(server),
+        peer: OnceLock::new(),
+    });
     let mut h3: H3Connection =
         match h3::server::builder().build(h3_quinn::Connection::new(quic.clone())).await {
             Ok(h3) => h3,
