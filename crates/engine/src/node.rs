@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use nodenative_config::{Kind, Value};
 use nodenative_core::latency::{LatencyRecorder, latency_reporter};
+use nodenative_core::table::Table;
 use nodenative_core::{
     DispatchError, Dispatcher, Message, Publisher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId,
     SymbolStore, SymbolTable,
@@ -454,6 +455,11 @@ impl<N: Node> NodeContext<'_, N> {
     /// go to another process
     pub fn symbol_store(&self, name: &str) -> NodeResult<Arc<SymbolStore>> {
         self.local.shared.symbol_store(name).map_err(Into::into)
+    }
+
+    /// A table of reference data of the config, by its name. Any thread reads it: it doesn't change.
+    pub fn table(&self, name: &str) -> NodeResult<Arc<Table>> {
+        self.local.shared.table(name).map_err(Into::into)
     }
 
     /// Calls a method of the node again and again on its thread, from the end of the start until the stop, e.g. to read

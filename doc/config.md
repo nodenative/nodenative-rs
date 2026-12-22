@@ -9,6 +9,8 @@ vars:
 logging:
   level: info                        # trace, debug, info, warning, error or off
   levels: { my_nodes::book: debug }  # by module path
+tables:                              # optional: reference data, see tables.md
+  - { name: venues, csv: ref/venues.csv }
 symbols:
   - type: equity.Stock               # a base or a derived symbol type
     capacity: 5000                   # number of symbols

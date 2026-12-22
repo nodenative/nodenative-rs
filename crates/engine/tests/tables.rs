@@ -1,0 +1,410 @@
+//! The tables section of the config: formats, columns, types, the registry of formats and the errors
+
+use std::error::Error;
+use std::path::PathBuf;
+
+use nodenative::config::{ConfigError, Value, parse_yaml};
+use nodenative::table::{Cell, ColumnType, Table};
+use nodenative::{Engine, Node, NodeContext, NodeResult, Registry, TableSource, register_table_format};
+
+/// A folder of its own for each test, with the files given
+fn folder(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tables").join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ref")).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    dir
+}
+
+/// The config of a folder: its file is `engine.yaml` there
+struct Config {
+    file: String,
+    text: String,
+}
+
+impl Config {
+    fn new(dir: &std::path::Path, text: &str) -> Self {
+        Self { file: dir.join("engine.yaml").display().to_string(), text: text.into() }
+    }
+
+    fn value(&self) -> Value {
+        parse_yaml(&self.text, &self.file).unwrap()
+    }
+
+    /// `file:line:column` of the n-th occurrence of a text, counted from 0
+    fn at(&self, text: &str, n: usize) -> String {
+        let offset = self.text.match_indices(text).nth(n).expect("the text is in the config").0;
+        let before = &self.text[..offset];
+        let line = before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
+        format!("{}:{line}:{column}", self.file)
+    }
+
+    fn engine(&self, registry: Registry) -> Result<Engine, String> {
+        let mut engine = Engine::new(registry);
+        engine.configure(&self.value()).map_err(|e| e.to_string())?;
+        Ok(engine)
+    }
+
+    fn error(&self) -> String {
+        self.error_with(Registry::new())
+    }
+
+    fn error_with(&self, registry: Registry) -> String {
+        match self.engine(registry) {
+            Err(error) => error,
+            Ok(_) => panic!("no error for {}", self.text),
+        }
+    }
+}
+
+fn texts(table: &Table) -> Vec<Vec<String>> {
+    (0..table.len()).map(|row| (0..table.columns().len()).map(|c| table.to_text(row, c)).collect()).collect()
+}
+
+fn types(table: &Table) -> Vec<(&str, ColumnType)> {
+    table.columns().iter().map(|column| (column.name(), column.column_type())).collect()
+}
+
+/// Reads a table in new(): its rows, or the error
+struct Reader {
+    rows: Result<usize, String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReaderParams {
+    table: String,
+}
+
+impl Node for Reader {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let params: ReaderParams = ctx.params()?;
+        Ok(Self { rows: ctx.table(&params.table).map(|table| table.len()).map_err(|e| e.to_string()) })
+    }
+}
+
+#[test]
+fn tables_of_each_format() {
+    let dir = folder(
+        "formats",
+        &[
+            ("ref/venues.csv", "mic;name;tick;opens\nXNAS;Nasdaq;0.01;2025-12-20 14:30\nXLON;LSE;0.5;\n"),
+            (
+                "ref/fees.json",
+                "{\"venue\": \"XNAS\", \"fee\": {\"maker\": -0.2}}\n{\"venue\": \"XLON\", \"fee\": {\"maker\": 1}}\n",
+            ),
+        ],
+    );
+    let absolute = dir.join("ref/fees.json").display().to_string();
+    let config = Config::new(
+        &dir,
+        &format!(
+            "tables:
+  - name: venues
+    csv: ref/venues.csv
+    delimiter: ';'
+    columns: {{ venue: mic, mic: name }}
+    types: {{ opens: timestamp, tick: string }}
+  - {{ name: fees, json: ref/fees.json }}
+  - {{ name: fees2, json: '{absolute}' }}
+  - name: limits
+    rows:
+      - {{ symbol: AAPL, max: 100, ok: true, tiers: [1, 2], at: {{ x: 1.5 }} }}
+      - {{ symbol: MSFT, max: ~, ok: false }}
+nodes:
+  - {{ type: Reader, name: a, params: {{ table: limits }} }}
+  - {{ type: Reader, name: b, thread: other, params: {{ table: nothing }} }}
+"
+        ),
+    );
+    let mut registry = Registry::new();
+    registry.add_node::<Reader>("Reader").unwrap();
+    let mut engine = config.engine(registry).unwrap();
+    assert_eq!(engine.table_names(), ["venues", "fees", "fees2", "limits"]);
+
+    let venues = engine.table("venues").unwrap();
+    assert_eq!(venues.name(), "venues");
+    assert_eq!(
+        types(&venues),
+        [
+            ("venue", ColumnType::String),
+            ("mic", ColumnType::String),
+            ("tick", ColumnType::String),
+            ("opens", ColumnType::Timestamp)
+        ]
+    );
+    assert_eq!(
+        texts(&venues),
+        [["XNAS", "Nasdaq", "0.01", "2025-12-20T14:30:00Z"], ["XLON", "LSE", "0.5", ""]]
+    );
+
+    let fees = engine.table("fees").unwrap();
+    assert_eq!(types(&fees), [("venue", ColumnType::String), ("fee.maker", ColumnType::Float)]);
+    assert_eq!(fees.cell(1, 1), Cell::Float(1.0));
+    let mut expected = (*fees).clone();
+    expected.set_name("fees2");
+    assert_eq!(*engine.table("fees2").unwrap(), expected, "an absolute path");
+
+    let limits = engine.table("limits").unwrap();
+    assert_eq!(
+        types(&limits),
+        [
+            ("symbol", ColumnType::String),
+            ("max", ColumnType::Int),
+            ("ok", ColumnType::Bool),
+            ("tiers.0", ColumnType::Int),
+            ("tiers.1", ColumnType::Int),
+            ("at.x", ColumnType::Float),
+        ]
+    );
+    assert_eq!(texts(&limits), [["AAPL", "100", "true", "1", "2", "1.5"], ["MSFT", "", "false", "", "", ""]]);
+
+    // Nodes read them on their threads
+    engine.start().unwrap();
+    let rows = engine.with_node("a", |reader: &Reader| reader.rows.clone()).unwrap();
+    assert_eq!(rows, Ok(2));
+    let rows = engine.with_node("b", |reader: &Reader| reader.rows.clone()).unwrap();
+    assert_eq!(rows, Err("no table nothing: the tables are venues, fees, fees2, limits".into()));
+    let error = engine.add_table(Table::new("late")).unwrap_err();
+    assert_eq!(error.to_string(), "table late is added after the start");
+    engine.stop().unwrap();
+}
+
+#[test]
+fn tables_added_by_code() {
+    let mut engine = Engine::new(Registry::new());
+    assert_eq!(engine.table("x").unwrap_err().to_string(), "no table x");
+    let added = engine.add_table(Table::new("a")).unwrap();
+    assert_eq!(engine.table("a").unwrap().name(), added.name());
+    assert_eq!(engine.add_table(Table::new("a")).unwrap_err().to_string(), "two tables a");
+    assert_eq!(engine.add_table(Table::new("")).unwrap_err().to_string(), "a table without a name");
+    engine.add_table(Table::new("b")).unwrap();
+    assert_eq!(engine.table("x").unwrap_err().to_string(), "no table x: the tables are a, b");
+}
+
+/// The error of a config with one table, at the n-th occurrence of a text
+fn check(dir: &std::path::Path, tables: &str, at: (&str, usize), message: &str) {
+    let config = Config::new(dir, &format!("tables:\n{tables}"));
+    assert_eq!(config.error(), format!("{}: {message}", config.at(at.0, at.1)), "{tables}");
+}
+
+#[test]
+fn entry_errors() {
+    let dir = folder("entries", &[("ref/v.csv", "a,b\n1,2\n")]);
+    let dir = dir.as_path();
+    check(dir, "  - 1", ("1", 0), "a table is a map: {name: venues, csv: ref/venues.csv}");
+    check(dir, "  - { csv: ref/v.csv }", ("{", 0), "missing field `name`");
+    check(dir, "  - { name: [1], csv: ref/v.csv }", ("[", 0), "invalid type: sequence, expected a string");
+    check(dir, "  - { name: v }", ("{", 0), "table v has no format: csv, json, rows");
+    check(
+        dir,
+        "  - { name: v, csv: ref/v.csv, rows: [] }",
+        ("[]", 0),
+        "table v has two formats, csv and rows",
+    );
+    check(dir, "  - { name: v, json: ~, csv: ref/v.csv }", ("~", 0), "table v has two formats, csv and json");
+    check(
+        dir,
+        "  - { name: v, csv: ref/v.csv, delimeter: ';' }",
+        ("';'", 0),
+        "unknown key delimeter in table v: name, csv, delimiter, columns, types",
+    );
+    check(
+        dir,
+        "  - { name: v, rows: [], delimiter: ';' }",
+        ("';'", 0),
+        "unknown key delimiter in table v: name, rows, columns, types",
+    );
+    check(dir, "  - { name: v, rows: [] }\n  - { name: v, rows: [] }", ("{", 1), "two tables v");
+    check(dir, "  - { name: '', rows: [] }", ("{", 0), "a table without a name");
+    check(
+        dir,
+        "  - { name: v, rows: [] }\n  - 7",
+        ("7", 0),
+        "a table is a map: {name: venues, csv: ref/venues.csv}",
+    );
+    let config = Config::new(dir, "tables: 1");
+    assert_eq!(config.error(), format!("{}: expected a list, found an integer", config.at("1", 0)));
+    // Not a section of the config: an error before any table
+    let config = Config::new(dir, "tables: [{ name: v, rows: [] }]\ntabels: []");
+    let error = config.error();
+    assert!(error.starts_with(&format!("{}: unknown field `tabels`", config.at("tabels", 0))), "{error}");
+}
+
+#[test]
+fn format_errors() {
+    let dir = folder(
+        "formats_errors",
+        &[("ref/v.csv", "a,b\n1\n"), ("ref/v.json", "[1]"), ("ref/ok.csv", "a\n1\n")],
+    );
+    let path = |name: &str| dir.join(name).display().to_string();
+    let dir = dir.as_path();
+    check(
+        dir,
+        "  - { name: v, csv: ref/v.csv }",
+        ("ref", 0),
+        &format!("table v: {}:2: 1 cell, the header has 2", path("ref/v.csv")),
+    );
+    check(
+        dir,
+        "  - { name: v, json: ref/v.json }",
+        ("ref", 0),
+        &format!("table v: {}: a row is an object", path("ref/v.json")),
+    );
+    check(
+        dir,
+        "  - { name: v, csv: ref/none.csv }",
+        ("ref", 0),
+        &format!("table v: can't read {}: No such file or directory (os error 2)", path("ref/none.csv")),
+    );
+    check(dir, "  - { name: v, csv: [1] }", ("[", 0), "invalid type: sequence, expected a string");
+    check(
+        dir,
+        "  - { name: v, csv: ref/ok.csv, delimiter: '\"' }",
+        ("'\"'", 0),
+        "delimiter: one character, not a quote or a line break",
+    );
+    check(
+        dir,
+        "  - { name: v, csv: ref/ok.csv, delimiter: ';;' }",
+        ("';;'", 0),
+        "delimiter: one character, not a quote or a line break",
+    );
+    check(
+        dir,
+        "  - { name: v, csv: ref/ok.csv, delimiter: 1 }",
+        ("1 }", 0),
+        "invalid type: integer `1`, expected a string",
+    );
+    check(dir, "  - { name: v, rows: { a: 1 } }", ("{ a", 0), "rows: a list of maps, one per row");
+    check(dir, "  - { name: v, rows: [{ a: 1 }, 2] }", ("2", 0), "a row is a map of its columns");
+}
+
+#[test]
+fn columns_and_types_errors() {
+    let dir = folder("columns", &[]);
+    let dir = dir.as_path();
+    let rows = "rows: [{ a: 1, b: x }]";
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, columns: [a] }}"),
+        ("[a]", 0),
+        "columns: a map of fields and their columns, e.g. {price: px}",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, columns: {{ c: d }} }}"),
+        ("d }", 0),
+        "table v has no column d",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, columns: {{ c: [a] }} }}"),
+        ("[a]", 0),
+        "invalid type: sequence, expected a string",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, columns: {{ b: a }} }}"),
+        ("{ b", 0),
+        "table v would have two columns b",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, columns: {{ c: a, d: a }} }}"),
+        ("{ c", 0),
+        "table v: the column a is renamed twice",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, types: [a] }}"),
+        ("[a]", 0),
+        "types: a map of columns and their types, e.g. {price: float}",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, types: {{ a: double }} }}"),
+        ("double", 0),
+        "unknown type double: bool, int, uint, float, string, timestamp, duration",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, types: {{ c: int }} }}"),
+        ("int", 0),
+        "table v has no column c",
+    );
+    check(
+        dir,
+        &format!("  - {{ name: v, {rows}, types: {{ b: int }} }}"),
+        ("int", 0),
+        "table v, row 1, column b: x doesn't convert to int",
+    );
+    // Renamed before the types: the types name the new columns
+    let config = Config::new(
+        dir,
+        &format!("tables: [{{ name: v, {rows}, columns: {{ c: a }}, types: {{ c: float }} }}]"),
+    );
+    let engine = config.engine(Registry::new()).unwrap();
+    assert_eq!(types(&engine.table("v").unwrap()), [("c", ColumnType::Float), ("b", ColumnType::String)]);
+}
+
+/// A format of the tests: a text of the config, a row per word, in the column the option says
+fn read_words(source: &TableSource<'_>) -> Result<Table, Box<dyn Error + Send + Sync>> {
+    let column = source.entry.get("column").map_or(Ok("word".to_owned()), Value::to::<String>)?;
+    let text: String = source.value.to()?;
+    if text == "wrong" {
+        return Err("no words".into());
+    }
+    let mut table = Table::new("ignored");
+    let index = table.add_column(column, ColumnType::String)?;
+    for word in text.split_whitespace() {
+        let row = table.add_row();
+        table.set(row, index, Cell::Text(word))?;
+    }
+    Ok(table)
+}
+
+fn read_nothing(_: &TableSource<'_>) -> Result<Table, Box<dyn Error + Send + Sync>> {
+    Err(Box::new(ConfigError::new("a reader's own error")))
+}
+
+register_table_format!("words", read_words, ["column"]);
+register_table_format!("nothing", read_nothing);
+
+#[test]
+fn formats_of_the_registry() {
+    let dir = folder("registry", &[]);
+    let config = Config::new(&dir, "tables: [{ name: w, words: 'a b', column: x }, { name: v, words: c }]");
+    let engine = config.engine(Registry::collect().unwrap()).unwrap();
+    assert_eq!(texts(&engine.table("w").unwrap()), [["a"], ["b"]]);
+    let v = engine.table("v").unwrap();
+    assert_eq!(
+        (v.name(), types(&v)),
+        ("v", vec![("word", ColumnType::String)]),
+        "the engine names the table"
+    );
+
+    let error = |text: &str| Config::new(&dir, text).error_with(Registry::collect().unwrap());
+    let config = Config::new(&dir, "tables: [{ name: w, words: wrong }]");
+    assert_eq!(error(&config.text), format!("{}: table w: no words", config.at("wrong", 0)));
+    // A ConfigError is the reader's: without a location here
+    assert_eq!(error("tables: [{ name: w, nothing: 1 }]"), "a reader's own error");
+    let config = Config::new(&dir, "tables: [{ name: w }]");
+    assert_eq!(
+        error(&config.text),
+        format!("{}: table w has no format: csv, json, nothing, rows, words", config.at("{", 0))
+    );
+
+    let mut registry = Registry::new();
+    let twice = registry.add_table_format("csv", read_words, &[]).unwrap_err();
+    assert_eq!(twice.to_string(), "table format csv is registered twice");
+    let twice = registry.add_table_format("types", read_words, &[]).unwrap_err();
+    assert_eq!(twice.to_string(), "table format types: types is a key of every table");
+    let twice = registry.add_table_format("x", read_words, &["sheet", "name"]).unwrap_err();
+    assert_eq!(twice.to_string(), "table format x: name is a key of every table");
+    let twice = registry.add_table_format("y", read_words, &["columns"]).unwrap_err();
+    assert_eq!(twice.to_string(), "table format y: columns is a key of every table");
+    assert!(format!("{registry:?}").contains("table_formats: [\"csv\", \"json\", \"rows\"]"));
+}

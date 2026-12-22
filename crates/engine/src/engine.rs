@@ -6,6 +6,7 @@ use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use nodenative_config::{Kind, Value};
+use nodenative_core::table::Table;
 use nodenative_core::{
     DispatchError, Dispatcher, Message, Record, RecordInfo, Symbol, SymbolStore, SymbolTable,
 };
@@ -18,6 +19,7 @@ use crate::local::{Local, Shared};
 use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
 use crate::registry::Registry;
+use crate::tables;
 use crate::thread::{Idle, Wait, Worker};
 use crate::wiring::wire;
 
@@ -181,6 +183,42 @@ impl Engine {
     /// version than the table. Any thread can use the table.
     pub fn symbol_table<S: Symbol + ?Sized>(&self) -> Result<SymbolTable<S>, EngineError> {
         self.shared.symbol_table()
+    }
+
+    // Tables
+
+    /// Adds a table of reference data, before the start. Any thread reads it, with [`table`](Self::table). Refuses a
+    /// table without a name, and a name that is there.
+    pub fn add_table(&mut self, table: Table) -> Result<Arc<Table>, EngineError> {
+        self.check_not_started(|| format!("table {}", table.name()))?;
+        if table.name().is_empty() {
+            return Err(EngineError::TableWithoutName);
+        }
+        let mut tables = self.shared.tables.write();
+        if tables.iter().any(|known| known.name() == table.name()) {
+            return Err(EngineError::TwoTableNames(table.name().into()));
+        }
+        info!("table {}: {} rows, {} columns", table.name(), table.len(), table.columns().len());
+        let table = Arc::new(table);
+        tables.push(table.clone());
+        Ok(table)
+    }
+
+    /// Reads a table of the `tables` section of a config, by the format of its entry, then adds it: see
+    /// `doc/tables.md`. The errors have the location of the value they are about.
+    pub fn load_table(&mut self, entry: &Value) -> Result<Arc<Table>, EngineError> {
+        let table = tables::load(self, entry)?;
+        self.add_table(table).map_err(|e| entry.error(e.to_string()).into())
+    }
+
+    /// A table of reference data, by its name
+    pub fn table(&self, name: &str) -> Result<Arc<Table>, EngineError> {
+        self.shared.table(name)
+    }
+
+    /// The names of the tables, in the order they were added
+    pub fn table_names(&self) -> Vec<String> {
+        self.shared.tables.read().iter().map(|table| table.name().to_owned()).collect()
     }
 
     // Messages

@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use nodenative_channel as channel;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
+use nodenative_core::table::Table;
 use nodenative_core::{
     Dispatcher, Message, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
 };
@@ -25,6 +26,8 @@ use crate::ring::RingSlot;
 pub(crate) struct Shared {
     pub registry: Registry,
     pub symbols: RwLock<Vec<Arc<SymbolStore>>>,
+    /// Of reference data, added before the start
+    pub tables: RwLock<Vec<Arc<Table>>>,
     names: Mutex<Names>,
     /// The first thread that panicked
     pub panicked: OnceLock<String>,
@@ -63,6 +66,7 @@ impl Shared {
         Self {
             registry,
             symbols: RwLock::default(),
+            tables: RwLock::default(),
             names: Mutex::default(),
             panicked: OnceLock::new(),
             lvc_readers: Mutex::default(),
@@ -78,6 +82,18 @@ impl Shared {
     /// See [`Engine::symbol_table`](crate::Engine::symbol_table)
     pub(crate) fn symbol_table<S: Symbol + ?Sized>(&self) -> Result<SymbolTable<S>, EngineError> {
         Ok(SymbolTable::new(self.store_of(S::INFO)?)?)
+    }
+
+    /// See [`Engine::table`](crate::Engine::table)
+    pub(crate) fn table(&self, name: &str) -> Result<Arc<Table>, EngineError> {
+        let tables = self.tables.read();
+        if let Some(table) = tables.iter().find(|table| table.name() == name) {
+            return Ok(table.clone());
+        }
+        let names: Vec<_> = tables.iter().map(|table| table.name()).collect();
+        let list =
+            if names.is_empty() { String::new() } else { format!(": the tables are {}", names.join(", ")) };
+        Err(EngineError::NoTableNamed(format!("{name}{list}")))
     }
 
     /// The store of a symbol type of the registry, by its name, or the only one of a type derived from it

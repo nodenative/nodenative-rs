@@ -1,0 +1,149 @@
+# Tables of reference data
+
+Reference data is what an application reads at its start and doesn't change while it runs: venues, instruments, fees,
+limits. The config loads it into tables, before the symbol tables and the nodes. Nodes read the tables from any thread.
+
+```yaml
+tables:
+  - { name: venues, csv: ref/venues.csv }               # relative to the config file
+  - { name: fees, json: ref/fees.jsonl, types: { fee: float } }
+  - { name: mics, csv: ref/mics.csv, delimiter: ';', columns: { name: MIC, country: ISO } }
+  - name: limits
+    rows:                                               # in the config
+      - { symbol: AAPL, max: 100, window: 1s }
+      - { symbol: MSFT, max: 50 }
+```
+
+Each entry has a `name` and one format key. The reader of the format reads the key's value: a path, or the rows.
+`columns` renames some columns, and `types` gives the type of some. The formats are in the registry: `csv`, `json` and
+`rows` are built in, and an application adds others (below).
+
+## Formats
+
+| Key | Value | Options |
+|---|---|---|
+| `csv` | A file: a header with the names of the columns, then a row per line. RFC 4180: a quoted cell may have the delimiter, `""` for a quote, and line breaks. An empty cell is null. | `delimiter`: one character, default `,` |
+| `json` | A file: an array of objects, or an object per line (JSON lines). A key is a column. An object inside gives the columns `key.inner`, an array `key.0`, `key.1`... `null` and missing keys are null. | |
+| `rows` | A list of maps in the config, read like the objects of `json` | |
+
+## Columns and their types
+
+A table has named columns, each of one type, and rows. A cell may be null. The types are `bool`, `int` (`i64`), `uint`
+(`u64`, for the values above `i64::MAX`), `float` (`f64`), `string`, `timestamp` and `duration` (nanoseconds, `i64`).
+
+A reader that doesn't know the types, such as `csv`, gives each column the type of its values (`TableBuilder`):
+
+- Integers make an `int` column, or `uint` above `i64::MAX`. With a number that is not an integer, the column is
+  `float`.
+- `true` and `false` make a `bool` column.
+- Anything else makes a `string` column, where the numbers keep their text.
+- A cell of a CSV is a number when it has the form of one, without a leading 0: `007` stays a text. A text of JSON or of
+  the config (quoted in YAML) stays a text.
+
+`columns: { field: column }`, optional, renames columns after the reader, for a file whose header someone else chose:
+`{ price: px }` names the column `px` `price`. The others keep their name. The map applies at once, so `{ a: b, b: a }`
+swaps two names. A column that the table doesn't have, or two columns of one name after it, fail the start. `types`
+sees the new names.
+
+`types: { column: type }` converts a column after the reader and `columns`. Texts are parsed (`2025-12-20T10:00:00Z`,
+`1.5s`), and numbers are converted when they fit. A cell that doesn't convert fails the start, with its row and column:
+
+```text
+engine.yaml:3:55: table fees, row 3, column fee: n/a doesn't convert to float
+engine.yaml:2:26: table venues: ref/venues.csv:7: 2 cells, the header has 3
+```
+
+## Reading a table
+
+The tables don't change after the start, so any thread reads them without a lock. `ctx.table("limits")` in a node, or
+`engine.table("limits")`, gives an `Arc<Table>`. `cell(row, column)` gives a `Cell` of the type of its column, and
+`to_text()` its text as in a CSV.
+
+```rust
+use nodenative::config::parse_yaml;
+use nodenative::table::{Cell, ColumnType};
+use nodenative::{Engine, Registry};
+
+let config = parse_yaml(
+    "tables:
+       - name: limits
+         rows:
+           - { symbol: AAPL, max: 100, window: 1s }
+           - { symbol: MSFT, max: 50 }
+         types: { window: duration }",
+    "engine.yaml",
+)?;
+let mut engine = Engine::new(Registry::new());
+engine.configure(&config)?;
+let limits = engine.table("limits")?;
+let window = limits.find("window").unwrap();
+assert_eq!(limits.columns()[window].column_type(), ColumnType::Duration);
+assert_eq!(limits.cell(0, window), Cell::Duration(1_000_000_000));
+assert_eq!(limits.cell(1, window), Cell::Null);
+assert_eq!(limits.to_text(1, limits.find("max").unwrap()), "50");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## In code
+
+`engine.add_table(table)` adds a table made in code: with `parse_csv()`, `parse_json_rows()`, a `TableBuilder`, or a
+`Table` filled cell by cell. `engine.load_table(entry)` reads an entry of the config, and `table_from_config()` is the
+reader of `rows`.
+
+```rust
+use nodenative::table::{Cell, parse_csv};
+use nodenative::{Engine, Registry};
+
+let mut engine = Engine::new(Registry::new());
+engine.add_table(parse_csv("venues", "mic,tick\nXNAS,0.01\nXLON,0.5\n", b',', "venues.csv")?)?;
+assert_eq!(engine.table("venues")?.cell(1, 1), Cell::Float(0.5));
+assert_eq!(engine.table("fees").unwrap_err().to_string(), "no table fees: the tables are venues");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Adding a format
+
+A format is a reader, registered with the key that names it in an entry, and the other keys of the entry it reads:
+
+```rust
+use std::error::Error;
+use nodenative::config::parse_yaml;
+use nodenative::table::{Table, TableBuilder};
+use nodenative::{Engine, Registry, TableSource};
+
+/// `{ name: words, words: ref/words.txt, column: word }`: a row per word of a file
+fn read_words(source: &TableSource<'_>) -> Result<Table, Box<dyn Error + Send + Sync>> {
+    let column: String = source.entry.get("column").map_or(Ok("word".into()), |value| value.to())?;
+    let text = "a b"; // source.read_file()?: the value as a path, relative to the config file
+    let mut builder = TableBuilder::new(source.name);
+    for word in text.split_whitespace() {
+        let mut row = builder.add_row();
+        let index = row.column(&column);
+        row.set_text(index, word);
+    }
+    Ok(builder.finish())
+}
+
+let mut registry = Registry::new();
+registry.add_table_format("words", read_words, &["column"])?; // or register_table_format!("words", read_words, ["column"]);
+let mut engine = Engine::new(registry);
+engine.configure(&parse_yaml("tables: [{ name: w, words: ref/w.txt, column: x }]", "engine.yaml")?)?;
+assert_eq!(engine.table("w")?.len(), 2);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+An error of the reader fails the start, with the location of the format's value in the config and the name of the
+table. A `ConfigError` keeps its own location: the reader found the wrong value.
+
+## Different from the C++ version
+
+| C++ | Rust | Why |
+|---|---|---|
+| `boolean()`, `integer()`, `number()`, `text()` | `cell()`, a `Cell` enum | One getter, and a `match` that the compiler checks. |
+| `setInt()`... throw for another type | `set(row, column, Cell)` returns a `Result` | Also sets a cell to null. |
+| `TableBuilder::setInt(column, v)` | `builder.add_row()` gives a `RowBuilder` | A cell set before the first row doesn't compile. |
+| `parquet`, `sql`, `Engine::query()` with DuckDB | Not yet | Planned, behind a feature. |
+| `NN_REGISTER_TABLE_FORMAT(xml, &readXml, "root")` | `register_table_format!("xml", read_xml, ["root"])` | The readers return a `Result`. |
+| Formats in the order they are registered | By name | The linker decides the order of the registrations: the errors list the formats in the same order everywhere. |
+| JSON errors of rapidjson: `Invalid value. (offset 10)` | `wrong JSON at 10: expected a value` | The JSON reader of `nodenative-core`. |
+| A format may be named `columns` | Refused when registered | `name`, `columns` and `types` are keys of every table. |

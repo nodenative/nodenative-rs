@@ -37,6 +37,8 @@ mod doc {
     mod threads {}
     #[doc = include_str!("../../../doc/lvc.md")]
     mod lvc {}
+    #[doc = include_str!("../../../doc/tables.md")]
+    mod tables {}
     #[doc = include_str!("../../../doc/network.md")]
     mod network {}
     #[doc = include_str!("../../../doc/http.md")]
