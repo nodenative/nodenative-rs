@@ -2,10 +2,12 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use nodenative_config::{ConfigError, Kind, Value};
-use nodenative_engine::NodeInfo;
+use nodenative_core::SymbolStore;
+use nodenative_engine::{Node, NodeContext, NodeInfo};
 
 /// The params of a node, or an empty map
 pub(crate) fn params(info: &NodeInfo) -> Value {
@@ -36,6 +38,16 @@ pub(crate) fn address(params: &Value, key: &str) -> Result<SocketAddr, ConfigErr
     let mut addresses =
         text.to_socket_addrs().map_err(|e| value.error(format!("{key}: {text} is not host:port: {e}")))?;
     addresses.next().ok_or_else(|| value.error(format!("{key}: {text} has no address")))
+}
+
+/// The table of `symbols`, a symbol type of the config, or of the only type of the config derived from it
+pub(crate) fn symbol_store<N: Node>(
+    ctx: &NodeContext<'_, N>,
+    params: &Value,
+) -> Result<Option<Arc<SymbolStore>>, ConfigError> {
+    let Some(value) = params.get("symbols") else { return Ok(None) };
+    let name: String = value.to()?;
+    ctx.symbol_store(&name).map(Some).map_err(|e| value.error(format!("symbols: {e}")))
 }
 
 pub(crate) fn one_second() -> Duration {

@@ -1,0 +1,31 @@
+build	round	case	fastest	median	p99
+main	1	find, 10000 symbols	27.97	28.62	45.22
+main	1	find a symbol that is not there	15.82	16.26	20.57
+main	1	get_index of a symbol that is there	29.39	33.68	49.87
+main	1	get_index of a new symbol	25.21	25.25	57.85
+main	1	find on 4 threads at once	30.25	33.89	41.59
+branch	1	find, 10000 symbols	30.04	30.22	56.16
+branch	1	find a symbol that is not there	15.81	15.95	23.53
+branch	1	get_index of a symbol that is there	31.31	33.72	60.96
+branch	1	get_index of a new symbol	27.60	34.59	98.33
+branch	1	find on 4 threads at once	31.21	34.77	44.30
+main	2	find, 10000 symbols	31.27	31.98	51.71
+main	2	find a symbol that is not there	15.01	15.83	24.97
+main	2	get_index of a symbol that is there	31.42	32.29	45.45
+main	2	get_index of a new symbol	27.45	28.85	38.13
+main	2	find on 4 threads at once	29.78	33.58	44.19
+branch	2	find, 10000 symbols	29.36	29.45	36.05
+branch	2	find a symbol that is not there	14.89	14.99	16.40
+branch	2	get_index of a symbol that is there	29.89	31.30	36.04
+branch	2	get_index of a new symbol	27.61	28.26	30.03
+branch	2	find on 4 threads at once	30.06	32.78	41.72
+main	3	find, 10000 symbols	29.14	29.85	52.45
+main	3	find a symbol that is not there	15.10	16.17	31.53
+main	3	get_index of a symbol that is there	32.17	36.45	63.92
+main	3	get_index of a new symbol	28.13	28.22	40.85
+main	3	find on 4 threads at once	31.09	34.22	45.29
+branch	3	find, 10000 symbols	29.72	29.84	38.07
+branch	3	find a symbol that is not there	15.09	15.40	17.13
+branch	3	get_index of a symbol that is there	30.95	31.71	46.87
+branch	3	get_index of a new symbol	26.61	27.94	30.98
+branch	3	find on 4 threads at once	29.38	33.01	36.37

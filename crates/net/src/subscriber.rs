@@ -5,23 +5,26 @@ use std::fmt;
 use std::io::{ErrorKind, Read};
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodenative_config::{Kind, duration};
-use nodenative_core::{Dispatcher, PublishError, RawPublisher, RawRecord, RecordInfo, SymbolId};
+use nodenative_core::{Dispatcher, PublishError, RawPublisher, RawRecord, RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use socket2::{Domain, Protocol, Socket, Type};
 use tracing::{error, info, warn};
 
-use crate::params::{address, one_second, params, refuse_later, require_thread};
+use crate::params::{address, one_second, params, refuse_later, require_thread, symbol_store};
 use crate::wire::{self, CONFLATED, Frame, WireError};
 
 /// The first size of the buffer of a connection; it doubles for a larger frame
 const BUFFER: usize = 1 << 20;
 /// The largest name number of a publisher
 const MAX_NAMES: u32 = 1 << 16;
+/// Symbol indexes of a publisher: a vector maps them to ours
+const MAX_SYMBOLS: u64 = 1 << 24;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -30,6 +33,8 @@ struct Params {
     _connect: IgnoredAny,
     #[serde(rename = "messages")]
     _messages: IgnoredAny,
+    #[serde(rename = "symbols", default)]
+    _symbols: Option<IgnoredAny>,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
     reconnect: Duration,
     #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
@@ -56,9 +61,13 @@ struct TypeSpec {
 ///
 /// What it checks: the type of each name (its ID and arrays; another version is converted), each record (its arrays
 /// inside it, and within the capacities of the name), and the sequence of the messages (`gaps()` counts those lost).
+///
+/// With `symbols`, the type of a table, the symbols that the publisher sends go into that table, and each message is
+/// published with the ID of its symbol there. Without, the IDs are published as they come.
 pub struct TcpSubscriber {
     name: String,
     address: SocketAddr,
+    symbols: Option<Arc<SymbolStore>>,
     reconnect: Duration,
     timeout: Duration,
     names: Vec<LocalName>,
@@ -111,6 +120,12 @@ struct Source {
     names: Vec<RemoteName>,
     /// Of the next message, 0 before the first
     next_sequence: u64,
+    /// By the publisher's index: the ID in our table, `UNDEFINED` for one not there
+    symbols: Vec<SymbolId>,
+    /// A received symbol in the version of our table
+    symbol_key: Vec<u64>,
+    /// A symbol was refused: said once
+    refused_symbol: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -127,8 +142,9 @@ impl Node for TcpSubscriber {
         let info = ctx.info().clone();
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
-        refuse_later(&params, &["symbols", "latency"])?;
+        refuse_later(&params, &["latency"])?;
         let address = address(&params, "connect")?;
+        let symbols = symbol_store(ctx, &params)?;
         let Params { reconnect, timeout, .. } = params.to()?;
         let messages =
             params.get("messages").ok_or_else(|| params.error("messages: the names to publish"))?;
@@ -154,6 +170,7 @@ impl Node for TcpSubscriber {
         Ok(Self {
             name: info.name.clone(),
             address,
+            symbols,
             reconnect,
             timeout,
             names,
@@ -410,7 +427,17 @@ impl TcpSubscriber {
                 source.names[id as usize] = remote;
             }
             wire::Kind::Symbol => {
-                frame.symbol()?; // symbols with their records are not there yet: the indexes go as they are
+                let view = frame.symbol()?;
+                if let Some(table) = &self.symbols {
+                    let index = view.symbol.index;
+                    if index >= MAX_SYMBOLS {
+                        return Err(WireError(format!("symbol index {index}, at most {}", MAX_SYMBOLS - 1)));
+                    }
+                    if source.symbols.len() <= index as usize {
+                        source.symbols.resize(index as usize + 1, SymbolId::UNDEFINED);
+                    }
+                    source.symbols[index as usize] = self.add_symbol(table, source, &view);
+                }
             }
             wire::Kind::Message => self.handle_message(source, locals, frame)?,
             wire::Kind::Heartbeat => {
@@ -426,6 +453,32 @@ impl TcpSubscriber {
             }
         }
         Ok(())
+    }
+
+    /// The ID in our table of a symbol of the publisher, added if it is not there; `UNDEFINED` for one of another type,
+    /// a wrong record, or a full table
+    fn add_symbol(&self, table: &SymbolStore, source: &mut Source, view: &wire::SymbolView<'_>) -> SymbolId {
+        let info = table.info();
+        let header = &view.symbol;
+        let refused = if header.type_id != info.id.0 {
+            format!("of another type, version {}, not {info}", header.version)
+        } else if !info.check_received(header.fixed_size, view.record) {
+            "a record whose arrays go past its end".into()
+        } else {
+            match table.intern_received(header.fixed_size, view.record, &mut source.symbol_key) {
+                Ok(id) => return id,
+                Err(full) => full.to_string(),
+            }
+        };
+        if !source.refused_symbol {
+            source.refused_symbol = true;
+            error!(
+                "tcp subscriber {}: symbol {} of publisher {}: {refused}; its messages are dropped, and the next \
+                 refused symbols are not logged",
+                self.name, header.index, source.publisher
+            );
+        }
+        SymbolId::UNDEFINED
     }
 
     fn handle_message(
@@ -454,6 +507,17 @@ impl TcpSubscriber {
             return Ok(());
         }
         let Some(at) = remote.local else { return Ok(()) }; // not one of ours
+        let symbol = match (&self.symbols, view.message.symbol) {
+            (_, wire::NO_SYMBOL) => SymbolId::UNDEFINED,
+            (None, index) => SymbolId(index),
+            (Some(_), index) => match source.symbols.get(index as usize) {
+                Some(&id) if id.is_defined() => id,
+                _ => {
+                    drop(); // its Symbol frame didn't come, or the symbol is not in our table
+                    return Ok(());
+                }
+            },
+        };
         let Started { info, converted, .. } = &mut locals[at];
         let record = view.record;
         if !info.check_received(remote.fixed_size, record) {
@@ -469,9 +533,7 @@ impl TcpSubscriber {
         };
         // SAFETY: a record of the dispatcher's version, aligned to 8: the publisher's record, which check_received()
         // found aligned and whole, read as it is by this version; or its conversion, in a buffer of u64
-        let published = unsafe {
-            self.names[at].publisher.publish(SymbolId(view.message.symbol), RawRecord::from(message))
-        };
+        let published = unsafe { self.names[at].publisher.publish(symbol, RawRecord::from(message)) };
         match published {
             Ok(()) => {
                 self.received.set(self.received.get() + 1);
@@ -490,11 +552,15 @@ impl TcpSubscriber {
     }
 }
 
-/// `tcp subscriber in (127.0.0.1:9000): messages Books, Quotes`
+/// `tcp subscriber in (127.0.0.1:9000): messages Books, Quotes; symbols main`
 impl fmt::Display for TcpSubscriber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names: Vec<&str> = self.names.iter().map(|local| local.name.as_str()).collect();
-        write!(f, "tcp subscriber {} ({}): messages {}", self.name, self.address, names.join(", "))
+        write!(f, "tcp subscriber {} ({}): messages {}", self.name, self.address, names.join(", "))?;
+        match &self.symbols {
+            Some(table) => write!(f, "; symbols {}", table.info().name),
+            None => f.write_str("; symbols as they are"),
+        }
     }
 }
 

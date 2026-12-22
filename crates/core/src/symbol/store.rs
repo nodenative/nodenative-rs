@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
-use super::{SymbolError, SymbolId};
+use super::{SymbolError, SymbolId, SymbolKey};
 use crate::record::{Dim, RawRecord, RecordInfo};
 
 /// `SymbolId::UNDEFINED`, for an entry of the index without symbol
@@ -29,6 +29,7 @@ struct Entry {
 /// takes a mutex, which only the threads that add symbols wait for. A symbol never changes after it got its ID.
 pub struct SymbolStore {
     info: &'static RecordInfo,
+    key: SymbolKey,
     max_dims: Box<[u32]>,
     capacity: u64,
     slot_size: usize,
@@ -54,6 +55,7 @@ struct Probe<'a> {
 impl SymbolStore {
     /// `max_dims` has the capacities of the arrays of each symbol
     pub fn new(info: &'static RecordInfo, capacity: u64, max_dims: &[u32]) -> Result<Self, SymbolError> {
+        let key = info.key.ok_or(SymbolError::NotASymbol(info.name))?;
         if max_dims.len() != info.arrays.len() {
             return Err(SymbolError::MaxDims {
                 name: info.name,
@@ -79,6 +81,7 @@ impl SymbolStore {
             (0..index_size).map(|_| Entry { hash: AtomicU64::new(0), id: AtomicU64::new(EMPTY) }).collect();
         Ok(Self {
             info,
+            key,
             max_dims: max_dims.into(),
             capacity,
             slot_size,
@@ -205,6 +208,56 @@ impl SymbolStore {
         entry.hash.store(hash, Ordering::Relaxed);
         entry.id.store(id, Ordering::Release);
         Ok(SymbolId(id))
+    }
+
+    /// The ID of a symbol of the type of the table that comes from another process, added if there is none.
+    /// [`check_received`](RecordInfo::check_received) of [`info`](Self::info) accepted `record`: a struct of
+    /// `from_size` bytes, maybe of another version, then its arrays. Fields the table's version doesn't have are dropped,
+    /// those `record` doesn't have are 0. The arrays of a new symbol are copied up to the capacities of the table.
+    /// `key` is a buffer for the struct in the table's version. As `internRecord` of the C++ nodenative.
+    pub fn intern_received(
+        &self,
+        from_size: u32,
+        record: &[u8],
+        key: &mut Vec<u64>,
+    ) -> Result<SymbolId, TableFull> {
+        let info = self.info;
+        let size = info.size as usize;
+        key.clear();
+        key.resize(size.div_ceil(8), 0);
+        let key = &mut bytemuck::cast_slice_mut::<u64, u8>(key)[..size];
+        let copied = size.min(from_size as usize);
+        key[..copied].copy_from_slice(&record[..copied]);
+        let key = &*key;
+        let hash = self.key.hash(key);
+        self.intern(
+            key,
+            hash,
+            |raw| self.key.equal(raw.bytes(), key),
+            |slot, len| {
+                // SAFETY: intern() gives the only access to the len bytes of the slot
+                let slot = unsafe { std::slice::from_raw_parts_mut(slot, len) };
+                copy_arrays(info, record, slot);
+            },
+        )
+    }
+}
+
+/// The arrays of a received symbol into its new slot, up to the capacities of the slot. Its elements are 0.
+fn copy_arrays(info: &RecordInfo, record: &[u8], slot: &mut [u8]) {
+    for k in 0..info.arrays.len() {
+        let mut into = info.dim(slot, k);
+        let from = info.dim(record, k);
+        let count = from.count.min(into.capacity) as usize;
+        let copied = from.elem_size.min(into.elem_size) as usize;
+        for i in 0..count {
+            let to = into.offset as usize + i * into.elem_size as usize;
+            let at = from.offset as usize + i * from.elem_size as usize;
+            slot[to..to + copied].copy_from_slice(&record[at..at + copied]);
+        }
+        into.count = count as u32;
+        let at = info.dims_offset as usize + k * size_of::<Dim>();
+        slot[at..at + size_of::<Dim>()].copy_from_slice(bytemuck::bytes_of(&into));
     }
 }
 

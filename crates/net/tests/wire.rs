@@ -36,6 +36,7 @@ fn book() -> RecordInfo {
         arrays: &ARRAYS,
         parent: None,
         identity: None,
+        key: None,
     }
 }
 

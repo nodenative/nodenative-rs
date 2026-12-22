@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier};
 
 use nodenative::{
     Flex, MainSymbol, NameTooLong, Record, RecordId, Symbol, SymbolError, SymbolId, SymbolStore, SymbolTable,
-    TableFull, element, symbol,
+    TableFull, element, message, symbol,
 };
 
 #[symbol("venue", version = 1)]
@@ -226,4 +226,79 @@ fn threads() {
     for (n, id) in ids[0].iter().enumerate() {
         assert_eq!(table.at(*id).name(), format!("S{n}"));
     }
+}
+
+#[message("test.Plain", version = 1)]
+struct PlainMsg {
+    value: u64,
+}
+
+/// What another process sends: the bytes of a symbol, in words as a receive buffer has them
+fn sent<S: Symbol + ?Sized>(symbol: &S) -> Vec<u64> {
+    let bytes = symbol.raw().bytes();
+    let mut words = vec![0u64; bytes.len().div_ceil(8)];
+    bytemuck::cast_slice_mut::<u64, u8>(&mut words)[..bytes.len()].copy_from_slice(bytes);
+    words
+}
+
+#[test]
+fn symbols_from_another_process() {
+    let stocks = table::<Flex<StockSym>>(2, &[2]);
+    let store = stocks.store();
+    let mut key = Vec::new();
+    // A newer version, with more listings than the table has room for
+    let mut aapl = StockV2Sym::boxed(3);
+    aapl.h = name("AAPL");
+    (aapl.currency, aapl.tick_size) = (840, 0.01);
+    for lot_size in 1..=3 {
+        aapl.array_mut(StockV2Sym::LISTINGS).push(Listing { venue: SymbolId(7), lot_size }).unwrap();
+    }
+    let words = sent(&*aapl);
+    let bytes: &[u8] = bytemuck::cast_slice(&words);
+    let from_size = <Flex<StockV2Sym>>::INFO.size;
+    assert!(store.info().check_received(from_size, bytes));
+    let id = store.intern_received(from_size, bytes, &mut key).unwrap();
+    assert_eq!((stocks.at(id).h.name(), stocks.at(id).currency), ("AAPL".into(), 840));
+    let listings = stocks.at(id).array(StockSym::LISTINGS);
+    assert_eq!(
+        listings.iter().map(|listing| listing.lot_size).collect::<Vec<_>>(),
+        [1, 2],
+        "up to the capacity"
+    );
+    assert_eq!(store.info().dim(store.get(id).unwrap().bytes(), 0).capacity, 2, "of the table");
+    assert_eq!(stocks.find(&stock("AAPL", 0)), Some(id), "the same hash as a key of this process");
+    assert_eq!(store.intern_received(from_size, bytes, &mut key), Ok(id), "found");
+
+    // An older version into a newer table: the new field is 0
+    let newer = table::<Flex<StockV2Sym>>(1, &[2]);
+    let mut msft = StockSym::boxed(1);
+    (msft.h, msft.currency) = (name("MSFT"), 978);
+    let words = sent(&*msft);
+    let id = newer
+        .store()
+        .intern_received(<Flex<StockSym>>::INFO.size, bytemuck::cast_slice(&words), &mut key)
+        .unwrap();
+    assert_eq!(
+        (newer.at(id).h.name(), newer.at(id).currency, newer.at(id).tick_size),
+        ("MSFT".into(), 978, 0.0)
+    );
+    assert!(newer.at(id).array(StockV2Sym::LISTINGS).is_empty());
+
+    let words = sent(&*msft);
+    assert_eq!(
+        store.intern_received(<Flex<StockSym>>::INFO.size, bytemuck::cast_slice(&words), &mut key),
+        Ok(SymbolId(1))
+    );
+    msft.h = name("VOD");
+    let words = sent(&*msft);
+    let full = store.intern_received(<Flex<StockSym>>::INFO.size, bytemuck::cast_slice(&words), &mut key);
+    assert_eq!(full, Err(TableFull("equity.Stock")));
+}
+
+#[test]
+fn only_symbol_types_have_tables() {
+    assert_eq!(
+        SymbolStore::new(PlainMsg::INFO, 1, &[]).unwrap_err().to_string(),
+        "test.Plain is not a symbol type: declare it with #[symbol]"
+    );
 }

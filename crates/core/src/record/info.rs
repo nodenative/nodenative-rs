@@ -3,6 +3,7 @@ use std::fmt;
 use bytemuck::{Pod, Zeroable};
 
 use super::convert::convert;
+use crate::symbol::SymbolKey;
 
 /// The most arrays a record can have
 pub const MAX_ARRAYS: usize = 8;
@@ -67,6 +68,8 @@ pub struct RecordInfo {
     pub parent: Option<&'static RecordInfo>,
     /// A symbol: the type whose `Eq` and `Hash` tell symbols apart
     pub identity: Option<RecordId>,
+    /// A symbol: its identity's `Hash` and `Eq`, on bytes
+    pub key: Option<SymbolKey>,
 }
 
 impl RecordInfo {
@@ -83,6 +86,7 @@ impl RecordInfo {
             arrays: &[],
             parent: None,
             identity: None,
+            key: None,
         }
     }
 
@@ -108,8 +112,9 @@ impl RecordInfo {
         self
     }
 
-    pub const fn with_identity(mut self, identity: RecordId) -> Self {
+    pub const fn with_identity(mut self, identity: RecordId, key: SymbolKey) -> Self {
         self.identity = Some(identity);
+        self.key = Some(key);
         self
     }
 

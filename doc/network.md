@@ -31,6 +31,7 @@ nodes:
       capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
+      symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
 ```
 
 The node has a ring of its own (`NodeContext::ring`): each thread that publishes one of its names writes the message
@@ -55,6 +56,7 @@ nodes:
       messages:
         Quotes: md.Quote               # the message names it publishes, and their types
         Book: { type: md.Book, capacities: [64] }   # a version, and the capacities of a type with arrays
+      symbols: equity.Stock            # optional: the symbols it receives go into this table
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
   - type: Strategy
@@ -77,7 +79,28 @@ What it checks:
 - **Sessions**: a publisher that starts again has a new session, so its numbers and names start again.
 
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (a record that is wrong or too large,
-a name without its Name frame, a late one) and those lost; `connected()` and `connections()` give its state.
+a name without its Name frame, a symbol that is not in the table, a late one) and those lost; `connected()` and `connections()` give its state.
+
+## Symbols
+
+A symbol ID is an index in the table of one process: another process has the same symbol at another index, or not at
+all. With `symbols` on both sides, the symbols go with the messages, and each process finds them by their identity:
+
+- The TcpPublisher sends a subscriber the record of a symbol (a Symbol frame) before the first message about it, once
+  per connection. A message for an ID that is not in its table goes without symbol.
+- The TcpSubscriber adds each symbol to its table, or finds it there by its identity, as `get_index` does
+  (`SymbolStore::intern_received`). A symbol already there stays as it is. One of another version is converted: fields
+  that its version doesn't have are 0, those that it has in addition are dropped, arrays are cut to the capacities of
+  the table. It publishes each message with the ID of its symbol in its own table.
+
+What it refuses, and then drops the messages about that symbol: a symbol of another type, a record whose arrays go past
+its end, or one that doesn't fit in a full table. The first refusal of a connection is logged as an error. A message
+whose Symbol frame didn't come is dropped too. Without `symbols` on the TcpSubscriber, the IDs of the publisher are
+published as they are; without on the TcpPublisher, the IDs go as they are.
+
+The identity of a symbol type comes from its Rust type, its `Hash` and `Eq`. For records whose type the code doesn't
+know, `#[symbol]` keeps them in `RecordInfo::key`, as functions of the bytes (`SymbolKey`): the same hash as
+`SymbolTable`.
 
 ## Threads
 
@@ -96,7 +119,7 @@ engine and back (`crates/net/tests/cpp.rs`).
 |---|---|
 | Hello | the session (random, new at each start) and the publisher's name: first on a connection |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
-| Symbol | a symbol: the publisher's index and its record (sent by the C++ publisher with `symbols`) |
+| Symbol | a symbol: the publisher's index, its type, version and record, before the first message about it |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 
@@ -111,6 +134,5 @@ or an unknown kind: the subscriber then disconnects.
 | Atomic counters, read on any thread | `engine.with_node("in", \|node: &TcpSubscriber\| node.gaps())` | The node stays on its thread |
 | `io: libuv`: the thread waits for its sockets | The thread polls them, and waits as its `wait` says | A thread that waits for sockets is next |
 
-Not there yet, refused by the config: `symbols` (symbols sent with their records, and mapped to the local table: the
-indexes go as they are), `conflate` and `conflateAfter`, `latency`, `fullDisruptorReport`; UdpPublisher and
-UdpSubscriber.
+Not there yet, refused by the config: `conflate` and `conflateAfter`, `latency`, `fullDisruptorReport`; UdpPublisher
+and UdpSubscriber.

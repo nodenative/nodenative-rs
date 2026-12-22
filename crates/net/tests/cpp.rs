@@ -1,5 +1,5 @@
 //! A Rust TcpPublisher, a C++ engine that relays its messages (a TcpSubscriber, then a TcpPublisher), and a Rust
-//! TcpSubscriber: both directions between the two versions. Needs the sample engine of the C++ nodenative:
+//! TcpSubscriber: both directions between the two versions, with the symbols of their tables. Needs the sample engine of the C++ nodenative:
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=../nodenative/out/cmake/engine_sample cargo test -p nodenative-net --test cpp -- --ignored
@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes};
-use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolTable, message,
+};
 
 /// `StatusMsg` of samples/engine/nodes.cpp
 #[message("sample.Status", version = 1)]
@@ -24,8 +26,15 @@ struct StatusMsg {
 
 const COUNT: u32 = 10_000;
 
-/// Publishes statuses 1..=COUNT for symbol `up % 7` once the C++ engine is connected
+/// The venue of a status
+fn venue(up: u32) -> MainSymbol {
+    MainSymbol::new(&format!("V{}", up % 7)).unwrap()
+}
+
+/// Adds the venues V0 to V6 to its table, then publishes statuses 1..=COUNT for venue `up % 7` once the C++ engine is
+/// connected
 struct FeedNode {
+    venues: SymbolTable<MainSymbol>,
     sent: Cell<u32>,
     go: Cell<bool>,
     statuses: Publisher<StatusMsg>,
@@ -33,8 +42,17 @@ struct FeedNode {
 
 impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let venues = ctx.symbol_table()?;
+        for up in 0..7 {
+            venues.get_index(&venue(up))?;
+        }
         ctx.poll(Self::poll);
-        Ok(Self { sent: Cell::new(0), go: Cell::new(false), statuses: ctx.publisher("VenueStatus", &[])? })
+        Ok(Self {
+            venues,
+            sent: Cell::new(0),
+            go: Cell::new(false),
+            statuses: ctx.publisher("VenueStatus", &[])?,
+        })
     }
 }
 
@@ -45,28 +63,32 @@ impl FeedNode {
         }
         let up = self.sent.get() + 1;
         self.sent.set(up);
-        self.statuses.publish(SymbolId(u64::from(up % 7)), &StatusMsg { up, _pad0: 0 }).unwrap();
+        let symbol = self.venues.find(&venue(up)).unwrap();
+        self.statuses.publish(symbol, &StatusMsg { up, _pad0: 0 }).unwrap();
         true
     }
 }
 
-/// Counts the statuses, and those out of order or for the wrong symbol
-#[derive(Default)]
+/// Counts the statuses, and those out of order or for the wrong venue. A venue of its own comes first in its table,
+/// so the IDs of the venues are not those of the feed.
 struct CheckNode {
+    venues: SymbolTable<MainSymbol>,
     count: Cell<u32>,
     wrong: Cell<u32>,
 }
 
 impl Node for CheckNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let venues: SymbolTable<MainSymbol> = ctx.symbol_table()?;
+        venues.get_index(&MainSymbol::new("X")?)?;
         ctx.subscribe("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
             let next = node.count.get() + 1;
             node.count.set(next);
-            if status.up != next || symbol != SymbolId(u64::from(next % 7)) {
+            if status.up != next || node.venues.get(symbol) != Some(&venue(next)) || symbol == SymbolId(0) {
                 node.wrong.set(node.wrong.get() + 1);
             }
         })?;
-        Ok(Self::default())
+        Ok(Self { venues, count: Cell::new(0), wrong: Cell::new(0) })
     }
 }
 
@@ -131,9 +153,11 @@ fn through_a_cpp_engine() {
         std::env::var("NODENATIVE_CPP_ENGINE").expect("NODENATIVE_CPP_ENGINE: the C++ engine_sample");
     let mut rust_out = engine(
         "
+symbols: [{ type: main, capacity: 16 }]
 nodes:
   - { type: Feed, name: feed, thread: feed }
-  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [VenueStatus] } }
+  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [VenueStatus], \
+           symbols: main } }
 ",
     );
     let rust_port = rust_out.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
@@ -145,11 +169,12 @@ nodes:
         &config,
         format!(
             "
+symbols: [{{ type: main, capacity: 16 }}]
 nodes:
   - {{ name: in, type: TcpSubscriber, thread: net, params: {{ connect: '127.0.0.1:{rust_port}', messages: \
-             {{ VenueStatus: sample.Status }} }} }}
+             {{ VenueStatus: sample.Status }}, symbols: main }} }}
   - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{cpp_port}', messages: \
-             [VenueStatus] }} }}
+             [VenueStatus], symbols: main }} }}
 "
         ),
     )
@@ -164,9 +189,10 @@ nodes:
     let mut cpp = Cpp { child, folder };
     let mut rust_in = engine(&format!(
         "
+symbols: [{{ type: main, capacity: 16 }}]
 nodes:
   - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{cpp_port}', reconnect: 10ms, \
-         messages: {{ VenueStatus: sample.Status }} }} }}
+         messages: {{ VenueStatus: sample.Status }}, symbols: main }} }}
   - {{ type: Check, name: check, thread: net }}
 "
     ));

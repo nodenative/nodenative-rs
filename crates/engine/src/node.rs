@@ -7,7 +7,7 @@ use std::sync::Arc;
 use nodenative_config::{Kind, Value};
 use nodenative_core::{
     DispatchError, Dispatcher, Message, Publisher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId,
-    SymbolTable,
+    SymbolStore, SymbolTable,
 };
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -335,6 +335,12 @@ impl<N: Node> NodeContext<'_, N> {
     /// The table of a symbol type of the config, or the only one of a type derived from it
     pub fn symbol_table<S: Symbol + ?Sized>(&self) -> NodeResult<SymbolTable<S>> {
         self.local.shared.symbol_table().map_err(Into::into)
+    }
+
+    /// The same by the name of the type, for code that doesn't know the type: its symbols are bytes, e.g. those that
+    /// go to another process
+    pub fn symbol_store(&self, name: &str) -> NodeResult<Arc<SymbolStore>> {
+        self.local.shared.symbol_store(name).map_err(Into::into)
     }
 
     /// Calls a method of the node again and again on its thread, from the end of the start until the stop, e.g. to read

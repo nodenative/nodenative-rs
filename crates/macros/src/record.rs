@@ -162,7 +162,10 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
             }
             info = quote!(#info.with_parent(#parent_info));
         }
-        info = quote!(#info.with_identity(<#ty as ::nodenative::SymbolHeader>::IDENTITY));
+        info = quote!(#info.with_identity(
+            <#ty as ::nodenative::SymbolHeader>::IDENTITY,
+            ::nodenative::SymbolKey::of::<#ty>(),
+        ));
     }
 
     let data = plain_data(&item);
