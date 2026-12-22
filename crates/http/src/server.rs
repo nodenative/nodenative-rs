@@ -26,6 +26,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
+use crate::auth::split_roles;
 use crate::plugin::{HttpPlugin, HttpPlugins, NODE_KEYS, PluginContext, Poller};
 use crate::quic;
 use crate::request::{BoxError, Connection, Outcome, Request, Response, empty};
@@ -172,7 +173,8 @@ impl HttpServer {
         }
         let challenges = match challenges.is_empty() {
             true => None,
-            false => Some(HeaderValue::from_str(&challenges.join(", ")).map_err(|_| {
+            // From bytes: a realm may have UTF-8
+            false => Some(HeaderValue::from_bytes(challenges.join(", ").as_bytes()).map_err(|_| {
                 params.error(format!(
                     "the challenges of the plugins are not a header: {}",
                     challenges.join(", ")
@@ -438,12 +440,7 @@ fn mount(
         Some(value) => {
             let roles: Vec<String> = match &value.kind {
                 Kind::List(items) => items.iter().map(Value::to).collect::<Result<_, _>>()?,
-                _ => value
-                    .to::<String>()?
-                    .split([',', ' ', '\t'])
-                    .filter(|r| !r.is_empty())
-                    .map(Into::into)
-                    .collect(),
+                _ => split_roles(&value.to::<String>()?),
             };
             if roles.is_empty() {
                 let error = "roles: the roles of the users that may use the plugin, \"*\" for any user";

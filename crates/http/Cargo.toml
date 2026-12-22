@@ -38,6 +38,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 h3 = "0.0.9"
 h3-quinn = { version = "0.0.12", default-features = false }
+# The passwords of BasicAuth (PBKDF2), the hashes of tokens (SHA-256), random bytes: the crypto of rustls
+aws-lc-rs = "1.20"
+base64 = "0.23"
+parking_lot.workspace = true
 
 [lints]
 workspace = true

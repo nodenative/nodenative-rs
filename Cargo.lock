@@ -841,6 +841,8 @@ dependencies = [
 name = "nodenative-http"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64",
  "bytemuck",
  "bytes",
  "foldhash",
@@ -856,6 +858,7 @@ dependencies = [
  "nodenative-config",
  "nodenative-core",
  "nodenative-engine",
+ "parking_lot",
  "quinn",
  "rcgen",
  "regex",
