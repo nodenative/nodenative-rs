@@ -35,7 +35,7 @@ impl fmt::Display for TextError {
 
 impl std::error::Error for TextError {}
 
-fn fail<T>(path: &str, reason: impl Into<String>) -> Result<T, TextError> {
+pub(crate) fn fail<T>(path: &str, reason: impl Into<String>) -> Result<T, TextError> {
     Err(TextError { path: path.into(), reason: reason.into() })
 }
 
@@ -85,7 +85,13 @@ fn bytes(size: u32) -> String {
     if size == 1 { "1 byte".into() } else { format!("{size} bytes") }
 }
 
-fn store_int(record: &mut [u8], at: usize, size: u32, value: i64, path: &str) -> Result<(), TextError> {
+pub(crate) fn store_int(
+    record: &mut [u8],
+    at: usize,
+    size: u32,
+    value: i64,
+    path: &str,
+) -> Result<(), TextError> {
     let bits = size * 8;
     if bits < 64 && !(-(1_i64 << (bits - 1))..1_i64 << (bits - 1)).contains(&value) {
         return fail(path, format!("{value} doesn't fit in {}", bytes(size)));
@@ -94,7 +100,13 @@ fn store_int(record: &mut [u8], at: usize, size: u32, value: i64, path: &str) ->
     Ok(())
 }
 
-fn store_uint(record: &mut [u8], at: usize, size: u32, value: u64, path: &str) -> Result<(), TextError> {
+pub(crate) fn store_uint(
+    record: &mut [u8],
+    at: usize,
+    size: u32,
+    value: u64,
+    path: &str,
+) -> Result<(), TextError> {
     if size < 8 && value >> (size * 8) != 0 {
         return fail(path, format!("{value} doesn't fit in {}", bytes(size)));
     }
@@ -102,7 +114,7 @@ fn store_uint(record: &mut [u8], at: usize, size: u32, value: u64, path: &str) -
     Ok(())
 }
 
-fn store_float(record: &mut [u8], at: usize, size: u32, value: f64) {
+pub(crate) fn store_float(record: &mut [u8], at: usize, size: u32, value: f64) {
     if size == 4 {
         record[at..at + 4].copy_from_slice(&(value as f32).to_le_bytes());
     } else {
@@ -110,7 +122,13 @@ fn store_float(record: &mut [u8], at: usize, size: u32, value: f64) {
     }
 }
 
-fn store_text(record: &mut [u8], at: usize, size: u32, text: &str, path: &str) -> Result<(), TextError> {
+pub(crate) fn store_text(
+    record: &mut [u8],
+    at: usize,
+    size: u32,
+    text: &str,
+    path: &str,
+) -> Result<(), TextError> {
     if text.len() > size as usize {
         return fail(path, format!("a text of {} bytes, at most {size}", text.len()));
     }
@@ -120,7 +138,7 @@ fn store_text(record: &mut [u8], at: usize, size: u32, text: &str, path: &str) -
     Ok(())
 }
 
-fn store_nanos(record: &mut [u8], at: usize, nanos: i64) {
+pub(crate) fn store_nanos(record: &mut [u8], at: usize, nanos: i64) {
     record[at..at + 8].copy_from_slice(&nanos.to_le_bytes());
 }
 
@@ -464,7 +482,7 @@ fn parse_integer<T: std::str::FromStr + Default>(text: &str) -> Option<T> {
 }
 
 /// A value from its text, in a CSV cell. An empty text is 0.
-fn parse_scalar(
+pub(crate) fn parse_scalar(
     text: &str,
     field: &Field,
     record: &mut [u8],

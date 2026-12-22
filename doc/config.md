@@ -16,6 +16,7 @@ symbols:
     capacity: 5000                   # number of symbols
     maxDims: { listings: 100 }       # capacities of the arrays of each symbol, by name or as a list: [100]
     version: 2                       # optional: no node may use a newer one
+    table: instruments               # optional: a symbol for each row of a table, see tables.md
 messages:                            # optional: nodes add the names they publish
   - { name: TradingStatus, type: bool }
   - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 } }
