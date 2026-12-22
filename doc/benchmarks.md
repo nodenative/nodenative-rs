@@ -10,6 +10,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
 - [URI templates](#uri-templates): matching the path of an HTTP request
+- [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -435,6 +436,55 @@ smoke run of 1 round on a loaded machine ([2026-12-22-i9-9980HK-uri-template-smo
 load 3.9 to 7.8), the second 5 rounds at load 2.8 to 2.1 ([2026-12-22-i9-9980HK-uri-template.tsv](../bench/results/2026-12-22-i9-9980HK-uri-template.tsv)):
 indicative for the first.
 
+## HTTP round trip
+
+The round trip of a GET to an HttpServer with a StaticFile, in µs: a hyper client on a tokio runtime of one thread
+sends it and reads the whole response, one request at a time on one connection, which stays open. The server is a
+Rust engine, or the C++ sample engine (`out/cmake/engine_sample`) with the same config, in turns:
+[round_trip.rs](../crates/http/benches/round_trip.rs). Both servers have one thread, which sleeps until a request comes.
+
+| Case | Rust fastest | Rust median | Rust p99 | C++ fastest | C++ median | C++ p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| `h1`: HTTP/1.1, a file of 1 KiB | 46.1 | 50.3 | 153.7 | 43.6 | 46.8 | 145.0 |
+| `h1-100k`: a file of 100 KiB | 64.9 | 68.5 | 188.0 | 62.4 | 72.8 | 201.9 |
+| `h1-304`: `If-None-Match` with its tag | 44.2 | 48.2 | 148.6 | 42.3 | 48.5 | 126.9 |
+| `h2c`: HTTP/2 with prior knowledge | 59.4 | 66.1 | 193.1 | 56.1 | 66.3 | 179.8 |
+| `https-h2`: HTTP/2 over TLS | 65.9 | 70.3 | 209.8 | 67.2 | 77.6 | 215.1 |
+
+The medians of 5 rounds of 20000 requests each, 2026-12-22 12:28, nodenative at `c643d0c`, load 2.3 (5 over the 5
+minutes before): indicative. Raw results: [2026-12-22-i9-9980HK-round-trip.tsv](../bench/results/2026-12-22-i9-9980HK-round-trip.tsv).
+
+**The servers answer in about the same time.** The loopback, the wakeups of two sleeping threads and the client take
+most of the 50 µs. Rust is faster with 100 KiB, because hyper sends the head and the shared bytes of the file in one
+`writev`, without a copy, and over TLS. It is 2 to 3 µs slower with a small file, in the fastest round trip of every
+case, and in the median of `h1` in every round (49.6 to 51.2, against 46.6 to 47.3).
+
+Two settings that didn't help ([2026-12-22-i9-9980HK-round-trip-writev.tsv](../bench/results/2026-12-22-i9-9980HK-round-trip-writev.tsv),
+[2026-12-22-i9-9980HK-http-cpu-variants.txt](../bench/results/2026-12-22-i9-9980HK-http-cpu-variants.txt)):
+
+- `writev(false)`, so that hyper copies the body after the head and calls `write`: `h1` 50.9 against 50.3, and
+  `h1-100k` 72.2 against 69.2, for the copy.
+- Without the timers of a request (`responseTimeout`, and the `idleTimeout` of a head), or with a tokio runtime of the
+  current thread: 1 µs of CPU less at most.
+
+### The CPU of a request
+
+[http_cpu.sh](../bench/http_cpu.sh) measures the CPU time of the server process, from `ps`, over 100000 GETs of the
+small file by a Python client ([http_client.py](../bench/http_client.py)), and the allocations of the Rust server.
+"hyper only" is the Rust server whose hyper service answers a fixed response of 1 KiB, without the layer of nodenative:
+the body, the `Request`, the mounts, the routes, the timers and StaticFile. In µs a request, the medians of 3 turns,
+2026-12-22 12:54, load 2.5 to 1.9: [2026-12-22-i9-9980HK-http-cpu-hyper.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu-hyper.tsv).
+
+| Server | User | System | Allocations | Python round trip |
+|---|---:|---:|---:|---:|
+| Rust, hyper only | 8.0 | 10.7 | 6 | 31.2 |
+| Rust | 10.0 | 11.4 | 10 | 34.4 |
+| C++ | 9.9 | 9.6 | | 35.8 |
+
+**hyper and tokio cost less than the C++ server; the layer of nodenative costs 2.7 µs.** Its user time is 2.0 µs, for
+4 allocations and code spread over the layer: no single function stands out in a profile. That layer is what to make
+lighter. A run of its own, before: [2026-12-22-i9-9980HK-http-cpu.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu.tsv).
+
 ## Tokio
 
 The same work with nodenative and with [tokio](https://tokio.rs) 1.55, the async runtime of Rust: an order of 24 bytes
@@ -492,7 +542,11 @@ what make it fast.
 cargo bench                               # Rust only
 bench/compare.sh 7 bench/results/mine.tsv # both: 7 rounds
 BENCHES=ring bench/compare.sh             # only the rings: dispatcher, ring, lvc, symbols, latency
+bench/http_cpu.sh 3 100000                # the CPU of an HTTP request, Rust and C++
 ```
+
+The relay and the HTTP round trip start the C++ sample engine when `NODENATIVE_CPP_ENGINE` names it: see
+[bench/README.md](../bench/README.md#run-them).
 
 `bench/compare.sh` needs the sources of nodenative in `../nodenative`, or `NODENATIVE=folder`, and the headers of
 OpenSSL, `OPENSSL_ROOT_DIR=folder` if it doesn't find them. It refuses to run when the machine is busy: on a laptop,

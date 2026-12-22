@@ -1,0 +1,31 @@
+# full: crates/http/examples/serve; hyper: the same with the service of run_connection answering a fixed 1 KiB response, without Shared::respond. In turns, 1 round of 100000 requests each: full, hyper, full, hyper, full, hyper; the allocations tell them apart (10 full, 6 hyper).
+# load before: { 2.54 2.86 3.27 } at 12:54
+server	round	round_trip	user	system	allocations
+rust	1	34.4	10.0	11.4	10.0
+cpp	1	36.6	10.1	9.6	
+# load after: { 2.61 2.86 3.27 } at 12:54
+# load before: { 2.61 2.86 3.27 } at 12:54
+server	round	round_trip	user	system	allocations
+rust	1	31.0	8.0	10.6	6.0
+cpp	1	38.3	10.5	10.3	
+# load after: { 2.66 2.86 3.27 } at 12:54
+# load before: { 2.66 2.86 3.27 } at 12:54
+server	round	round_trip	user	system	allocations
+rust	1	34.0	10.0	11.3	10.0
+cpp	1	35.0	9.5	9.5	
+# load after: { 2.47 2.81 3.24 } at 12:54
+# load before: { 2.47 2.81 3.24 } at 12:54
+server	round	round_trip	user	system	allocations
+rust	1	31.2	7.9	10.7	6.0
+cpp	1	36.4	10.2	9.7	
+# load after: { 2.32 2.76 3.22 } at 12:54
+# load before: { 2.32 2.76 3.22 } at 12:54
+server	round	round_trip	user	system	allocations
+rust	1	37.7	11.0	12.3	10.0
+cpp	1	35.6	9.9	9.7	
+# load after: { 2.11 2.70 3.19 } at 12:55
+# load before: { 2.11 2.70 3.19 } at 12:55
+server	round	round_trip	user	system	allocations
+rust	1	31.5	8.0	10.8	6.0
+cpp	1	34.4	9.4	9.5	
+# load after: { 1.87 2.62 3.15 } at 12:55

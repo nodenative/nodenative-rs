@@ -3,25 +3,23 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream as StdStream};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{HeaderMap, Method, StatusCode, Version};
-use http_body_util::{BodyExt, Full};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use http::{Method, StatusCode, Version};
+use http_body_util::BodyExt;
 use nodenative::config::parse_yaml;
 use nodenative::http::{
     HttpPlugin, HttpPlugins, HttpServer, Outcome, PluginContext, Principal, Request, Routes, add_nodes,
     add_server, text,
 };
 use nodenative::{Engine, NodeResult, Registry};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use serde::Deserialize;
-use tokio::net::TcpStream;
+
+mod common;
+
+use common::*;
 
 /// Answers `GET /hello/:name` with `{greeting} {name}`, and the user when there is one
 struct Hello {
@@ -226,140 +224,6 @@ impl HttpPlugin for BadRoute {
 }
 
 nodenative::http::register_http_plugin!(Hello, Trace, Answer, Auth, Faulty, BadRoute);
-
-/// What the client got
-#[derive(Debug)]
-struct Reply {
-    status: StatusCode,
-    version: Version,
-    headers: HeaderMap,
-    body: String,
-}
-
-/// The TLS of the client: ALPN, and its own certificate
-#[derive(Clone, Copy)]
-struct Tls<'a> {
-    alpn: &'a [u8],
-    client: Option<&'a str>,
-}
-
-fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap())
-}
-
-/// A connection of the client: HTTP/1.1 or HTTP/2, maybe over TLS
-enum Sender {
-    One(hyper::client::conn::http1::SendRequest<Full<Bytes>>),
-    Two(hyper::client::conn::http2::SendRequest<Full<Bytes>>),
-}
-
-/// Connects; the task ends when the connection closes
-async fn connect(
-    address: SocketAddr,
-    http2: bool,
-    tls: Option<Tls<'_>>,
-) -> Result<(Sender, tokio::task::JoinHandle<()>), String> {
-    let stream = TcpStream::connect(address).await.map_err(|e| e.to_string())?;
-    match tls {
-        None => handshake(TokioIo::new(stream), http2).await,
-        Some(tls) => {
-            let connector = tokio_rustls::TlsConnector::from(client_config(tls));
-            let name = ServerName::try_from("localhost").unwrap();
-            let stream = connector.connect(name, stream).await.map_err(|e| e.to_string())?;
-            let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
-            handshake(TokioIo::new(stream), http2).await
-        }
-    }
-}
-
-async fn handshake<I>(io: I, http2: bool) -> Result<(Sender, tokio::task::JoinHandle<()>), String>
-where
-    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
-{
-    if http2 {
-        let (sender, connection) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok((Sender::Two(sender), tokio::spawn(async move { drop(connection.await) })))
-    } else {
-        let (sender, connection) =
-            hyper::client::conn::http1::handshake(io).await.map_err(|e| e.to_string())?;
-        Ok((Sender::One(sender), tokio::spawn(async move { drop(connection.await) })))
-    }
-}
-
-impl Sender {
-    async fn send(
-        &mut self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: &str,
-    ) -> Result<Reply, String> {
-        let mut request = http::Request::builder().method(method).uri(path).header("host", "localhost");
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let request = request.body(Full::new(Bytes::from(body.to_string()))).unwrap();
-        let response = match self {
-            Sender::One(sender) => sender.send_request(request).await,
-            Sender::Two(sender) => sender.send_request(request).await,
-        }
-        .map_err(|e| e.to_string())?;
-        let (head, body) = response.into_parts();
-        let body = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
-        let body = String::from_utf8(body.to_vec()).unwrap();
-        Ok(Reply { status: head.status, version: head.version, headers: head.headers, body })
-    }
-}
-
-/// One request on a connection of its own
-fn send(
-    address: SocketAddr,
-    http2: bool,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &str,
-) -> Reply {
-    runtime().block_on(async {
-        let (mut sender, _) = connect(address, http2, None).await.unwrap();
-        sender.send(method, path, headers, body).await.unwrap()
-    })
-}
-
-fn get(address: SocketAddr, path: &str) -> Reply {
-    send(address, false, "GET", path, &[], "")
-}
-
-/// Sends text over a plain socket, and reads until the server closes it, or for one second
-fn raw(address: SocketAddr, request: &str) -> String {
-    let mut stream = StdStream::connect(address).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut answer = Vec::new();
-    let _ = stream.read_to_end(&mut answer);
-    String::from_utf8_lossy(&answer).into_owned()
-}
-
-/// An engine with an HttpServer `web` of these params, started
-fn engine(params: &str) -> Engine {
-    let mut registry = Registry::new();
-    add_nodes(&mut registry).unwrap();
-    let mut engine = Engine::new(registry);
-    let config = format!("nodes:\n  - {{ type: HttpServer, name: web, params: {{ {params} }} }}\n");
-    engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
-    engine.start().unwrap();
-    engine
-}
-
-/// The address of the listener `index` of `web`
-fn address(engine: &mut Engine, index: usize) -> SocketAddr {
-    engine.with_node("web", move |server: &HttpServer| server.addresses()[index]).unwrap()
-}
-
-const HTTP: &str = "listeners: [{ http: '127.0.0.1:0' }]";
 
 #[test]
 fn hello_over_http1_and_http2() {
@@ -608,58 +472,6 @@ fn a_port_that_is_taken() {
     assert!(error.contains(&expected), "{error}");
 }
 
-/// The test certificates, made once: `ca.pem` signs `cert.pem` (localhost), `client-ca.pem` signs `client-cert.pem`;
-/// each key is in `x-key.pem`
-fn certificates() -> &'static Path {
-    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| {
-        let folder = std::env::temp_dir().join(format!("nodenative-http-tls-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
-        let authority = |name: &str, file: &str| {
-            let mut params = CertificateParams::new(Vec::new()).unwrap();
-            params.distinguished_name.push(DnType::CommonName, name);
-            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
-            let key = KeyPair::generate().unwrap();
-            write(file, &params.self_signed(&key).unwrap().pem());
-            Issuer::new(params, key)
-        };
-        let leaf = |names: &[&str], issuer: &Issuer<'_, KeyPair>, prefix: &str| {
-            let params =
-                CertificateParams::new(names.iter().map(ToString::to_string).collect::<Vec<_>>()).unwrap();
-            let key = KeyPair::generate().unwrap();
-            write(&format!("{prefix}cert.pem"), &params.signed_by(&key, issuer).unwrap().pem());
-            write(&format!("{prefix}key.pem"), &key.serialize_pem());
-        };
-        leaf(&["localhost"], &authority("test servers", "ca.pem"), "");
-        leaf(&[], &authority("test clients", "client-ca.pem"), "client-");
-        folder
-    })
-}
-
-fn client_config(tls: Tls<'_>) -> Arc<rustls::ClientConfig> {
-    let folder = certificates();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from_pem_file(folder.join("ca.pem")).unwrap()).unwrap();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots);
-    let mut config = match tls.client {
-        Some(prefix) => {
-            let chain =
-                vec![CertificateDer::from_pem_file(folder.join(format!("{prefix}cert.pem"))).unwrap()];
-            let key = PrivateKeyDer::from_pem_file(folder.join(format!("{prefix}key.pem"))).unwrap();
-            builder.with_client_auth_cert(chain, key).unwrap()
-        }
-        None => builder.with_no_client_auth(),
-    };
-    config.alpn_protocols = vec![tls.alpn.to_vec()];
-    Arc::new(config)
-}
-
 fn send_tls(address: SocketAddr, tls: Tls<'_>, path: &str) -> Result<Reply, String> {
     runtime().block_on(async {
         let (mut sender, _) = connect(address, false, Some(tls)).await?;
@@ -713,10 +525,10 @@ fn plugins_and_formats_of_a_registry() {
         plugins.add_format("Leg", "x").unwrap_err().to_string(),
         "URI template \"x\": the format Leg exists already"
     );
-    assert_eq!(plugins.names().collect::<Vec<_>>(), ["Greeter"]);
+    assert_eq!(plugins.names().collect::<Vec<_>>(), ["Greeter", "StaticFile"]);
     assert_eq!(
         HttpPlugins::collect().unwrap().names().collect::<Vec<_>>(),
-        ["Answer", "Auth", "BadRoute", "Faulty", "Hello", "Trace"]
+        ["Answer", "Auth", "BadRoute", "Faulty", "Hello", "StaticFile", "Trace"]
     );
     let mut registry = Registry::new();
     add_server(&mut registry, plugins.clone()).unwrap();
@@ -733,21 +545,6 @@ fn plugins_and_formats_of_a_registry() {
     assert_eq!(get(web, "/legs/LHR-JFK/hello/ann").body, "hello ann");
     assert_eq!(get(web, "/legs/LHR/hello/ann").status, StatusCode::NOT_FOUND);
     engine.stop().unwrap();
-}
-
-/// The error of a config with an HttpServer of these params, and the column of `at` in its line
-fn config_error(params: &str, at: &str) -> (String, String) {
-    let mut registry = Registry::new();
-    add_nodes(&mut registry).unwrap();
-    let mut engine = Engine::new(registry);
-    let config = format!("nodes:\n  - {{ type: HttpServer, name: web, params: {{ {params} }} }}\n");
-    let error = match engine.configure(&parse_yaml(&config, "a.yaml").unwrap()) {
-        Ok(()) => engine.start().map_or_else(|e| e.to_string(), |()| "no error".into()),
-        Err(error) => error.to_string(),
-    };
-    let line = config.lines().nth(1).unwrap();
-    let column = line.find(at).unwrap_or_else(|| panic!("{at} is not in {line}")) + 1;
-    (error, format!("node web, new: a.yaml:2:{column}: "))
 }
 
 #[test]
@@ -831,7 +628,7 @@ fn config_errors() {
     check(
         &format!("{HTTP}, plugins: [{{ type: Nope }}]"),
         "Nope",
-        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, Faulty, Hello, Trace",
+        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, Faulty, Hello, StaticFile, Trace",
     );
     check(
         &format!("{HTTP}, plugins: [{{ type: Hello, path: api }}]"),

@@ -39,8 +39,8 @@ A request that a client sends over TLS with a certificate has it in `Request::pe
 
 The entries of `plugins` run in the order of the config, each for the paths under its `path` (`/` without one): a
 plugin at `/api` gets `/api` and `/api/orders`, not `/apis`. A plugin that answers ends the chain; a request that no
-plugin answers gets 404. So a plugin that finds the users comes first, and the static files of the application come
-last.
+plugin answers gets 404. So a plugin that finds the users comes first, and the static files of the application
+([StaticFile](#staticfile)) come last.
 
 | Key | Default | |
 |---|---|---|
@@ -54,6 +54,33 @@ authenticate in `WWW-Authenticate`; a user without the roles gets 403.
 
 A route that returns an error, or panics, gets 500, and the server logs why. A route that doesn't answer in
 `responseTimeout` gets 503. The other requests of the connection go on.
+
+## StaticFile
+
+The plugin `StaticFile` serves the files of a folder: the pages, scripts and styles of a web application. It reads them
+once, when the node is created, so a request doesn't wait for the disk, and a response shares the bytes of its file.
+
+```yaml
+      plugins:
+        - { type: Api, path: /api }
+        - { type: StaticFile, root: ui, spa: true, cache: 1h }
+```
+
+| Key | Default | |
+|---|---|---|
+| `root` | | The folder, relative to the config file. The files of the folders in it too; a link to a file is read, a link to a folder is not followed. |
+| `index` | `index.html` | The file of a folder: `/docs/` and `/docs` get `/docs/index.html` |
+| `spa` | `false` | A request that accepts `text/html` (a browser's navigation), for a path without file and without `.` in its last segment, gets the index of the root: the routes of a single-page application |
+| `cache` | | The `max-age` of the files, a duration. The index files always get `no-cache`, as every file without `cache`: the browser asks again, and gets 304 when the file didn't change. |
+| `maxSize` | 256 MiB | Of all the files: more fails the start |
+
+It answers `GET` and `HEAD`; other methods, and paths without a file, go to the next plugins. A path is
+percent-decoded: `/a%20b.txt` is the file `a b.txt`. It is looked up as it is, so `..` finds no file.
+
+Every response has an `ETag`, a hash of the content. A request whose `If-None-Match` has it gets 304 without a body.
+`app.js.br` and `app.js.gz` next to `app.js` are sent instead of it to the clients that accept `br` or `gzip`, with
+`Content-Encoding`, `Vary: Accept-Encoding` and a tag of their own. They are also files of their own:
+`/app.js.br` gets them as they are.
 
 ## Writing a plugin
 
@@ -201,4 +228,6 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | `.` of a simple template matches a byte | It matches a character | Paths are UTF-8; the same as the regular expression |
 | The keys of a plugin in `NN_REGISTER_HTTP_PLUGIN` | `ctx.params()` with `deny_unknown_fields` | serde checks them, and their types |
 | `init()`, `onRegisterMsg()` and `close(thread)` of a plugin | None yet | They come with the plugins that publish and subscribe |
-| StaticFile, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, Lvc, Table, Symbols, MsgSubscriber | None yet | They come in the next PRs |
+| A StaticFile response copies its file | It shares the bytes of the file | No copy of a large file for each request |
+| StaticFile serves a file whose name is not UTF-8 | An error at start | Paths are UTF-8 |
+| BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, Lvc, Table, Symbols, MsgSubscriber | None yet | They come in the next PRs |

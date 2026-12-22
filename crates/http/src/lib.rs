@@ -2,12 +2,14 @@
 //! [`Routes`], and the [`UriTemplate`]s of both. See `doc/http.md`.
 //!
 //! A program gets the node type with [`add_nodes`], or with `Registry::collect` if it names this crate
-//! (`use nodenative_http as _;`). The plugin types are those of [`register_http_plugin!`], or of [`add_server`].
+//! (`use nodenative_http as _;`). The plugin types are nodenative's own, [`StaticFile`], and those of [`register_http_plugin!`], or those of
+//! [`add_server`].
 
 mod plugin;
 mod request;
 mod routes;
 mod server;
+mod static_file;
 mod tls;
 mod uri_template;
 
@@ -21,6 +23,7 @@ pub use plugin::{HttpPlugin, HttpPlugins, HttpRegistryError, PluginContext};
 pub use request::{Body, BoxError, IntoOutcome, Outcome, Principal, Request, Response, body, empty, text};
 pub use routes::Routes;
 pub use server::HttpServer;
+pub use static_file::StaticFile;
 pub use uri_template::{End, UriFormats, UriTemplate, UriTemplateError, UriValue};
 
 /// For the macros

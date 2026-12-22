@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 
 use crate::routes::Routes;
 use crate::server::HttpServer;
+use crate::static_file::StaticFile;
 use crate::uri_template::{UriFormats, UriTemplateError};
 
 /// A plugin of an [`HttpServer`], created from an entry of its `plugins` by the type the entry names. It adds its
@@ -158,7 +159,7 @@ inventory::collect!(PluginRegistration);
 
 /// The plugin types an [`HttpServer`] can create, by the name the config gives them, and the formats of its URI
 /// templates
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct HttpPlugins {
     types: BTreeMap<String, Factory>,
     formats: Arc<UriFormats>,
@@ -173,14 +174,22 @@ impl fmt::Debug for HttpPlugins {
     }
 }
 
+impl Default for HttpPlugins {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HttpPlugins {
-    /// Without plugin types or formats
+    /// With the plugin types of nodenative: [`StaticFile`]
     pub fn new() -> Self {
-        Self::default()
+        let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
+        plugins.add_plugin::<StaticFile>("StaticFile").expect("the first plugin type");
+        plugins
     }
 
-    /// The plugin types registered with [`register_http_plugin!`](crate::register_http_plugin) in the crates that are
-    /// linked. Lists every conflict.
+    /// Those of nodenative, and the plugin types registered with [`register_http_plugin!`](crate::register_http_plugin)
+    /// in the crates that are linked. Lists every conflict.
     pub fn collect() -> Result<Self, HttpRegistryError> {
         let mut plugins = Self::new();
         let mut errors = Vec::new();
