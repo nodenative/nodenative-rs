@@ -319,6 +319,25 @@ before and 4.4 after: indicative. Raw results:
 - The 99th percentile is lower in Rust in every case, as the median of the rounds; not in every round (UDP round 1:
   72.0 against 59.4).
 
+### An announcement of the symbols
+
+Every `announce`, a UdpPublisher sends the Symbol frames of all its symbols again. What it costs a UdpSubscriber that
+knows them already, on its thread: 10000 symbols of `MainSymbol` (64 bytes) in 834 datagrams of 1400 bytes, from the
+first read of the socket to the publish of the message after them
+([announce.rs](../crates/net/benches/announce.rs): a gate node holds the thread while the datagrams go into the
+socket). Before, the subscriber looked each symbol up again by its identity (a hash); now an index that has its
+symbol keeps it, for the session. The two builds in turns, 5 rounds of 200 announcements, 2026-12-22, load 2.9:
+[2026-12-22-i9-9980HK-announce.tsv](../bench/results/2026-12-22-i9-9980HK-announce.tsv).
+
+| µs an announcement | Fastest | Median | 99th percentile | ns a symbol |
+|---|---:|---:|---:|---:|
+| Before: a lookup by identity | 1824 | 2143 | 4275 | 214 |
+| After: the index only | 1435 | 1730 | 2987 | 173 |
+
+19% less, in every round. The lookup was 40 ns of the 214 a symbol. The rest is reading the 834 datagrams: 2.1 µs a
+datagram, its `recv()` and its 12 frames together, not measured apart. Messages that come during an announcement wait
+for it: 1.7 ms once a second with 10000 symbols.
+
 ## Tokio
 
 The same work with nodenative and with [tokio](https://tokio.rs) 1.55, the async runtime of Rust: an order of 24 bytes

@@ -122,7 +122,8 @@ ring.
 
 A subscriber that starts later knows nothing of the names and symbols sent before: every `announce`, the publisher
 sends its Hello again, then the Name of every name it sent, and the Symbol of every symbol. Until then, the subscriber
-drops the messages it can't read.
+drops the messages it can't read. A subscriber reads a Symbol frame once per session of its publisher: within a
+session, an index of the publisher keeps its symbol, and the frames that come again cost only their reading.
 
 ## UdpSubscriber
 

@@ -215,7 +215,11 @@ impl Decoder {
                     if source.symbols.len() <= index as usize {
                         source.symbols.resize(index as usize + 1, SymbolId::UNDEFINED);
                     }
-                    source.symbols[index as usize] = self.add_symbol(table, source, &view);
+                    // Within a session an index keeps its symbol: a UDP announcement sends the Symbol frames
+                    // again, and only an index without a symbol yet needs the lookup by identity
+                    if !source.symbols[index as usize].is_defined() {
+                        source.symbols[index as usize] = self.add_symbol(table, source, &view);
+                    }
                 }
             }
             wire::Kind::Message => self.handle_message(source, frame)?,

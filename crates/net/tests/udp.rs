@@ -342,6 +342,42 @@ fn gaps_late_and_wrong_datagrams() {
     b.stop().unwrap();
 }
 
+/// Within a session, an index of the publisher keeps the symbol it had: an announcement sends the Symbol frames again,
+/// and the subscriber reads them once. A new session starts again.
+#[test]
+fn a_symbol_index_keeps_its_symbol_for_the_session() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ", symbols: main"));
+    let to = format!("127.0.0.1:{}", subscriber(&mut b, |node| node.port()));
+    let one = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let send = |session: u64, sequence: u64, name: &str| {
+        let mut out = Vec::new();
+        wire::append_hello(&mut out, session, "one", 0);
+        wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
+        let symbol = MainSymbol::new(name).unwrap();
+        wire::append_symbol(&mut out, 0, MainSymbol::INFO, bytemuck::bytes_of(&symbol));
+        let quote = QuoteV2Msg { seq: sequence, bid: 0, ask: 0 };
+        wire::append_message(&mut out, sequence, 0, 0, bytemuck::bytes_of(&quote), 0);
+        one.send_to(&out, &to).unwrap();
+    };
+    let names = |b: &mut Engine| {
+        let table = b.symbol_table::<MainSymbol>().unwrap();
+        let names: Vec<String> =
+            quotes(b).iter().map(|&(_, symbol, _)| table.at(symbol).name().into()).collect();
+        (names, table.len())
+    };
+    send(7, 1, "AAA");
+    wait_for("the first quote", || counts(&mut b).0 == 1);
+    send(7, 2, "BBB"); // the same session: index 0 is still AAA
+    wait_for("the second quote", || counts(&mut b).0 == 2);
+    assert_eq!(names(&mut b), (vec!["AAA".into(), "AAA".into()], 1));
+    send(8, 1, "BBB"); // a new session
+    wait_for("the third quote", || counts(&mut b).0 == 3);
+    assert_eq!(names(&mut b), (vec!["AAA".into(), "AAA".into(), "BBB".into()], 2));
+    assert_eq!(counts(&mut b), (3, 0, 0, 0));
+    b.stop().unwrap();
+}
+
 /// What a UdpPublisher sends: a Hello first, the Name before the first message of a name, datagrams of whole frames
 /// within `maxDatagram`, the Hello and the Names again every `announce`, and heartbeats when idle
 #[test]

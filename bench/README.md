@@ -11,6 +11,7 @@ The code, the scripts and the results of the benchmarks. What they say is in
 | `symbols` | finding and adding symbols | [symbols.rs](../crates/core/benches/symbols.rs) | [symbols.cpp](cpp/symbols.cpp) | [2026-12-21](results/2026-12-21-i9-9980HK-all.tsv), [SymbolKey](results/2026-12-22-i9-9980HK-symbols-key.tsv) |
 | `latency` | reading the clock, and recording a latency | [latency.rs](../crates/core/benches/latency.rs) | [latency.cpp](cpp/latency.cpp) | [2026-12-22](results/2026-12-22-i9-9980HK-latency.tsv), [the designs](results/2026-12-22-i9-9980HK-latency-designs.txt) |
 | `relay` | a round trip over TCP or UDP through a relay, Rust or C++ | [relay.rs](../crates/net/benches/relay.rs) | the C++ sample engine, configured by relay.rs | [2026-12-22](results/2026-12-22-i9-9980HK-relay.tsv), [symbols](results/2026-12-22-i9-9980HK-relay-symbols.tsv), [symbols and TLS](results/2026-12-22-i9-9980HK-relay-tls.tsv), [UDP](results/2026-12-22-i9-9980HK-relay-udp.tsv) |
+| `announce` | what an announcement of 10000 symbols costs a UdpSubscriber | [announce.rs](../crates/net/benches/announce.rs) | | [2026-12-22](results/2026-12-22-i9-9980HK-announce.tsv) |
 | `tokio` | the dispatcher and the ring against tokio | [tokio.rs](../crates/nodenative/benches/tokio.rs) | | [2026-12-21](results/2026-12-21-i9-9980HK-tokio.tsv) |
 
 Each C++ program has the same cases and the same harness as its Rust one: the same sizes, the same loops, the same
@@ -84,3 +85,5 @@ empty cell: the section of the doc says it.
 | [2026-12-22-i9-9980HK-relay-tls.tsv](results/2026-12-22-i9-9980HK-relay-tls.tsv) | 2026-12-22 03:47 | `7af767d` | 2.5 to 3.8 | [With symbols, and with TLS](../doc/benchmarks.md#with-symbols-and-with-tls), after the fix |
 | [2026-12-22-i9-9980HK-relay-udp-smoke.tsv](results/2026-12-22-i9-9980HK-relay-udp-smoke.tsv) | 2026-12-22 04:17 | `7af767d` | 3.3 to 3.8 | UDP only, before the full run: the same as it |
 | [2026-12-22-i9-9980HK-relay-udp.tsv](results/2026-12-22-i9-9980HK-relay-udp.tsv) | 2026-12-22 04:21 | `engine_sample` of 03:29 (`7af767d`) | 2.9 to 4.4 | [Over UDP](../doc/benchmarks.md#over-udp), with the four cases |
+| [2026-12-22-i9-9980HK-announce-smoke.tsv](results/2026-12-22-i9-9980HK-announce-smoke.tsv) | 2026-12-22 09:52 | | 5.7 | the announcement bench, a first run before the fix |
+| [2026-12-22-i9-9980HK-announce.tsv](results/2026-12-22-i9-9980HK-announce.tsv) | 2026-12-22 09:54 | | 2.9 | [An announcement of the symbols](../doc/benchmarks.md#an-announcement-of-the-symbols): before and after, in turns |
