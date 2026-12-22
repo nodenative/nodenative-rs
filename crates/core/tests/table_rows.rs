@@ -126,7 +126,8 @@ fn wrong(field: &str, cell: Cell<'_>) -> String {
 
 #[test]
 fn cells_into_fields_of_other_types() {
-    let two63 = 2f64.powi(63);
+    // Powers of 2 by casts, not powi: Miri makes powi inexact on purpose
+    let (two63, two64) = (-(i64::MIN as f64), u64::MAX as f64);
     // Booleans
     assert_eq!(one("i32", Cell::Bool(true)).unwrap().i32, 1);
     assert_eq!(one("u64", Cell::Bool(true)).unwrap().u64, 1);
@@ -146,7 +147,7 @@ fn cells_into_fields_of_other_types() {
     assert_eq!(one("ttl", Cell::Int(-5)).unwrap().ttl, -5);
     // Unsigned
     assert_eq!(one("u64", Cell::UInt(u64::MAX)).unwrap().u64, u64::MAX);
-    assert_eq!(one("d", Cell::UInt(u64::MAX)).unwrap().d, 2f64.powi(64));
+    assert_eq!(one("d", Cell::UInt(u64::MAX)).unwrap().d, two64);
     assert_eq!(text(&one("name", Cell::UInt(12_345_678)).unwrap().name), "12345678");
     assert_eq!(one("i32", Cell::UInt(5)).unwrap().i32, 5);
     assert_eq!(one("ttl", Cell::UInt(5)).unwrap().ttl, 5);
@@ -164,7 +165,7 @@ fn cells_into_fields_of_other_types() {
     assert_eq!(wrong("i32", Cell::Float(-two63)), "-9223372036854775808 doesn't fit in 4 bytes");
     assert_eq!(wrong("u16", Cell::Float(-1.0)), "-1 is not an unsigned integer");
     assert_eq!(wrong("i32", Cell::Float(1.5)), "1.5 is not an integer");
-    assert_eq!(wrong("u64", Cell::Float(2f64.powi(64))), "18446744073709551616 is not an integer");
+    assert_eq!(wrong("u64", Cell::Float(two64)), "18446744073709551616 is not an integer");
     assert_eq!(wrong("i32", Cell::Float(f64::NAN)), "nan is not an integer");
     assert_eq!(wrong("time", Cell::Float(1.0)), "1 is not a time");
     assert_eq!(wrong("ttl", Cell::Float(1.5)), "1.5 is not a duration");
