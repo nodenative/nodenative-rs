@@ -347,7 +347,7 @@ every 50 ms, to a UdpSubscriber in another engine of the process; 200000 message
 
 Before, the publisher put the whole announcement into one step: it encoded the 10000 Symbol frames again, sent the 834
 datagrams, and the subscriber read them all before the messages that followed. Now it keeps the Symbol frames it sent,
-and sends them a datagram at a time, at most one every 10 µs, between the messages. C++ sends an announcement at once,
+and sends them a datagram at a time, at most one every `announceGap` (10 µs by default), between the messages. C++ sends an announcement at once,
 as before.
 
 The two builds in turns, 5 rounds, 2026-12-22 10:17, load 2.8 to 3.5 at the start of each run, so indicative: the
@@ -371,7 +371,7 @@ percentile 610 µs); the median of the rounds leaves it out.
 
 Sending a datagram at each step, at most one every 5 µs, or one every 10 µs gave the same within the noise
 ([the smoke runs](../bench/results/2026-12-22-i9-9980HK-announcing-smoke.tsv)): 10 µs keeps a subscriber slower than
-the publisher's `send()` from falling behind, for a compare a step.
+the publisher's `send()` from falling behind, for a compare a step. It is the default of `announceGap`.
 
 ## Tokio
 

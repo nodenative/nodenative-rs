@@ -435,17 +435,20 @@ fn datagrams_announcements_and_heartbeats() {
 }
 
 /// An announcement of many symbols: the Hello and the Names at once, then the Symbols a datagram at a time, at most one
-/// every 10 µs, between the messages, the same frames as the first time; the next one starts once it ended
+/// every `announceGap`, between the messages, the same frames as the first time; the next one starts once it ended
 #[test]
 fn an_announcement_goes_between_the_messages() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     TO_SEND.store(0, Ordering::Release);
-    const SYMBOLS: u64 = 1000;
-    /// Quotes after one for each symbol: one every 50 µs, for 20 ms
+    const SYMBOLS: u64 = 500;
+    /// `announceGap`: the test reads a datagram in less, with ThreadSanitizer too, and its receive buffer holds the
+    /// datagrams of about 15 ms (Linux caps it at `net.core.rmem_max`, 416 KB by default)
+    const GAP: Duration = Duration::from_micros(30);
+    /// Quotes after one for each symbol: one every 150 µs, for 60 ms
     const MORE: u64 = 400;
     /// Datagrams are read for that long after the first quotes: several announcements
     const WINDOW: Duration = Duration::from_millis(60);
-    // Large enough for the datagrams that wait while the test is not running: they come every 10 µs
+    // Large enough for the datagrams that wait while the test is not running
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
     socket.set_recv_buffer_size(4 << 20).unwrap();
     socket.bind(&"127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap().into()).unwrap();
@@ -459,9 +462,10 @@ symbols: [{{ type: main, capacity: {} }}]
 nodes:
   - {{ type: Feed, name: feed, thread: feed, params: {{ table: true, symbols: {SYMBOLS} }} }}
   - {{ type: UdpPublisher, name: out, thread: out, params: {{ address: '{address}', messages: [Quotes, Books], \
-         symbols: main, maxDatagram: 100, announce: 1ms }} }}
+         symbols: main, maxDatagram: 100, announce: 1ms, announceGap: {}us }} }}
 ",
-        2 * SYMBOLS
+        2 * SYMBOLS,
+        GAP.as_micros()
     ));
     // The frames in their order: kind, sequence, and the Symbol index and body
     let mut frames: Vec<(wire::Kind, u64, u64, Vec<u8>)> = Vec::new();
@@ -507,7 +511,7 @@ nodes:
     let quotes = Instant::now();
     let (mut last, mut hellos) = (false, 0);
     receive_until(&mut frames, &mut |frames| {
-        let due = (quotes.elapsed().as_micros() / 50) as u64;
+        let due = (quotes.elapsed().as_micros() / 150) as u64;
         TO_SEND.store(SYMBOLS + due.min(MORE), Ordering::Release);
         last |= message(frames, SYMBOLS + MORE);
         hellos += frames.iter().filter(|frame| frame.0 == wire::Kind::Hello).count();
@@ -533,10 +537,10 @@ nodes:
         between += announcement[from..to].iter().filter(|frame| frame.0 == wire::Kind::Message).count();
     }
     assert!(between > 0, "quotes between the Symbols of {} announcements", hellos.len() - 1);
-    // An announcement: at least 10 µs between its parts, each of whole frames within 100 bytes, or one larger frame
+    // An announcement: at least GAP between its parts, each of whole frames within 100 bytes, or one larger frame
     let sizes = first.iter().map(|(_, body)| size_of::<wire::Header>() + body.len());
     let part = sizes.clone().max().unwrap().max(100);
-    let least = Duration::from_micros(10) * (sizes.sum::<usize>().div_ceil(part) - 1) as u32;
+    let least = GAP * (sizes.sum::<usize>().div_ceil(part) - 1) as u32;
     assert!(
         least * (hellos.len() - 1) as u32 <= elapsed,
         "{} announcements of at least {least:?} in {elapsed:?}",
@@ -679,6 +683,12 @@ fn config_errors() {
             "address: '127.0.0.1:9', messages: [Quotes], maxDatagram: 65508",
             "65508",
             "maxDatagram: at most 65507 bytes",
+        ),
+        (
+            "UdpPublisher",
+            "address: '127.0.0.1:9', messages: [Quotes], announceGap: soon",
+            "soon",
+            "wrong duration soon: expected a number and a unit",
         ),
         (
             "UdpSubscriber",

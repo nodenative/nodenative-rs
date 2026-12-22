@@ -25,9 +25,6 @@ use crate::wire;
 
 /// How often the announcement and the heartbeat are checked
 const CHECK: Duration = Duration::from_millis(1);
-/// An announcement sends a datagram of Symbol frames at most this often, between the messages: a subscriber reads
-/// each before the messages that follow, and doesn't fall behind
-const ANNOUNCE_GAP: Duration = Duration::from_micros(10);
 /// The largest UDP datagram over IPv4
 const MAX_DATAGRAM: usize = 65507;
 
@@ -52,6 +49,8 @@ struct Params {
     ttl: u8,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
     announce: Duration,
+    #[serde(default = "ten_micros", deserialize_with = "duration::deserialize")]
+    announce_gap: Duration,
     #[serde(default = "default_capacity")]
     capacity: usize,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
@@ -60,6 +59,12 @@ struct Params {
 
 fn one_hop() -> u8 {
     1
+}
+
+/// An announcement sends a datagram of Symbol frames at most this often, between the messages: a subscriber reads
+/// each before the messages that follow, and doesn't fall behind
+fn ten_micros() -> Duration {
+    Duration::from_micros(10)
 }
 
 fn default_capacity() -> usize {
@@ -73,8 +78,9 @@ fn default_capacity() -> usize {
 /// messages it lost as a gap in their sequence.
 ///
 /// Every `announce` it sends again its Hello, the Names and the Symbols it sent: a subscriber that starts later, or
-/// lost them, knows the messages that follow. The Symbols go a datagram at a time, between the messages, and the next
-/// announcement starts `announce` after the start of the last one, once that one ended.
+/// lost them, knows the messages that follow. The Symbols go a datagram at a time, at most one every `announceGap`,
+/// between the messages, and the next announcement starts `announce` after the start of the last one, once that one
+/// ended.
 ///
 /// With `latency`, it measures the stage `send`: from the publish of a message to its datagram.
 pub struct UdpPublisher {
@@ -85,6 +91,7 @@ pub struct UdpPublisher {
     max_datagram: usize,
     send_buffer: Option<usize>,
     announce: Duration,
+    announce_gap: Duration,
     heartbeat: Duration,
     symbols: Option<Arc<SymbolStore>>,
     ring: NodeRing,
@@ -114,7 +121,7 @@ impl Node for UdpPublisher {
         let params = params(&info);
         refuse_later(&params, &["recovery", "quic", "fullDisruptorReport", "fullDisruptorInterval"])?;
         let address = address(&params, "address")?;
-        let Params { ttl, announce, capacity, heartbeat, .. } = params.to()?;
+        let Params { ttl, announce, announce_gap, capacity, heartbeat, .. } = params.to()?;
         let max_datagram = bytes(&params, "maxDatagram", MAX_DATAGRAM)?.unwrap_or(1400);
         let send_buffer = bytes(&params, "sendBuffer", i32::MAX as usize)?;
         let interface = interface(&params)?;
@@ -135,6 +142,7 @@ impl Node for UdpPublisher {
             max_datagram,
             send_buffer,
             announce,
+            announce_gap,
             heartbeat,
             symbols,
             ring,
@@ -213,7 +221,7 @@ impl UdpPublisher {
         }
         if running.stream.announcing() && now >= running.next_part {
             running.stream.announce_more(self.max_datagram);
-            running.next_part = now + ANNOUNCE_GAP;
+            running.next_part = now + self.announce_gap;
         }
         let sent = self.flush(running);
         if sent {
