@@ -186,6 +186,9 @@ fn json_errors() {
         (r#"{"i32":null}"#, "i32: null is not an integer"),
         (r#"{"f":true}"#, "f: a boolean is not a number"),
         (r#"{"d":"1"}"#, "d: the text \"1\" is not a number"),
+        // Not a double: an error, not a panic, also where the error writes the number
+        (r#"{"d":1e999}"#, "wrong JSON at 5: a number too large for a double"),
+        (r#"{"i32":-1e999}"#, "wrong JSON at 7: a number too large for a double"),
         (r#"{"name":"123456789"}"#, "name: a text of 9 bytes, at most 8"),
         (r#"{"name":1}"#, "name: 1 is not a text"),
         (r#"{"price":[]}"#, "price: an array is not an object"),
@@ -253,6 +256,8 @@ fn csv() {
         (4, "abc", "f: abc is not a number"),
         (4, "1.", "f: 1. is not a number"),
         (5, "Infinity", "d: Infinity is not a number"),
+        (5, "1e999", "d: 1e999 is not a number"),
+        (4, "-1e309", "f: -1e309 is not a number"),
         (6, "123456789", "name: a text of 9 bytes, at most 8"),
         (8, "x", "time: time x: not a time, e.g. 2025-12-20T10:00:00.123456789Z"),
         (9, "5", "ttl: duration 5: no unit: ns, us, ms, s, m, h, d, w, M, Y"),

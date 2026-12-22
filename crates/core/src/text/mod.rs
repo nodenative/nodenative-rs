@@ -442,15 +442,19 @@ fn split_csv(line: &str) -> Result<Vec<String>, TextError> {
 
 // Reading
 
-/// A number as JSON writes it, `nan`, `inf` or `-inf`; 0 for an empty text
+/// A number as JSON writes it that a double holds, `nan`, `inf` or `-inf`; 0 for an empty text
 fn parse_float(text: &str, path: &str) -> Result<f64, TextError> {
+    let number =
+        || (json::number_end(text.as_bytes(), 0) == Some(text.len())).then(|| Number::of(text).as_f64());
     match text {
         "" => Ok(0.0),
         "nan" => Ok(f64::NAN),
         "inf" => Ok(f64::INFINITY),
         "-inf" => Ok(f64::NEG_INFINITY),
-        _ if json::number_end(text.as_bytes(), 0) == Some(text.len()) => Ok(Number::of(text).as_f64()),
-        _ => fail(path, format!("{text} is not a number")),
+        _ => match number() {
+            Some(value) if value.is_finite() => Ok(value),
+            _ => fail(path, format!("{text} is not a number")),
+        },
     }
 }
 
