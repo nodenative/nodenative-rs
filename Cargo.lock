@@ -216,11 +216,13 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "nodenative"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "nodenative-channel",
  "nodenative-config",
  "nodenative-core",
  "nodenative-engine",
  "serde",
+ "tokio",
  "tracing",
 ]
 
@@ -495,6 +497,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tokio"
+version = "1.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+dependencies = [
+ "pin-project-lite",
 ]
 
 [[package]]

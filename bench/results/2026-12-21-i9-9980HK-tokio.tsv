@@ -1,0 +1,46 @@
+bench	program	case	fastest	median	p99
+tokio	rust-lto	one thread: dispatcher, 1 subscribers	4.06	4.73	7.32
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, 1 by 1 with yield_now	266.29	296.03	375.84
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, channels of 1	319.72	346.67	428.54
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, in bulk	89.68	97.35	136.46
+tokio	rust-lto	one thread: tokio broadcast, 1 tasks, 1 by 1 with yield_now	290.43	307.18	393.66
+tokio	rust-lto	one thread: dispatcher, 4 subscribers	9.26	10.51	10.89
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, 1 by 1 with yield_now	736.83	796.08	865.86
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, channels of 1	797.00	864.71	1076.91
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, in bulk	364.89	393.27	535.92
+tokio	rust-lto	one thread: tokio broadcast, 4 tasks, 1 by 1 with yield_now	631.97	706.78	881.82
+tokio	rust-lto	round trip: ring, spinning	118.79	133.23	160.58
+tokio	rust-lto	round trip: tokio mpsc, runtime of 2 threads	10217.05	11032.63	13421.26
+tokio	rust-lto	round trip: tokio mpsc, 2 runtimes of 1 thread	8394.90	8745.65	10766.02
+tokio	rust-lto	1 to 1: ring, spinning	13.75	17.38	19.70
+tokio	rust-lto	1 to 1: tokio mpsc, 2 runtimes of 1 thread	146.73	157.18	173.53
+tokio	rust-lto	one thread: dispatcher, 1 subscribers	4.61	4.61	6.67
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, 1 by 1 with yield_now	268.58	289.29	328.82
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, channels of 1	312.94	348.33	451.50
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, in bulk	92.65	103.79	108.91
+tokio	rust-lto	one thread: tokio broadcast, 1 tasks, 1 by 1 with yield_now	270.42	294.64	400.08
+tokio	rust-lto	one thread: dispatcher, 4 subscribers	9.37	10.84	13.39
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, 1 by 1 with yield_now	717.89	754.40	1038.67
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, channels of 1	778.37	816.56	1064.25
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, in bulk	371.37	394.51	518.00
+tokio	rust-lto	one thread: tokio broadcast, 4 tasks, 1 by 1 with yield_now	635.84	694.87	868.15
+tokio	rust-lto	round trip: ring, spinning	122.61	135.96	188.19
+tokio	rust-lto	round trip: tokio mpsc, runtime of 2 threads	10436.69	11224.77	12946.85
+tokio	rust-lto	round trip: tokio mpsc, 2 runtimes of 1 thread	8258.80	9196.25	11383.88
+tokio	rust-lto	1 to 1: ring, spinning	15.27	18.77	22.36
+tokio	rust-lto	1 to 1: tokio mpsc, 2 runtimes of 1 thread	152.64	164.75	178.60
+tokio	rust-lto	one thread: dispatcher, 1 subscribers	3.87	4.10	8.54
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, 1 by 1 with yield_now	277.93	315.24	371.45
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, channels of 1	324.51	345.70	460.31
+tokio	rust-lto	one thread: tokio mpsc, 1 tasks, in bulk	89.99	95.49	112.94
+tokio	rust-lto	one thread: tokio broadcast, 1 tasks, 1 by 1 with yield_now	277.06	302.78	316.42
+tokio	rust-lto	one thread: dispatcher, 4 subscribers	8.94	9.34	10.40
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, 1 by 1 with yield_now	733.57	817.41	976.54
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, channels of 1	778.57	852.09	1092.96
+tokio	rust-lto	one thread: tokio mpsc, 4 tasks, in bulk	367.20	428.19	521.22
+tokio	rust-lto	one thread: tokio broadcast, 4 tasks, 1 by 1 with yield_now	633.57	738.13	853.85
+tokio	rust-lto	round trip: ring, spinning	141.64	155.64	177.53
+tokio	rust-lto	round trip: tokio mpsc, runtime of 2 threads	10518.07	11061.05	13197.51
+tokio	rust-lto	round trip: tokio mpsc, 2 runtimes of 1 thread	8101.14	8808.83	10000.81
+tokio	rust-lto	1 to 1: ring, spinning	13.53	15.91	21.11
+tokio	rust-lto	1 to 1: tokio mpsc, 2 runtimes of 1 thread	145.84	155.05	170.95

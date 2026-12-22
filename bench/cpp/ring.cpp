@@ -1,5 +1,8 @@
 // The cost of a frame through the Disruptor of the C++ nodenative: the same cases and the same harness as
 // crates/channel/benches/ring.rs. Built and run by bench/compare.sh ring.
+//
+// With -DNN_RING_SLOTS, the Disruptor uses its ring of slots also for one publisher and one subscriber, instead of its
+// SpscRing: start() with memory of its own takes the slots. See bench/README.md.
 #include <native/util/Disruptor.hpp>
 
 #include <algorithm>
@@ -34,8 +37,19 @@ struct Ring {
     for (int i = 0; i < subscribers; ++i) {
       s.push_back(ring.addSubscriber("s" + std::to_string(i)));
     }
+#ifdef NN_RING_SLOTS
+    memory.reset(static_cast<std::byte *>(std::aligned_alloc(128, (ring.memoryBytes() + 127) / 128 * 128)));
+    ring.start(memory.get());
+#else
     ring.start();
+#endif
   }
+#ifdef NN_RING_SLOTS
+  struct Free {
+    void operator()(std::byte *bytes) const { std::free(bytes); }
+  };
+  std::unique_ptr<std::byte, Free> memory; // before the ring, which uses it until it is gone
+#endif
   Disruptor ring;
   std::vector<Disruptor::Publisher> p;
   std::vector<Disruptor::Subscriber> s;

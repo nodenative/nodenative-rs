@@ -60,8 +60,8 @@ what is done and what the C++ version has that is missing here, and why some thi
 
 ## Performance
 
-The dispatcher, the ring between threads, the LVC and the symbol tables, compared with the C++ version:
-[doc/benchmarks.md](doc/benchmarks.md).
+The dispatcher, the ring between threads, the LVC and the symbol tables, compared with the C++ version and with tokio:
+[doc/benchmarks.md](doc/benchmarks.md). The code and the results are in [bench](bench/README.md).
 
 ## Build
 
