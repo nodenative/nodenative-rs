@@ -1,8 +1,8 @@
 # HTTP server
 
-The `HttpServer` node serves HTTP/1.1 and HTTP/2 from the engine, with plugins that the config mounts at paths. It is in
-the crate `nodenative-http` (the feature `http` of `nodenative`, on by default). It runs on threads of its own, a tokio
-runtime, with hyper: the node's thread doesn't serve requests.
+The `HttpServer` node serves HTTP/1.1, HTTP/2 and HTTP/3 from the engine, with plugins that the config mounts at paths.
+It is in the crate `nodenative-http` (the feature `http` of `nodenative`, on by default). It runs on threads of its own,
+a tokio runtime, with hyper, and quinn and h3 for HTTP/3: the node's thread doesn't serve requests.
 
 ```yaml
 nodes:
@@ -17,6 +17,9 @@ nodes:
           key: key.pem
           clientCa: clients.pem     # optional: asks the clients for a certificate of these authorities
           clientCert: require       # optional, with clientCa: a client without one fails the handshake (request)
+        - h3: 0.0.0.0:8443          # HTTP/3 over QUIC, on a UDP port; the keys of https
+          cert: cert.pem
+          key: key.pem
       idleTimeout: 30s              # a connection without request, or a request head that doesn't end (30s)
       responseTimeout: 60s          # a request without response gets 503 (60s)
       maxBodySize: 1048576          # bytes of a request body; a larger one gets 413 (1 MiB)
@@ -27,13 +30,23 @@ nodes:
 A program gets the node type with `Registry::collect()` if it names the crate (`use nodenative::http as _;`), or adds
 it with `nodenative::http::add_nodes(&mut registry)`.
 
-Every listener is a map with one protocol, `http` or `https`, and its `host:port`: `:8080` listens on every address,
+Every listener is a map with one protocol, `http`, `https` or `h3`, and its `host:port`: `:8080` listens on every address,
 `[::1]:8080` on one of IPv6, and port 0 on a free port, which `HttpServer::addresses()` tells. The node listens from
 `start_publish`, once every node receives, because a request may publish a message. It closes in `pre_stop_publish`:
 it stops accepting, lets the requests that run end (5 s at most), and closes the connections. A port that is taken
 fails the start of the engine.
 
 A request that a client sends over TLS with a certificate has it in `Request::peer_certificates()`.
+
+An `h3` listener serves HTTP/3 over QUIC, on a UDP port: the port of an `https` listener may serve both. QUIC uses
+TLS 1.3. The answers of the `https` listeners tell the clients where it is, with the port of the first
+`h3` listener: `Alt-Svc: h3=":8443"; ma=86400`. Its requests go through the same plugins, with the same limits.
+
+A QUIC connection closes when no request ran for `idleTimeout`, or when the server stops. The server sends GOAWAY, lets
+the requests that run end, and closes once the client has closed, or after about three probe timeouts of QUIC (RFC
+9002): a close drops the data not sent yet. Meanwhile it pings the client every third of `idleTimeout`, so that a long
+request keeps its connection; a client that answers nothing for `idleTimeout` is gone. While the server stops, a
+client that comes is refused at once.
 
 ## Plugins
 
@@ -377,7 +390,9 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | The node's thread is the server's first thread | The server has threads of its own, a tokio runtime | hyper runs on tokio; the threads of the engine stay for the nodes |
 | `setup(router, thread)` on each thread | `routes(self: Arc<Self>, routes)` once | tokio moves the tasks between its threads: a request has no thread of its own |
 | A handler gets the connection and sends the response | A route takes the `Request`, and returns a `Response` or gives the request back | Who owns the request says who answers |
-| `h3` listeners | An error: not there yet | QUIC comes later |
+| HTTP/3 with ngtcp2 and nghttp3, over OpenSSL | quinn and h3, over rustls | Pure Rust, on tokio as hyper, with the TLS of the other listeners |
+| `Alt-Svc` on the answers of TLS, and of HTTP/2 | On the answers of `https` listeners | A client of plain HTTP can't use HTTP/3, which needs TLS |
+| The stop closes the QUIC connections at once | GOAWAY, and the requests that run end | As on HTTP/1.1 and HTTP/2 |
 | Ports from 1 to 65535 | Port 0 for a free one, `addresses()` tells it | Tests run in parallel |
 | `responseTimeout` closes the connection | Answers 503 | The client knows why, and HTTP/2 shares the connection with other requests |
 | `idleTimeout` and `responseTimeout` in whole seconds | Any duration | |
@@ -391,7 +406,7 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | `WebSocket::Accept(connection)`, then `onMessage()` | `WebSocket::accept(&mut request, options, handler)`, then `recv()` in the handler | A loop of `recv()` is plain async Rust, and the handler owns the WebSocket |
 | An HTTP/2 WebSocket is a `GET` for the routes | The same | One route for both versions |
 | A client: `WebSocket::Connect(url)` | None yet | The tests use tokio-tungstenite's client; a node that needs one will add it |
-| WebSockets over HTTP/3 (RFC 9220) | None | No HTTP/3 yet |
+| WebSockets over HTTP/3 (RFC 9220) | Not yet | A WebSocket runs on a connection that hyper upgrades; one on a stream of h3 comes next |
 | An exception in `onMessage` closes with 1011 | A panic of the handler drops the WebSocket: 1000 | The handler is a task: its panic ends it |
 | A body that is not JSON: `the body is the JSON of a message, or an array of them` | The same, with why | `wrong JSON at 2: expected , or ]` tells the client what to fix |
 | An error in an array of one message: no `[0]` | `[0]` whenever the body is an array | As Symbols |

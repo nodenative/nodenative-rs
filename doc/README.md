@@ -22,7 +22,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
-| [HTTP](http.md) | The HttpServer node: HTTP/1.1 and HTTP/2, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON |
+| [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [Config](config.md) | Config files, interpolation, the command line |
 | [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables, latencies and a TCP or UDP relay, in Rust and C++; against tokio |
@@ -52,6 +52,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | Sockets that don't block, connected in the background | [socket2](https://docs.rs/socket2) |
 | TLS, the authorities of the system | [rustls](https://docs.rs/rustls) with aws-lc-rs, [rustls-native-certs](https://docs.rs/rustls-native-certs) |
 | HTTP/1.1 and HTTP/2, its threads | [hyper](https://docs.rs/hyper) and [hyper-util](https://docs.rs/hyper-util), on [tokio](https://docs.rs/tokio), with [tokio-rustls](https://docs.rs/tokio-rustls) |
+| HTTP/3 and QUIC | [quinn](https://docs.rs/quinn) and [h3](https://docs.rs/h3), with [h3-quinn](https://docs.rs/h3-quinn), over rustls |
 | WebSocket frames | [tokio-tungstenite](https://docs.rs/tokio-tungstenite), its handshake left to the server |
 | The JSON of a WebSocket message, its `id` kept as it came | [serde_json](https://docs.rs/serde_json) with `raw_value` |
 | Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
@@ -95,7 +96,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |
 | TCP conflation and UDP recovery; QUIC; threads that wait for sockets | next |
-| HTTP server: HTTP/1.1, HTTP/2, TLS, plugins, routes, roles, URI templates, WebSockets | done, without HTTP/3 |
+| HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done, without WebSockets over HTTP/3 |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |
 | The other plugins of the HTTP server: authentication, MsgSubscriber, tables | next |

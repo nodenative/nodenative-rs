@@ -488,6 +488,22 @@ Two settings that didn't help ([2026-12-22-i9-9980HK-round-trip-writev.tsv](../b
 - Without the timers of a request (`responseTimeout`, and the `idleTimeout` of a head), or with a tokio runtime of the
   current thread: 1 µs of CPU less at most.
 
+### HTTP/3
+
+The same round trip over HTTP/3 (`CASE=h3`): the client is quinn's and h3's, on the same runtime of one thread, and
+the servers listen for `h3` on the port number of their `https` listener. The Rust server is quinn and h3, the C++ one
+ngtcp2 and nghttp3. In µs, the medians of 5 rounds of 20000 requests, 2026-12-22 19:56, nodenative at `549a741` (its
+`engine_sample` built at 17:18), load 6.4 then 5.0: indicative. Raw results:
+[2026-12-22-i9-9980HK-round-trip-h3-smoke.tsv](../bench/results/2026-12-22-i9-9980HK-round-trip-h3-smoke.tsv).
+
+| Case | Rust fastest | Rust median | Rust p99 | C++ fastest | C++ median | C++ p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| `h3`: HTTP/3, a file of 1 KiB | 89.0 | 103.5 | 261.1 | 92.6 | 112.9 | 274.0 |
+
+**The Rust server answers a little faster**: its median is lower in every round (96.7 to 105.8, against 104.9 to
+114.9). The machine was loaded, so these numbers don't compare with those of the table above, taken at 2.3: a run of
+every case at a low load will put HTTP/3 next to HTTP/2.
+
 ### The CPU of a request
 
 [http_cpu.sh](../bench/http_cpu.sh) measures the CPU time of the server process, from `ps`, over 100000 GETs of the

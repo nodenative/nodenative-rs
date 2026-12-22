@@ -5,7 +5,7 @@
 //!
 //! The cases: `h1`, a file of 1 KiB over HTTP/1.1; `h1-100k`, a file of 100 KiB; `h1-304`, the small file with its
 //! `If-None-Match`, which gets 304 without a body; `h2c`, the small file over HTTP/2 with prior knowledge; `https-h2`,
-//! over HTTP/2 and TLS. `CASE=h2c` runs one.
+//! over HTTP/2 and TLS; `h3`, over HTTP/3, whose client is quinn's and h3's. `CASE=h2c` runs one.
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-http --bench round_trip
@@ -39,6 +39,8 @@ const LARGE: usize = 100 * 1024;
 /// A case: the protocol, the file, and what comes back
 struct Case {
     name: &'static str,
+    /// HTTP/3, on the UDP port of the https listener
+    h3: bool,
     http2: bool,
     tls: bool,
     path: &'static str,
@@ -48,12 +50,45 @@ struct Case {
     length: usize,
 }
 
-const CASES: [Case; 5] = [
-    Case { name: "h1", http2: false, tls: false, path: "/app.js", unchanged: false, length: SMALL },
-    Case { name: "h1-100k", http2: false, tls: false, path: "/big.bin", unchanged: false, length: LARGE },
-    Case { name: "h1-304", http2: false, tls: false, path: "/app.js", unchanged: true, length: 0 },
-    Case { name: "h2c", http2: true, tls: false, path: "/app.js", unchanged: false, length: SMALL },
-    Case { name: "https-h2", http2: true, tls: true, path: "/app.js", unchanged: false, length: SMALL },
+const CASES: [Case; 6] = [
+    Case {
+        name: "h1",
+        h3: false,
+        http2: false,
+        tls: false,
+        path: "/app.js",
+        unchanged: false,
+        length: SMALL,
+    },
+    Case {
+        name: "h1-100k",
+        h3: false,
+        http2: false,
+        tls: false,
+        path: "/big.bin",
+        unchanged: false,
+        length: LARGE,
+    },
+    Case { name: "h1-304", h3: false, http2: false, tls: false, path: "/app.js", unchanged: true, length: 0 },
+    Case {
+        name: "h2c",
+        h3: false,
+        http2: true,
+        tls: false,
+        path: "/app.js",
+        unchanged: false,
+        length: SMALL,
+    },
+    Case {
+        name: "https-h2",
+        h3: false,
+        http2: true,
+        tls: true,
+        path: "/app.js",
+        unchanged: false,
+        length: SMALL,
+    },
+    Case { name: "h3", h3: true, http2: false, tls: true, path: "/app.js", unchanged: false, length: SMALL },
 ];
 
 /// The files: a page, a script of 1 KiB and 100 KiB of data
@@ -82,6 +117,9 @@ fn config(root: &Path, http: u16, https: u16) -> String {
       listeners:
         - http: 127.0.0.1:{http}
         - https: 127.0.0.1:{https}
+          cert: {tls}/cert.pem
+          key: {tls}/key.pem
+        - h3: 127.0.0.1:{https}
           cert: {tls}/cert.pem
           key: {tls}/key.pem
       plugins: [{{ type: StaticFile, root: {}, cache: 1h }}]
@@ -171,8 +209,43 @@ async fn get(sender: &mut Sender, request: http::Request<Full<Bytes>>) -> (u16, 
     (head.status.as_u16(), length, etag)
 }
 
+/// A GET over HTTP/3, and its whole response: the status and the length of the body
+async fn get_h3(client: &mut common::H3Client, path: &str) -> (u16, usize) {
+    let uri = format!("https://localhost:{}{path}", client.quic.remote_address().port());
+    let mut stream = client.sender.send_request(http::Request::get(uri).body(()).unwrap()).await.unwrap();
+    stream.finish().await.unwrap();
+    let status = stream.recv_response().await.unwrap().status().as_u16();
+    let mut length = 0;
+    while let Some(chunk) = stream.recv_data().await.unwrap() {
+        length += bytes::Buf::remaining(&chunk);
+    }
+    (status, length)
+}
+
+/// The round trips of HTTP/3, sorted, in ns
+async fn round_h3(address: SocketAddr, case: &Case, server: &Server) -> Vec<u64> {
+    let mut client = common::H3Client::connect(address, None)
+        .await
+        .unwrap_or_else(|e| panic!("{}: {e}; the log of the C++ server:\n{}", case.name, server.log()));
+    let mut trips = Vec::with_capacity(REQUESTS);
+    for i in 0..WARMUP + REQUESTS {
+        let start = Instant::now();
+        let (status, length) = get_h3(&mut client, case.path).await;
+        let trip = start.elapsed().as_nanos() as u64;
+        assert_eq!((status, length), (200, case.length), "{}", case.name);
+        if i >= WARMUP {
+            trips.push(trip);
+        }
+    }
+    trips.sort_unstable();
+    trips
+}
+
 /// The round trips of a case, sorted, in ns
 fn round(runtime: &tokio::runtime::Runtime, address: SocketAddr, case: &Case, server: &Server) -> Vec<u64> {
+    if case.h3 {
+        return runtime.block_on(round_h3(address, case, server));
+    }
     runtime.block_on(async {
         let tls =
             case.tls.then_some(Tls { alpn: if case.http2 { b"h2" } else { b"http/1.1" }, client: None });

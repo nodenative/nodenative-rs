@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{Method, StatusCode, Version};
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, StreamBody};
+use hyper::body::Frame;
 use nodenative::config::parse_yaml;
 use nodenative::http::{
-    HttpPlugin, HttpPlugins, HttpServer, Outcome, PluginContext, Principal, Request, Routes, add_nodes,
+    Body, HttpPlugin, HttpPlugins, HttpServer, Outcome, PluginContext, Principal, Request, Routes, add_nodes,
     add_server, text,
 };
 use nodenative::{Engine, NodeResult, Registry};
@@ -175,7 +176,7 @@ impl HttpPlugin for Auth {
     }
 }
 
-/// Routes that fail, panic, wait, or tell what they got
+/// Routes that fail, panic, wait, tell what they got, or answer with trailers and a header of HTTP/1.1 connections
 struct Faulty;
 
 impl HttpPlugin for Faulty {
@@ -191,6 +192,20 @@ impl HttpPlugin for Faulty {
                 let ms: u64 = request.values().str("ms").unwrap_or("0").parse()?;
                 tokio::time::sleep(Duration::from_millis(ms)).await;
                 Ok::<_, std::num::ParseIntError>(text(StatusCode::OK, "slept"))
+            })?
+            .get("/trailers", |_| async {
+                let mut trailers = http::HeaderMap::new();
+                trailers.insert("x-sum", http::HeaderValue::from_static("42"));
+                let frames = [
+                    Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from("body"))),
+                    Ok(Frame::trailers(trailers)),
+                ];
+                let mut response =
+                    http::Response::new(Body::boxed(StreamBody::new(futures_util::stream::iter(frames))));
+                response
+                    .headers_mut()
+                    .insert(http::header::CONNECTION, http::HeaderValue::from_static("keep-alive"));
+                response
             })?
             .post("/echo", |request: Request| async move {
                 let certificates = request.peer_certificates().map_or(0, <[_]>::len);
@@ -490,17 +505,137 @@ fn stop_closes_the_listeners_and_the_connections() {
 fn a_port_that_is_taken() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();
-    let mut registry = Registry::new();
-    add_nodes(&mut registry).unwrap();
-    let mut engine = Engine::new(registry);
-    let config = format!(
-        "nodes:\n  - {{ type: HttpServer, name: web, params: {{ listeners: [{{ http: '127.0.0.1:{port}' }}] }} }}\n"
-    );
-    engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
-    let error = engine.start().unwrap_err().to_string();
-    let column = config.lines().nth(1).unwrap().find("{ http").unwrap() + 1;
-    let expected = format!("a.yaml:2:{column}: cannot listen for http on 127.0.0.1:{port}: ");
-    assert!(error.contains(&expected), "{error}");
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_port = udp.local_addr().unwrap().port();
+    for (protocol, port, more) in
+        [("http", port, String::new()), ("h3", udp_port, format!(", {}", tls_files()))]
+    {
+        let mut registry = Registry::new();
+        add_nodes(&mut registry).unwrap();
+        let mut engine = Engine::new(registry);
+        let config = format!(
+            "nodes:\n  - {{ type: HttpServer, name: web, params: {{ listeners: [{{ {protocol}: '127.0.0.1:{port}'{more} }}] }} }}\n"
+        );
+        engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
+        let error = engine.start().unwrap_err().to_string();
+        let column = config.lines().nth(1).unwrap().find(&format!("{{ {protocol}")).unwrap() + 1;
+        let expected = format!("a.yaml:2:{column}: cannot listen for {protocol} on 127.0.0.1:{port}: ");
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
+/// HTTP/3: the same plugins and limits as the other versions; the https answers tell where it is (Alt-Svc)
+#[test]
+fn http3() {
+    let (files, folder) = (tls_files(), certificates().display().to_string());
+    // https and h3 on one port number, as in C++: TCP and UDP
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut engine = engine(&format!(
+        "maxBodySize: 100, responseTimeout: 300ms, listeners: [{{ h3: '127.0.0.1:{port}', {files} }}, {{ https: \
+         '127.0.0.1:{port}', {files} }}, {{ http: '127.0.0.1:0' }}, {{ h3: '127.0.0.1:0', {files}, clientCa: \
+         '{folder}/client-ca.pem', clientCert: require }}], plugins: [{{ type: Hello }}, {{ type: Faulty }}]"
+    ));
+    let [h3, https, http, requiring] = [0, 1, 2, 3].map(|index| address(&mut engine, index));
+    runtime().block_on(async {
+        // The requests of one connection
+        let mut client = H3Client::connect(h3, None).await.unwrap();
+        let reply = client.send("GET", "/hello/ann", &[], "").await.unwrap();
+        assert_eq!(
+            (reply.status, reply.version, reply.body.as_str()),
+            (StatusCode::OK, Version::HTTP_3, "hello ann")
+        );
+        assert_eq!(reply.headers["content-length"], "9");
+        assert!(!reply.headers.contains_key("alt-svc"));
+        let reply = client.send("POST", "/echo?a=1", &[], "hi").await.unwrap();
+        assert_eq!(reply.body, "2 bytes, secure true, 0 certificates, from loopback true, query a=1: hi");
+        let status = async |client: &mut H3Client, method, path, headers: &[(&str, &str)], body| {
+            client.send(method, path, headers, body).await.unwrap().status
+        };
+        assert_eq!(status(&mut client, "GET", "/fail", &[], "").await, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status(&mut client, "GET", "/panic", &[], "").await, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status(&mut client, "GET", "/sleep/1000", &[], "").await, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(status(&mut client, "GET", "/nothing", &[], "").await, StatusCode::NOT_FOUND);
+        // Over maxBodySize: told by its length, or found while it is read
+        let large = "x".repeat(101);
+        assert_eq!(status(&mut client, "POST", "/echo", &[], &large).await, StatusCode::PAYLOAD_TOO_LARGE);
+        let length = [("content-length", "1000")];
+        assert_eq!(status(&mut client, "POST", "/echo", &length, "").await, StatusCode::PAYLOAD_TOO_LARGE);
+        let reply = client.send("POST", "/echo", &[], &"x".repeat(100)).await.unwrap();
+        assert!(reply.body.starts_with("100 bytes"), "{}", reply.body);
+        // Trailers; no header of HTTP/1.1 connections, which HTTP/3 refuses
+        let reply = client.send("GET", "/trailers", &[], "").await.unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (StatusCode::OK, "body"));
+        assert!(!reply.headers.contains_key("connection"));
+        assert_eq!(
+            client.trailers.as_ref().map(|trailers| &trailers["x-sum"]),
+            Some(&http::HeaderValue::from_static("42"))
+        );
+
+        // A client certificate that the listener requires
+        let mut client = H3Client::connect(requiring, Some("client-")).await.unwrap();
+        let reply = client.send("POST", "/echo", &[], "hi").await.unwrap();
+        assert_eq!(reply.body, "2 bytes, secure true, 1 certificates, from loopback true, query none: hi");
+        let without =
+            async { H3Client::connect(requiring, None).await?.send("GET", "/hello/a", &[], "").await };
+        assert!(without.await.is_err());
+    });
+    // Where HTTP/3 is: in the https answers only
+    let alt_svc = format!("h3=\":{}\"; ma=86400", h3.port());
+    for alpn in [&b"h2"[..], b"http/1.1"] {
+        let reply = send_tls(https, Tls { alpn, client: None }, "/echo").unwrap();
+        assert_eq!(reply.headers["alt-svc"], alt_svc.as_str());
+    }
+    assert!(!send(http, false, "GET", "/hello/a", &[], "").headers.contains_key("alt-svc"));
+    engine.stop().unwrap();
+}
+
+/// An HTTP/3 connection closes when no request ran for idleTimeout, not while one runs; the stop lets the requests
+/// end, and closes the connections
+#[test]
+fn http3_idle_connections_and_the_stop() {
+    let mut engine = engine(&format!(
+        "idleTimeout: 300ms, listeners: [{{ h3: '127.0.0.1:0', {} }}], plugins: [{{ type: Faulty }}]",
+        tls_files()
+    ));
+    let h3 = address(&mut engine, 0);
+    let (idle, mut open, running) = runtime().block_on(async {
+        // A request longer than idleTimeout
+        let mut client = H3Client::connect(h3, None).await.unwrap();
+        assert_eq!(client.send("GET", "/sleep/700", &[], "").await.unwrap().body, "slept");
+        assert_eq!(client.send("GET", "/sleep/0", &[], "").await.unwrap().body, "slept");
+        // Then nothing: closed
+        let closed = tokio::time::timeout(Duration::from_secs(3), &mut client.driver).await;
+        assert!(closed.is_ok(), "closed when idle");
+        let start = Instant::now();
+        assert!(client.send("GET", "/sleep/0", &[], "").await.is_err());
+        // A connection that is idle, and one with a request that runs while the server stops
+        let idle = H3Client::connect(h3, None).await.unwrap();
+        let mut open = H3Client::connect(h3, None).await.unwrap();
+        let mut busy = H3Client::connect(h3, None).await.unwrap();
+        let running = tokio::spawn(async move { busy.send("GET", "/sleep/400", &[], "").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(open.send("GET", "/sleep/0", &[], "").await.unwrap().body, "slept");
+        (idle, open, running)
+    });
+    // A client that comes while the server stops is refused at once
+    let late = runtime().spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout(Duration::from_secs(1), H3Client::connect(h3, None))
+            .await
+            .map(|connected| connected.is_ok())
+    });
+    let start = Instant::now();
+    engine.stop().unwrap();
+    let stopped = start.elapsed();
+    assert!(stopped > Duration::from_millis(200) && stopped < Duration::from_secs(2), "{stopped:?}");
+    runtime().block_on(async {
+        assert_eq!(late.await.unwrap(), Ok(false), "refused, not waiting");
+        assert_eq!(running.await.unwrap().unwrap().body, "slept");
+        assert!(open.send("GET", "/sleep/0", &[], "").await.is_err());
+        let closed = tokio::time::timeout(Duration::from_secs(1), idle.driver).await;
+        assert!(closed.is_ok(), "closed by the stop");
+    });
 }
 
 fn send_tls(address: SocketAddr, tls: Tls<'_>, path: &str) -> Result<Reply, String> {
@@ -602,7 +737,7 @@ fn config_errors() {
         let (error, place) = config_error(params, at);
         assert!(error.starts_with(&format!("{place}{message}")), "{params}: {error}");
     };
-    let needs = "an HttpServer needs listeners: a list of {http: host:port} or {https: host:port, ...}";
+    let needs = "an HttpServer needs listeners: a list of {http: host:port}, {https: ...} or {h3: ...}";
     check("threads: 1", "{ threads", needs);
     check("listeners: []", "[]", needs);
     check("listeners: { http: ':80' }", "{ http", needs);
@@ -625,7 +760,7 @@ fn config_errors() {
         "':443'",
         "a listener has one protocol: http, https or h3",
     );
-    check("listeners: [{ h3: ':443' }]", "':443'", "h3 is not there yet: use https");
+    check("listeners: [{ h3: ':443' }]", "{ h3", "a listener of h3 needs cert and key");
     check("listeners: [{ cert: c.pem }]", "{ cert", "a listener needs http, https or h3: host:port");
     check(
         "listeners: [ ':80' ]",

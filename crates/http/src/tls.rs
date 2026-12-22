@@ -19,8 +19,9 @@ pub(crate) struct TlsFiles<'a> {
     pub client_ca: Option<(&'a Value, bool)>,
 }
 
-/// The config of rustls of a listener: HTTP/2 or HTTP/1.1, chosen by ALPN
-pub(crate) fn server_config(files: &TlsFiles<'_>) -> Result<Arc<ServerConfig>, ConfigError> {
+/// The config of rustls of a listener: for https HTTP/2 or HTTP/1.1, chosen by ALPN; for h3 HTTP/3, whose QUIC uses
+/// TLS 1.3
+pub(crate) fn server_config(files: &TlsFiles<'_>, h3: bool) -> Result<Arc<ServerConfig>, ConfigError> {
     let chain = certificates(files.cert)?;
     let key = file(files.key, |path| PrivateKeyDer::from_pem_file(path).map_err(|e| e.to_string()))?;
     let builder = ServerConfig::builder_with_provider(provider())
@@ -41,7 +42,10 @@ pub(crate) fn server_config(files: &TlsFiles<'_>) -> Result<Arc<ServerConfig>, C
     };
     let mut config =
         builder.with_single_cert(chain, key).map_err(|e| files.cert.error(format!("cert and key: {e}")))?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = match h3 {
+        true => vec![b"h3".to_vec()],
+        false => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+    };
     Ok(Arc::new(config))
 }
 

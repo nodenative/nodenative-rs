@@ -1,4 +1,4 @@
-//! The [`HttpServer`] node: HTTP/1.1 and HTTP/2, with plugins that the config mounts at paths ([`HttpPlugin`]), their
+//! The [`HttpServer`] node: HTTP/1.1, HTTP/2 and HTTP/3, with plugins that the config mounts at paths ([`HttpPlugin`]), their
 //! [`Routes`], and the [`UriTemplate`]s of both. See `doc/http.md`.
 //!
 //! A program gets the node type with [`add_nodes`], or with `Registry::collect` if it names this crate
@@ -8,6 +8,7 @@
 mod json;
 mod messages;
 mod plugin;
+mod quic;
 mod request;
 mod routes;
 mod server;
