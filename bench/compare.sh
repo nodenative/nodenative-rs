@@ -3,7 +3,7 @@
 #
 #   bench/compare.sh [ROUNDS] [RESULTS.tsv]
 #
-# BENCHES chooses them: "dispatcher ring lvc symbols" without. NODENATIVE is the folder of the C++ sources, ../nodenative
+# BENCHES chooses them: "dispatcher ring lvc symbols" without, latency too. NODENATIVE is the folder of the C++ sources, ../nodenative
 # without. Builds four programs for each, and runs them in turns, so that a change of the machine's speed hits all of
 # them. Prints the median of the rounds' medians, in nanoseconds for one operation. Refuses a busy machine: it gives
 # wrong numbers. FORCE=1 runs anyway. CASE=text runs only the cases with the text.
@@ -27,6 +27,7 @@ sources() {
   lvc) echo "$cpp/src/util/LastValueCache.cpp $cpp/src/util/Endpoints.cpp $cpp/src/util/SpscRing.cpp" ;;
   symbols) echo "$cpp/src/engine/Symbol.cpp $cpp/src/engine/Record.cpp $cpp/src/engine/SharedMemory.cpp \
     $cpp/src/util/MappedFile.cpp" ;;
+  latency) echo "$cpp/src/util/LatencyReporter.cpp $cpp/src/util/CpuTicks.cpp $cpp/src/util/NanoTime.cpp" ;;
   *) echo "unknown benchmark $1" >&2 && exit 2 ;;
   esac
 }
@@ -34,7 +35,7 @@ package() {
   case $1 in
   dispatcher) echo nodenative ;;
   ring | lvc) echo nodenative-channel ;;
-  symbols) echo nodenative-core ;;
+  symbols | latency) echo nodenative-core ;;
   esac
 }
 

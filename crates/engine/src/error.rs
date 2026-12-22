@@ -44,6 +44,8 @@ pub enum EngineError {
     Disruptor { disruptor: String, reason: String },
     #[error("lvc {lvc}: {reason}")]
     Lvc { lvc: String, reason: String },
+    #[error("latency: {0}")]
+    Latency(String),
     #[error("the ring of node {node}: {reason}")]
     Ring { node: String, reason: String },
     #[error("node {node} reads {message} from an LVC: {reason}")]

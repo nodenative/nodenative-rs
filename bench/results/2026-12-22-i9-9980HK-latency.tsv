@@ -1,0 +1,121 @@
+bench	program	case	fastest	median	p99
+latency	cpp-lto	read the cpu ticks	5.57	5.64	7.37
+latency	cpp-lto	read the monotonic clock	32.99	35.23	48.21
+latency	cpp-lto	record	3.06	3.36	6.69
+latency	cpp-lto	record, collect every 1 ms	3.12	3.28	4.58
+latency	cpp-lto	record nanos	2.04	2.09	4.42
+latency	cpp-lto	record since cpu ticks	11.36	12.41	22.68
+latency	rust	read the cpu ticks	5.33	5.78	6.90
+latency	rust	read the monotonic clock	30.07	31.16	41.64
+latency	rust	record	3.04	3.28	3.55
+latency	rust	record, collect every 1 ms	2.97	3.27	5.77
+latency	rust	record nanos	2.40	2.45	3.39
+latency	rust	record since cpu ticks	10.88	11.33	16.36
+latency	rust-lto	read the cpu ticks	5.33	5.33	9.93
+latency	rust-lto	read the monotonic clock	29.22	32.90	52.70
+latency	rust-lto	record	3.73	3.92	5.09
+latency	rust-lto	record, collect every 1 ms	3.23	3.56	5.31
+latency	rust-lto	record nanos	1.83	1.87	3.39
+latency	rust-lto	record since cpu ticks	11.44	12.54	17.69
+latency	cpp	read the cpu ticks	5.45	5.64	9.33
+latency	cpp	read the monotonic clock	34.49	38.51	51.52
+latency	cpp	record	3.23	3.54	5.56
+latency	cpp	record, collect every 1 ms	3.44	3.62	4.69
+latency	cpp	record nanos	2.62	2.66	4.69
+latency	cpp	record since cpu ticks	11.40	12.36	21.61
+latency	rust	read the cpu ticks	5.57	5.77	7.76
+latency	rust	read the monotonic clock	31.64	34.66	49.07
+latency	rust	record	3.16	3.26	6.12
+latency	rust	record, collect every 1 ms	2.98	3.88	7.28
+latency	rust	record nanos	2.47	2.65	4.61
+latency	rust	record since cpu ticks	11.12	12.17	16.31
+latency	rust-lto	read the cpu ticks	5.45	5.63	9.24
+latency	rust-lto	read the monotonic clock	29.92	33.37	45.75
+latency	rust-lto	record	3.51	3.76	5.52
+latency	rust-lto	record, collect every 1 ms	3.11	3.74	7.72
+latency	rust-lto	record nanos	1.80	2.24	4.75
+latency	rust-lto	record since cpu ticks	11.44	12.46	20.40
+latency	cpp	read the cpu ticks	5.22	5.50	7.84
+latency	cpp	read the monotonic clock	32.33	34.52	42.76
+latency	cpp	record	3.01	3.14	6.14
+latency	cpp	record, collect every 1 ms	3.04	3.42	4.91
+latency	cpp	record nanos	1.96	1.97	2.48
+latency	cpp	record since cpu ticks	10.65	11.35	19.05
+latency	cpp-lto	read the cpu ticks	5.45	5.64	10.63
+latency	cpp-lto	read the monotonic clock	32.73	36.34	57.62
+latency	cpp-lto	record	3.11	3.39	4.20
+latency	cpp-lto	record, collect every 1 ms	3.27	3.36	3.58
+latency	cpp-lto	record nanos	1.89	1.98	3.37
+latency	cpp-lto	record since cpu ticks	10.65	11.54	18.66
+latency	rust-lto	read the cpu ticks	5.57	5.75	10.15
+latency	rust-lto	read the monotonic clock	28.61	31.23	42.69
+latency	rust-lto	record	3.05	3.74	6.26
+latency	rust-lto	record, collect every 1 ms	3.16	3.49	5.14
+latency	rust-lto	record nanos	1.83	1.84	3.46
+latency	rust-lto	record since cpu ticks	11.47	12.07	20.33
+latency	cpp	read the cpu ticks	5.22	5.61	11.41
+latency	cpp	read the monotonic clock	32.36	34.57	55.90
+latency	cpp	record	3.16	3.33	5.38
+latency	cpp	record, collect every 1 ms	3.13	3.17	5.41
+latency	cpp	record nanos	1.92	2.05	2.45
+latency	cpp	record since cpu ticks	10.88	11.25	18.09
+latency	cpp-lto	read the cpu ticks	5.33	5.39	8.72
+latency	cpp-lto	read the monotonic clock	32.90	35.84	53.86
+latency	cpp-lto	record	3.00	3.07	6.32
+latency	cpp-lto	record, collect every 1 ms	2.97	4.02	7.62
+latency	cpp-lto	record nanos	2.17	2.18	2.73
+latency	cpp-lto	record since cpu ticks	10.88	11.38	15.82
+latency	rust	read the cpu ticks	5.22	5.51	8.12
+latency	rust	read the monotonic clock	29.77	31.38	40.99
+latency	rust	record	2.98	3.18	7.53
+latency	rust	record, collect every 1 ms	3.10	3.34	3.77
+latency	rust	record nanos	2.30	2.40	4.51
+latency	rust	record since cpu ticks	11.11	11.37	16.65
+latency	cpp	read the cpu ticks	5.33	5.39	8.67
+latency	cpp	read the monotonic clock	32.96	37.24	60.51
+latency	cpp	record	3.15	3.17	5.79
+latency	cpp	record, collect every 1 ms	3.13	3.17	5.73
+latency	cpp	record nanos	2.00	2.01	3.52
+latency	cpp	record since cpu ticks	10.88	11.28	18.38
+latency	cpp-lto	read the cpu ticks	5.33	5.51	8.27
+latency	cpp-lto	read the monotonic clock	32.26	34.32	48.63
+latency	cpp-lto	record	3.09	3.34	5.10
+latency	cpp-lto	record, collect every 1 ms	3.13	3.18	6.61
+latency	cpp-lto	record nanos	2.06	2.45	3.26
+latency	cpp-lto	record since cpu ticks	10.88	12.17	16.25
+latency	rust	read the cpu ticks	5.33	5.65	12.47
+latency	rust	read the monotonic clock	29.65	31.88	49.72
+latency	rust	record	2.97	3.18	3.86
+latency	rust	record, collect every 1 ms	3.03	3.17	5.83
+latency	rust	record nanos	2.35	2.40	3.19
+latency	rust	record since cpu ticks	10.88	11.09	17.71
+latency	rust-lto	read the cpu ticks	5.33	5.33	8.58
+latency	rust-lto	read the monotonic clock	28.61	30.38	50.15
+latency	rust-lto	record	3.04	3.41	5.89
+latency	rust-lto	record, collect every 1 ms	3.03	3.07	7.54
+latency	rust-lto	record nanos	1.82	1.82	2.32
+latency	rust-lto	record since cpu ticks	10.96	12.53	22.68
+latency	cpp-lto	read the cpu ticks	5.22	5.30	8.41
+latency	cpp-lto	read the monotonic clock	32.26	34.69	48.79
+latency	cpp-lto	record	3.14	3.28	3.57
+latency	cpp-lto	record, collect every 1 ms	3.19	3.30	3.51
+latency	cpp-lto	record nanos	1.88	1.97	3.32
+latency	cpp-lto	record since cpu ticks	10.65	11.16	19.13
+latency	rust	read the cpu ticks	5.33	5.63	8.59
+latency	rust	read the monotonic clock	30.28	33.01	53.67
+latency	rust	record	3.04	3.06	5.33
+latency	rust	record, collect every 1 ms	3.16	3.25	4.97
+latency	rust	record nanos	2.35	2.53	4.46
+latency	rust	record since cpu ticks	10.65	11.22	15.65
+latency	rust-lto	read the cpu ticks	5.22	5.30	8.36
+latency	rust-lto	read the monotonic clock	29.22	31.34	43.51
+latency	rust-lto	record	3.11	3.18	4.69
+latency	rust-lto	record, collect every 1 ms	3.10	3.24	4.71
+latency	rust-lto	record nanos	1.76	1.84	3.21
+latency	rust-lto	record since cpu ticks	10.96	12.20	22.21
+latency	cpp	read the cpu ticks	5.45	5.97	8.20
+latency	cpp	read the monotonic clock	32.27	35.17	54.64
+latency	cpp	record	3.67	3.85	4.87
+latency	cpp	record, collect every 1 ms	3.16	3.65	8.11
+latency	cpp	record nanos	1.99	2.00	3.90
+latency	cpp	record since cpu ticks	11.11	11.87	19.28

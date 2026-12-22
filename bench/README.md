@@ -9,6 +9,7 @@ The code, the scripts and the results of the benchmarks. What they say is in
 | `ring` | a frame between threads through a Disruptor | [ring.rs](../crates/channel/benches/ring.rs) | [ring.cpp](cpp/ring.cpp) | [2026-12-21](results/2026-12-21-i9-9980HK-all.tsv) |
 | `lvc` | writes and reads of a last value cache | [lvc.rs](../crates/channel/benches/lvc.rs) | [lvc.cpp](cpp/lvc.cpp) | [2026-12-22](results/2026-12-22-i9-9980HK-lvc-read.tsv); [before nodenative PR 14](results/2026-12-21-i9-9980HK-lvc.tsv), [before the Rust read by index](results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv) |
 | `symbols` | finding and adding symbols | [symbols.rs](../crates/core/benches/symbols.rs) | [symbols.cpp](cpp/symbols.cpp) | [2026-12-21](results/2026-12-21-i9-9980HK-all.tsv), [SymbolKey](results/2026-12-22-i9-9980HK-symbols-key.tsv) |
+| `latency` | reading the clock, and recording a latency | [latency.rs](../crates/core/benches/latency.rs) | [latency.cpp](cpp/latency.cpp) | [2026-12-22](results/2026-12-22-i9-9980HK-latency.tsv), [the designs](results/2026-12-22-i9-9980HK-latency-designs.txt) |
 | `relay` | a round trip over TCP through a relay, Rust or C++ | [relay.rs](../crates/net/benches/relay.rs) | the C++ sample engine, configured by relay.rs | [2026-12-22](results/2026-12-22-i9-9980HK-relay.tsv), [symbols](results/2026-12-22-i9-9980HK-relay-symbols.tsv) |
 | `tokio` | the dispatcher and the ring against tokio | [tokio.rs](../crates/nodenative/benches/tokio.rs) | | [2026-12-21](results/2026-12-21-i9-9980HK-tokio.tsv) |
 
@@ -23,7 +24,7 @@ cargo bench -p nodenative-channel --bench ring       # one Rust bench
 CASE=round cargo bench -p nodenative-channel --bench ring   # only the cases with this text
 
 bench/compare.sh 7 bench/results/mine.tsv            # Rust and C++: 7 rounds, all values in mine.tsv
-BENCHES="ring lvc" bench/compare.sh                  # some of them: dispatcher, ring, lvc, symbols
+BENCHES="ring lvc" bench/compare.sh                  # some of them: dispatcher, ring, lvc, symbols, latency
 ```
 
 `compare.sh` builds four programs for each bench in `target/compare/<bench>/`: C++ with `-O2` (as nodenative builds by

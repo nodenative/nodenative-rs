@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
-use nodenative_config::Value;
+use nodenative_config::{Kind, Value};
 use nodenative_core::{
     DispatchError, Dispatcher, Message, Record, RecordInfo, Symbol, SymbolStore, SymbolTable,
 };
@@ -13,6 +13,7 @@ use tracing::{debug, error, info};
 
 use crate::disruptor::DisruptorNode;
 use crate::error::EngineError;
+use crate::latency::{self, LatencyConfig};
 use crate::local::{Local, Shared};
 use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
@@ -349,6 +350,39 @@ impl Engine {
         Ok(self.shared.lvc_reader(ENGINE_THREAD, message))
     }
 
+    // Latency
+
+    /// Sets the `latency` section: how often the monitor collects, on which thread, the name of its messages, and the
+    /// buckets of the nodes that don't give theirs. The monitor then starts, even if no node measures.
+    pub fn set_latency(&mut self, config: LatencyConfig) -> Result<(), EngineError> {
+        self.check_not_started(|| "the latency config".into())?;
+        config.check().map_err(EngineError::Latency)?;
+        let mut latency = self.shared.latency();
+        (latency.config, latency.section) = (config, true);
+        Ok(())
+    }
+
+    pub fn latency_config(&self) -> LatencyConfig {
+        self.shared.latency().config.clone()
+    }
+
+    /// The monitor, last of the nodes, if a node measures or the config has the section
+    fn add_latency_monitor(&mut self) -> Result<(), EngineError> {
+        let (needed, thread) = {
+            let latency = self.shared.latency();
+            (latency.section || !latency.stages.is_empty(), latency.config.thread.clone())
+        };
+        if !needed {
+            return Ok(());
+        }
+        if self.node_info(latency::NAME).is_some() {
+            let reason = format!("a node is named {}: the latency monitor needs that name", latency::NAME);
+            return Err(EngineError::Latency(reason));
+        }
+        let config = Value::new(Kind::Map(Vec::new()), None);
+        self.add_node_info(NodeInfo::new(latency::NAME.into(), latency::TYPE.into(), Some(thread), config))
+    }
+
     // Start and stop
 
     /// Starts the nodes and the dispatchers: after this, nothing can be added. Every message name needs a publisher.
@@ -359,8 +393,10 @@ impl Engine {
             State::Running => return Err(EngineError::AlreadyStarted),
             State::Stopped => return Err(EngineError::Stopped),
         }
-        info!("starting {} nodes on {} threads", self.nodes.len(), self.workers.len() + 1);
-        let result = self.start_nodes();
+        let result = self.add_latency_monitor().and_then(|()| {
+            info!("starting {} nodes on {} threads", self.nodes.len(), self.workers.len() + 1);
+            self.start_nodes()
+        });
         match &result {
             Ok(()) => info!("started"),
             Err(e) => {

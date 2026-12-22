@@ -6,6 +6,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Rings](#rings): a frame between threads through a Disruptor
 - [LVC](#lvc): the latest value of a cell, written and read by several threads
 - [Symbols](#symbols): finding and adding symbols in a table
+- [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
@@ -191,6 +192,53 @@ down, in both.
 
 The medians of the rounds. The same within the noise: the code of the hash didn't change, only its place.
 
+## Latency
+
+The cost of measuring a latency on the hot path, in ns: a read of the clock, and a record into the histogram of a
+`LatencyRecorder` (C++: `util::LatencyReporter`), alone and while another thread collects every millisecond.
+[latency.rs](../crates/core/benches/latency.rs) and [latency.cpp](../bench/cpp/latency.cpp), the cases of
+`samples/latency_benchmark.cpp` of the C++ nodenative.
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| read the cpu ticks | 5.6 | 5.5 | 5.7 | 5.3 |
+| read the monotonic clock | 35.2 | 35.2 | 31.9 | 31.3 |
+| record | 3.3 | 3.3 | 3.2 | 3.7 |
+| record, collect every 1 ms | 3.4 | 3.3 | 3.3 | 3.5 |
+| record nanos | 2.0 | 2.1 | 2.5 | 1.8 |
+| record since cpu ticks | 11.4 | 11.5 | 11.3 | 12.5 |
+
+The medians of 5 rounds, 2026-12-22, nodenative at `176e354` (its latency code is that of `bd4265d`), load 2.8 at the
+start and 3.2 at the end, 7 over the 5 minutes before: indicative. Raw results:
+[2026-12-22-i9-9980HK-latency.tsv](../bench/results/2026-12-22-i9-9980HK-latency.tsv).
+
+**The same cost.** Both read `rdtsc` (`cpu ticks`), 6 times faster than the monotonic clock (`Instant::now()`,
+`steady_clock::now()`), and record with the same instructions: two selects pick the bucket, then a load and a store per
+count, no atomic read-modify-write. A collect every millisecond costs the recording thread nothing measurable. The
+rounds of each program spread by 0.5 to 0.8 ns.
+
+One difference is not noise: Rust with LTO is slower than Rust without on `record` and `record since` in most rounds,
+and faster on `record nanos`. The code is the same; LTO lays out the common case of `to_nanos` (ticks below the cap of
+18 minutes) behind a taken jump, which `record nanos` doesn't run.
+
+### The design of the record
+
+The first Rust record took 6.6 ns against 3.3 in C++. Three changes, each measured in turns with C++ (load 4 to 7,
+indicative): [2026-12-22-i9-9980HK-latency-designs.txt](../bench/results/2026-12-22-i9-9980HK-latency-designs.txt).
+
+| `record nanos` | Rust | C++ |
+|---|---:|---:|
+| A branch for each kind of outlier | 6.6 | 3.3 |
+| Two selects (`cmov`), as C++ | 3.6 to 3.9 | 2.5 to 2.6 |
+| One array from one pointer, as C++ | 2.9 to 3.0 | 2.2 to 2.5 |
+| The same, the pointer read once | 1.9 to 2.5 | 2.1 to 2.2 |
+
+- **Branches.** The bench records random latencies, so the CPU mispredicted the branch to the upper outliers.
+- **Pointers.** The record went from the recorder to the shared state, then to the histogram and its slice. Now the
+  recorder keeps a pointer to the counts it writes, with sum, min and max after the buckets, as C++ does.
+- **One read.** LLVM read that pointer again after each store to a count: an atomic store might change the `Cell` that
+  holds it, for all it knows. The record now reads it once.
+
 ## TCP relay
 
 The round trip of a message over TCP on one machine, in µs: a Rust engine sends it (a node, then a TcpPublisher), a
@@ -283,7 +331,7 @@ what make it fast.
 ```bash
 cargo bench                               # Rust only
 bench/compare.sh 7 bench/results/mine.tsv # both: 7 rounds
-BENCHES=ring bench/compare.sh             # only the rings: dispatcher, ring, symbols
+BENCHES=ring bench/compare.sh             # only the rings: dispatcher, ring, lvc, symbols, latency
 ```
 
 `bench/compare.sh` needs the sources of nodenative in `../nodenative`, or `NODENATIVE=folder`, and the headers of

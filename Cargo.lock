@@ -249,7 +249,9 @@ name = "nodenative-core"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "crossbeam-utils",
  "foldhash",
+ "libc",
  "nodenative-macros",
  "parking_lot",
  "thiserror",

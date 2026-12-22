@@ -1,0 +1,112 @@
+# The record of LatencyRecorder while it was written: three designs, each run in turns with the C++ mirror
+# (bench/cpp/latency.cpp built with -O2; Rust with the profile of the workspace). Columns: case, fastest, median, p99 in
+# ns. The load was 4 to 7 (other builds ran): indicative. The final numbers are in the compare.sh run of the same day.
+
+## 1. Branches: `if nanos < start { lower } else { buckets.get(slot).unwrap_or(upper) }`, histogram behind Arc<Shared>
+## load 7.64
+rust read the cpu ticks	8.76	9.08	111.57
+rust read the monotonic clock	49.72	124.76	262.46
+rust record	8.15	9.32	169.91
+rust record, collect every 1 ms	8.43	9.33	195.50
+rust record nanos	5.68	6.63	130.99
+rust record since cpu ticks	19.04	19.94	162.55
+c++  read the cpu ticks	7.45	8.52	9.59
+c++  read the monotonic clock	48.03	57.97	67.94
+c++  record	4.54	7.18	8.39
+c++  record, collect every 1 ms	4.54	7.05	8.32
+c++  record nanos	2.83	3.33	6.47
+c++  record since cpu ticks	16.74	18.15	20.95
+
+## 2. Two selects (cmov) into buckets + 2 outlier slots, as C++; still behind Arc<Shared>
+## load 5.58 before, 5.62 after
+rust read the cpu ticks	6.11	7.06	9.01
+rust read the monotonic clock	34.58	38.38	47.58
+rust record	4.71	5.24	5.92
+rust record, collect every 1 ms	4.99	5.70	6.06
+rust record nanos	3.63	3.91	5.92
+rust record since cpu ticks	13.41	14.36	16.43
+c++  read the cpu ticks	6.14	7.03	8.95
+c++  read the monotonic clock	37.91	43.25	48.45
+c++  record	3.83	4.44	5.41
+c++  record, collect every 1 ms	3.68	4.09	4.86
+c++  record nanos	2.23	2.54	4.23
+c++  record since cpu ticks	12.62	14.41	15.60
+rust read the cpu ticks	6.26	7.07	8.68
+rust read the monotonic clock	33.88	38.42	44.21
+rust record	5.24	5.79	6.10
+rust record, collect every 1 ms	5.21	5.76	6.24
+rust record nanos	3.26	3.62	5.44
+rust record since cpu ticks	12.96	14.48	19.24
+c++  read the cpu ticks	6.06	7.09	8.25
+c++  read the monotonic clock	39.95	43.24	56.04
+c++  record	4.40	4.92	7.60
+c++  record, collect every 1 ms	4.37	4.53	4.82
+c++  record nanos	2.32	2.59	3.05
+c++  record since cpu ticks	13.28	14.42	17.05
+
+## 3. One array (buckets, upper, lower, sum, min, max) reached from one pointer, which LLVM loads again after each
+## store (a store to an atomic may change the Cell that holds it, for all it knows)
+## load 5.72 before, 5.66 after
+c++  read the cpu ticks	5.83	6.43	8.66
+c++  read the monotonic clock	36.15	42.18	53.56
+c++  record	3.44	4.54	6.59
+c++  record, collect every 1 ms	3.59	3.91	6.14
+c++  record nanos	2.15	2.49	4.05
+c++  record since cpu ticks	12.01	13.69	19.17
+c++  read the cpu ticks	5.87	7.12	10.47
+c++  read the monotonic clock	36.14	42.07	53.04
+c++  record	3.43	3.71	6.12
+c++  record, collect every 1 ms	3.69	3.74	4.11
+c++  record nanos	2.06	2.21	3.67
+c++  record since cpu ticks	12.01	13.90	19.80
+c++  read the cpu ticks	5.70	6.50	9.89
+c++  read the monotonic clock	37.19	42.10	55.55
+c++  record	3.45	3.83	5.50
+c++  record, collect every 1 ms	3.41	3.74	4.98
+c++  record nanos	2.09	2.36	4.62
+c++  record since cpu ticks	12.61	14.48	21.08
+rust read the cpu ticks	6.27	6.51	7.48
+rust read the monotonic clock	31.97	36.82	49.68
+rust record	3.44	3.72	4.39
+rust record, collect every 1 ms	3.71	3.75	4.00
+rust record nanos	2.60	2.87	4.94
+rust record since cpu ticks	12.28	12.93	21.00
+rust read the cpu ticks	5.97	6.84	9.75
+rust read the monotonic clock	32.71	37.15	49.92
+rust record	3.25	3.85	6.14
+rust record, collect every 1 ms	3.55	3.93	5.62
+rust record nanos	2.67	3.02	4.96
+rust record since cpu ticks	12.52	14.23	19.54
+rust read the cpu ticks	5.97	6.67	7.93
+rust read the monotonic clock	32.70	37.31	47.56
+rust record	3.36	3.55	6.26
+rust record, collect every 1 ms	3.52	3.72	3.98
+rust record nanos	2.60	2.90	4.09
+rust record since cpu ticks	12.32	14.31	18.30
+
+## 4. The same, the pointer read once per record (the design kept)
+## load 4.44 before, 4.17 after
+c++  record	3.79	4.16	7.41
+c++  record, collect every 1 ms	3.26	3.66	6.73
+c++  record nanos	2.05	2.15	4.68
+c++  record since cpu ticks	11.36	11.85	18.74
+c++  record	3.41	3.51	5.23
+c++  record, collect every 1 ms	3.16	3.44	6.87
+c++  record nanos	2.01	2.14	4.73
+c++  record since cpu ticks	11.36	14.19	22.26
+c++  record	3.16	3.32	3.79
+c++  record, collect every 1 ms	3.15	3.21	5.81
+c++  record nanos	1.96	2.14	4.33
+c++  record since cpu ticks	11.11	11.55	15.61
+rust record	3.38	3.95	5.92
+rust record, collect every 1 ms	3.38	3.90	6.67
+rust record nanos	1.95	2.46	4.65
+rust record since cpu ticks	12.53	14.72	19.87
+rust record	3.08	3.19	4.82
+rust record, collect every 1 ms	3.06	3.23	4.60
+rust record nanos	1.79	1.88	3.95
+rust record since cpu ticks	11.20	11.57	18.71
+rust record	3.23	3.96	5.38
+rust record, collect every 1 ms	3.23	3.84	5.85
+rust record nanos	1.92	2.06	3.72
+rust record since cpu ticks	11.69	12.65	16.10

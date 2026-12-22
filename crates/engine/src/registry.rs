@@ -4,9 +4,11 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nodenative_core::latency::LatencyMsg;
 use nodenative_core::{MainSymbol, Message, Record, RecordId, RecordInfo, Symbol};
 
 use crate::error::EngineError;
+use crate::latency::{self, LatencyMonitor};
 use crate::local::Local;
 use crate::node::{AnyNode, Node, NodeContext, NodeInfo, NodeResult, create};
 use crate::{disruptor, lvc};
@@ -48,9 +50,15 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// Has nodenative's own types: [`MainSymbol`]
+    /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg` and the [`LatencyMonitor`] node
     pub fn new() -> Self {
-        Self { messages: Vec::new(), symbols: vec![MainSymbol::INFO], nodes: BTreeMap::new() }
+        let mut registry = Self {
+            messages: vec![LatencyMsg::INFO],
+            symbols: vec![MainSymbol::INFO],
+            nodes: BTreeMap::new(),
+        };
+        registry.add_node::<LatencyMonitor>(latency::TYPE).expect("the first node type");
+        registry
     }
 
     /// The types registered with [`register_message!`](crate::register_message),

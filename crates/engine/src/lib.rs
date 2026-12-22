@@ -7,6 +7,7 @@
 //! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
 //! - [`LvcNode`], [`LvcReader`]: the latest message of each symbol, for nodes of any thread
 //! - [`NodeRing`]: the messages of any names, from all threads, for one node
+//! - [`LatencyMonitor`], [`NodeContext::latency`]: latencies that nodes measure, logged or published every interval
 //! - [`run`]: the `main()` of an application (feature `runner`)
 
 mod configure;
@@ -14,6 +15,7 @@ mod disruptor;
 mod engine;
 mod error;
 mod filter;
+mod latency;
 mod local;
 mod lvc;
 mod node;
@@ -27,6 +29,7 @@ mod wiring;
 pub use disruptor::DisruptorNode;
 pub use engine::Engine;
 pub use error::EngineError;
+pub use latency::{LatencyConfig, LatencyMonitor, LatencyOptions};
 pub use lvc::{LvcNode, LvcReader};
 pub use node::{Node, NodeContext, NodeInfo, NodeResult};
 pub use registry::{Registry, RegistryError};

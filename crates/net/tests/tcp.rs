@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
+use nodenative::latency::LatencyMsg;
 use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes, wire};
 use nodenative::{
-    Engine, Flex, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element, message,
+    Engine, Flex, LatencyMonitor, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
+    element, message,
 };
 use serde::Deserialize;
 
@@ -191,6 +193,22 @@ impl Node for TallyV2Node {
     }
 }
 
+/// Keeps the latencies of its engine: node, stage, count, max
+#[derive(Default)]
+struct LatencySinkNode {
+    got: RefCell<Vec<(String, String, u64, i64)>>,
+}
+
+impl Node for LatencySinkNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Latency", |node: &Self, _, latency: &LatencyMsg| {
+            let (name, stage) = (latency.node_name().into(), latency.stage_name().into());
+            node.got.borrow_mut().push((name, stage, latency.count, latency.max));
+        })?;
+        Ok(Self::default())
+    }
+}
+
 /// The nodes, and the newest version of a quote
 fn registry(quote_version: u32) -> Registry {
     let mut registry = Registry::new();
@@ -201,6 +219,7 @@ fn registry(quote_version: u32) -> Registry {
     registry.add_message::<Flex<BookMsg>>().unwrap().add_message::<ThingMsg>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<FeedV1Node>("FeedV1").unwrap();
     registry.add_node::<TallyNode>("Tally").unwrap().add_node::<TallyV2Node>("TallyV2").unwrap();
+    registry.add_node::<LatencySinkNode>("LatencySink").unwrap();
     add_nodes(&mut registry).unwrap();
     registry
 }
@@ -302,6 +321,39 @@ fn messages_of_a_newer_version() {
     assert_eq!(publisher(&mut a, |node| node.sent()), 11_000);
     b.stop().unwrap();
     wait_for("the disconnection", || publisher(&mut a, |node| node.clients()) == 0);
+    a.stop().unwrap();
+}
+
+/// `latency`: the publisher measures `send`, the subscriber `publish`, for each message
+#[test]
+fn latencies() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let monitor = "
+latency: { interval: 1h, thread: stats }
+";
+    let sink = "  - { type: LatencySink, name: sink, thread: stats }\n";
+    let publishing =
+        publishing("Feed", 1000, "127.0.0.1:0").replace("'/Bo.*/']", "'/Bo.*/'], latency: { publish: true }");
+    let mut a = engine(2, &format!("{monitor}{publishing}{sink}"));
+    let port = publisher(&mut a, |node| node.port());
+    let subscribing = subscribing(port, "Tally", QUOTES_AND_BOOKS)
+        .replace("messages:", "latency: { publish: true }, messages:");
+    let mut b = connected(&mut a, &format!("{monitor}{subscribing}{sink}"));
+    wait_for("the quotes", || tally(&mut b).quotes == 1000 && tally(&mut b).books == 100);
+    let latencies = |engine: &mut Engine| {
+        engine.with_node("latency", |monitor: &LatencyMonitor| monitor.collect()).unwrap();
+        let got = engine.with_node("sink", |sink: &LatencySinkNode| sink.got.take()).unwrap();
+        got.into_iter()
+            .map(|(node, stage, count, max)| {
+                assert!((0..20_000_000_000).contains(&max), "{node} {stage}: max {max} ns");
+                (node, stage, count)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(latencies(&mut a), [("out".into(), "send".into(), 1100)]);
+    assert_eq!(latencies(&mut b), [("in".into(), "publish".into(), 1100)]);
+    b.stop().unwrap();
     a.stop().unwrap();
 }
 

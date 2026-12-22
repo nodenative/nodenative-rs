@@ -32,6 +32,7 @@ nodes:
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
+      latency: true                  # optional: measures the stage send (see Latency)
 ```
 
 The node has a ring of its own (`NodeContext::ring`): each thread that publishes one of its names writes the message
@@ -59,6 +60,7 @@ nodes:
       symbols: equity.Stock            # optional: the symbols it receives go into this table
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+      latency: { publish: true }       # optional: measures the stage publish (see Latency)
   - type: Strategy
     name: strategy
     thread: net                        # on the thread that publishes Quotes, or behind a Disruptor node
@@ -102,6 +104,12 @@ The identity of a symbol type comes from its Rust type, its `Hash` and `Eq`. For
 know, `#[symbol]` keeps them in `RecordInfo::key`, as functions of the bytes (`SymbolKey`): the same hash as
 `SymbolTable`.
 
+## Latency
+
+`latency` measures a stage of each node: `send` of the TcpPublisher, from the publish of a message to its write into
+the sockets, and `publish` of the TcpSubscriber, from the read of the socket to the end of the publish. The
+LatencyMonitor logs or publishes them: see [Latency](latency.md).
+
 ## Threads
 
 The sockets are not blocking, and the node's thread reads and writes them in its loop: the publisher in
@@ -134,5 +142,5 @@ or an unknown kind: the subscriber then disconnects.
 | Atomic counters, read on any thread | `engine.with_node("in", \|node: &TcpSubscriber\| node.gaps())` | The node stays on its thread |
 | `io: libuv`: the thread waits for its sockets | The thread polls them, and waits as its `wait` says | A thread that waits for sockets is next |
 
-Not there yet, refused by the config: `conflate` and `conflateAfter`, `latency`, `fullDisruptorReport`; UdpPublisher
-and UdpSubscriber.
+Not there yet, refused by the config: `conflate` and `conflateAfter`, `fullDisruptorReport`; UdpPublisher and
+UdpSubscriber.

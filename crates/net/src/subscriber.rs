@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodenative_config::{Kind, duration};
+use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::{Dispatcher, PublishError, RawPublisher, RawRecord, RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult};
 use serde::Deserialize;
@@ -16,7 +17,7 @@ use serde::de::IgnoredAny;
 use socket2::{Domain, Protocol, Socket, Type};
 use tracing::{error, info, warn};
 
-use crate::params::{address, one_second, params, refuse_later, require_thread, symbol_store};
+use crate::params::{address, one_second, params, require_thread, symbol_store};
 use crate::wire::{self, CONFLATED, Frame, WireError};
 
 /// The first size of the buffer of a connection; it doubles for a larger frame
@@ -35,6 +36,8 @@ struct Params {
     _messages: IgnoredAny,
     #[serde(rename = "symbols", default)]
     _symbols: Option<IgnoredAny>,
+    #[serde(rename = "latency", default)]
+    _latency: Option<IgnoredAny>,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
     reconnect: Duration,
     #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
@@ -64,6 +67,9 @@ struct TypeSpec {
 ///
 /// With `symbols`, the type of a table, the symbols that the publisher sends go into that table, and each message is
 /// published with the ID of its symbol there. Without, the IDs are published as they come.
+///
+/// With `latency`, it measures the stage `publish`: from the read of the socket to the publish of each message in it,
+/// its subscribers on the thread included.
 pub struct TcpSubscriber {
     name: String,
     address: SocketAddr,
@@ -71,6 +77,9 @@ pub struct TcpSubscriber {
     reconnect: Duration,
     timeout: Duration,
     names: Vec<LocalName>,
+    latency: Option<Rc<LatencyRecorder>>,
+    /// With `latency`: the `cpu_ticks` of the last read of the socket
+    read_ticks: Cell<u64>,
     state: RefCell<State>,
     received: Cell<u64>,
     dropped: Cell<u64>,
@@ -142,7 +151,6 @@ impl Node for TcpSubscriber {
         let info = ctx.info().clone();
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
-        refuse_later(&params, &["latency"])?;
         let address = address(&params, "connect")?;
         let symbols = symbol_store(ctx, &params)?;
         let Params { reconnect, timeout, .. } = params.to()?;
@@ -166,6 +174,7 @@ impl Node for TcpSubscriber {
             let (dispatcher, publisher) = ctx.raw_publisher(&entry.key, type_info, &spec.capacities)?;
             names.push(LocalName { name: entry.key.clone(), dispatcher, publisher });
         }
+        let latency = ctx.latency_param("publish")?;
         ctx.poll(Self::step);
         Ok(Self {
             name: info.name.clone(),
@@ -174,6 +183,8 @@ impl Node for TcpSubscriber {
             reconnect,
             timeout,
             names,
+            latency,
+            read_ticks: Cell::new(0),
             state: RefCell::default(),
             received: Cell::new(0),
             dropped: Cell::new(0),
@@ -359,6 +370,9 @@ impl TcpSubscriber {
             }
             Err(e) => return Received::Lost(e.to_string()),
         };
+        if self.latency.is_some() {
+            self.read_ticks.set(cpu_ticks());
+        }
         connection.filled += count;
         let mut offset = 0;
         let result = loop {
@@ -536,6 +550,9 @@ impl TcpSubscriber {
         let published = unsafe { self.names[at].publisher.publish(symbol, RawRecord::from(message)) };
         match published {
             Ok(()) => {
+                if let Some(latency) = &self.latency {
+                    latency.record_since(self.read_ticks.get());
+                }
                 self.received.set(self.received.get() + 1);
                 if conflated {
                     self.conflated.set(self.conflated.get() + 1);
