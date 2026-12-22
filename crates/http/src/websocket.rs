@@ -105,6 +105,8 @@ impl WebSocket {
     pub const ABNORMAL: u16 = 1006;
     /// A text that is not UTF-8
     pub const INVALID_DATA: u16 = 1007;
+    /// A message that breaks a rule of the server, or a client that is too slow
+    pub const POLICY_VIOLATION: u16 = 1008;
     /// A message larger than `max_message_size`
     pub const TOO_BIG: u16 = 1009;
 

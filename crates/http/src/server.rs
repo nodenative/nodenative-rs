@@ -300,7 +300,9 @@ impl Node for HttpServer {
         Self::with_plugins(ctx, &HttpPlugins::collect()?)
     }
 
+    /// The plugins poll once before it listens: they take what the start gave them, e.g. a ring
     fn start_publish(&self) -> NodeResult {
+        self.poll_plugins();
         self.listen()
     }
 

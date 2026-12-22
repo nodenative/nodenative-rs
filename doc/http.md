@@ -147,6 +147,93 @@ They are published in the order they came, and answered in that order. A failed 
 | `{"id":3,"message":"Trades","data":{}}` | `{"id":3,"error":"no message Trades here","status":404}`: the error and the status of a POST |
 | `nope` | `{"error":"a message is a JSON object: {\"message\": ..., \"data\": ...}","status":400}` |
 
+## MsgSubscriber
+
+The plugin `MsgSubscriber` sends the messages of the engine to browsers as they are published: a streamed response
+on HTTP/1.1, HTTP/2 and HTTP/3, a WebSocket on HTTP/1.1 and HTTP/2, or long polling.
+
+```yaml
+nodes:
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      listeners: [{ http: ':8080' }]
+      plugins:
+        - type: MsgSubscriber
+          path: /api/stream
+          messages: [Quotes, "/Book.*/"]
+          symbols: main
+```
+
+| Key | Default | |
+|---|---|---|
+| `messages` | required | The names it sends: names, or regular expressions between slashes, as the `messages` of a Disruptor |
+| `symbols` | | The symbol type of the messages, to send their symbols by name. Without it, by ID. |
+| `capacity` | 4096 | Of its ring, in messages: from 2 to 2^31 |
+| `history` | 1000 | The messages it keeps for the clients that come back, at most 10 000 000 |
+| `heartbeat` | `15s` | How often a client that got nothing gets the number of the last message |
+| `maxClientBuffer` | 1048576 | The bytes that may wait for a client: more, and it is disconnected |
+
+Each message is a JSON object, numbered from 1 at the start:
+
+```json
+{"seq":12,"message":"Quotes","symbol":"AAPL","data":{"time":"2026-12-21T10:00:00Z","price":101}}
+```
+
+| Request | Gets |
+|---|---|
+| `GET /api/stream` | A line of JSON per message (`application/x-ndjson`), for `fetch()` and a `ReadableStream`. The first line is `{"seq":N}`, the number of the last message; it comes again as a heartbeat when nothing else came. |
+| The same with `Accept: text/event-stream` | Server-Sent Events, for an `EventSource`: `id: 12`, `event: Quotes` and `data:` its JSON. The first part and the heartbeat are a comment, `: 12`. An `EventSource` that reconnects sends `Last-Event-ID`, and gets the messages it missed. |
+| A WebSocket on the same path | A text message per line of JSON, the first `{"seq":N}`. The messages of the client are ignored, up to 4096 bytes: a larger one closes the WebSocket with 1009. |
+| `GET /api/stream/poll?after=12&timeout=25` | Long polling: `{"seq":N,"events":[...]}`, at once when there are messages after 12, else when one comes, or after `timeout` seconds (25 by default, at most 60, 0 for now) |
+
+| Parameter | |
+|---|---|
+| `messages=Quotes,Orders` | Only these names |
+| `symbols=AAPL,MSFT` | Only these symbols: it needs the plugin's `symbols` |
+| `after=12`, or the header `Last-Event-ID` | First the messages after 12 that it still keeps. Without it, the messages from now on. |
+| `limit=100` | The stream ends after 100 messages; a WebSocket closes with 1000 (`limit`) |
+
+When some messages after `after` are not kept anymore, or the number is from before a start, a stream first sends
+`{"lost":true}` (`event: lost` and `data: {}`), and a long poll answers `"lost":true`.
+
+| Answer | When |
+|---|---|
+| 400 `{"error":"limit is a number of messages: 0"}` | A `limit` that is not a number of digits, or 0 |
+| 400 `{"error":"after is the number of a message: x"}` | An `after` or a `Last-Event-ID` that is not a number of digits |
+| 400 `{"error":"timeout is seconds, at most 60: 61"}` | A `timeout` of a long poll that is not a number of digits, or more than 60 |
+| 400 `{"error":"symbols needs the plugin's symbols"}` | `symbols` without the plugin's `symbols` |
+| 404 `{"error":"no message Trades here"}` | A name it doesn't send |
+| 404 `{"error":"unknown symbol IBM"}` | A symbol that is not in the table |
+
+```js
+const response = await fetch('/api/stream?messages=Quotes');
+const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+let rest = '';
+for (;;) {
+  const {value, done} = await reader.read();
+  if (done) break;
+  const lines = (rest + value).split('\n');
+  rest = lines.pop();
+  for (const line of lines) { const event = JSON.parse(line); if (event.message) show(event); }
+}
+```
+
+The publishers write each message into a ring of the server's node, as for a [MsgPrinter](text.md), and the node's
+thread reads it in each turn of its loop: it encodes each message once, and keeps the last ones. Each client is a task
+of the server's threads, which copies what the client wants of them at its own pace: a client costs a copy and a
+write, not an encoding. The plugin keeps the last `history` messages, and more while they are within the last
+`maxClientBuffer` bytes.
+
+A client with more than `maxClientBuffer` bytes to send is disconnected: a stream ends with an error, a WebSocket
+closes with 1008 (`too slow`). So is a client that falls so far behind that the plugin no longer keeps the messages it
+hasn't got, e.g. one that reads nothing. A stream and a long poll have no response timeout, and keep their connection
+from being idle. When the server stops, the streams end, the long polls answer, and the WebSockets close with 1001.
+
+The thread of the server publishes none of these names: it would wait for itself when the ring is full, and the start
+refuses it. A MsgPublisher whose messages it sends is on another server, on another thread.
+
 ## Lvc
 
 The plugin `Lvc` answers with the latest messages that LVC nodes keep, as JSON.
@@ -414,4 +501,10 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | A symbol type without `NN_FIELDS` | Without fields: all its fields start with `_`, or its `RecordInfo` has none | The macros describe the fields |
 | A StaticFile response copies its file | It shares the bytes of the file | No copy of a large file for each request |
 | StaticFile serves a file whose name is not UTF-8 | An error at start | Paths are UTF-8 |
-| BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, Table, MsgSubscriber | None yet | They come in the next PRs |
+| MsgSubscriber reads a `disruptor`: a Disruptor, ThrottleDisruptor or ConflatedDisruptor node | A ring of the server's node, of its `messages` and `capacity`, as MsgPrinter | A node gets a ring of its own; the conflated nodes are not there yet |
+| MsgSubscriber's `messages` filters those of the disruptor, all without it | Required | It says what the ring carries |
+| MsgSubscriber reads the disruptor every `poll` | No `poll`: the node's thread reads the ring in each turn | The loop of the node's thread is the engine's, not libuv's |
+| MsgPublisher and MsgSubscriber on one server, through a ConflatedDisruptor | On two servers, on two threads | A thread may not publish into a ring it reads, and there is no conflation yet |
+| Each thread of the server keeps a history, and writes to its clients | One history, which the task of each client reads | tokio moves the tasks between its threads |
+| A client that reads nothing is disconnected once `maxClientBuffer` bytes wait for it | Once the plugin no longer keeps the messages it hasn't got | What waits for it is the plugin's history, not a buffer of its own |
+| BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, Table | None yet | They come in the next PRs |

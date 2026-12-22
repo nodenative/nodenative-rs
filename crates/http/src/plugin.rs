@@ -12,6 +12,7 @@ use crate::messages::{Lvc, MsgPublisher};
 use crate::routes::Routes;
 use crate::server::HttpServer;
 use crate::static_file::StaticFile;
+use crate::subscriber::MsgSubscriber;
 use crate::symbols::Symbols;
 use crate::uri_template::{UriFormats, UriTemplateError};
 
@@ -196,12 +197,14 @@ impl Default for HttpPlugins {
 }
 
 impl HttpPlugins {
-    /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`Lvc`], [`Symbols`]
+    /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`MsgSubscriber`], [`Lvc`],
+    /// [`Symbols`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
         plugins
             .add_plugin::<StaticFile>("StaticFile")
             .and_then(|plugins| plugins.add_plugin::<MsgPublisher>("MsgPublisher"))
+            .and_then(|plugins| plugins.add_plugin::<MsgSubscriber>("MsgSubscriber"))
             .and_then(|plugins| plugins.add_plugin::<Lvc>("Lvc"))
             .and_then(|plugins| plugins.add_plugin::<Symbols>("Symbols"))
             .expect("names of their own");

@@ -22,7 +22,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
-| [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON |
+| [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON, messages streamed to browsers |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [Config](config.md) | Config files, interpolation, the command line |
 | [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables, latencies and a TCP or UDP relay, in Rust and C++; against tokio |
@@ -99,7 +99,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done, without WebSockets over HTTP/3 |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |
-| The other plugins of the HTTP server: authentication, MsgSubscriber, tables | next |
+| The plugin MsgSubscriber of the HTTP server: messages to browsers, streamed, by WebSocket or long polling | done |
+| The other plugins of the HTTP server: authentication, tables | next |
 | JSON Schema of the config, tables of reference data, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).
