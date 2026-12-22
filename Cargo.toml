@@ -16,6 +16,7 @@ nodenative-macros = { path = "crates/macros" }
 nodenative-config = { path = "crates/config" }
 nodenative-engine = { path = "crates/engine" }
 nodenative-net = { path = "crates/net" }
+nodenative-http = { path = "crates/http" }
 
 bytemuck = { version = "1.25", features = ["derive", "min_const_generics"] }
 clap = { version = "4.6", features = ["derive"] }

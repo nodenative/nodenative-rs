@@ -8,9 +8,10 @@ license-file.workspace = true
 publish.workspace = true
 
 [features]
-default = ["runner", "net"]
+default = ["runner", "net", "http"]
 runner = ["nodenative-engine/runner"]
 net = ["dep:nodenative-net"]
+http = ["dep:nodenative-http"]
 
 [dependencies]
 nodenative-channel.workspace = true
@@ -18,6 +19,7 @@ nodenative-config.workspace = true
 nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
 nodenative-net = { workspace = true, optional = true }
+nodenative-http = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytemuck.workspace = true

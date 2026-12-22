@@ -21,6 +21,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
+| [HTTP](http.md) | The HttpServer node: HTTP/1.1 and HTTP/2, TLS, plugins at paths, routes, users and roles, URI templates |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [Config](config.md) | Config files, interpolation, the command line |
 | [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables, latencies and a TCP or UDP relay, in Rust and C++; against tokio |
@@ -28,8 +29,8 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 ## Crates
 
 ```text
-nodenative ──> nodenative-net ──> nodenative-engine ──> nodenative-core ──> nodenative-macros
-                                         ├────────────> nodenative-config
+nodenative ──> nodenative-net ───> nodenative-engine ──> nodenative-core ──> nodenative-macros
+          └──> nodenative-http ──┘       ├────────────> nodenative-config
                                          └────────────> nodenative-channel
 ```
 
@@ -49,6 +50,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | Params as Rust types | [serde](https://serde.rs) |
 | Sockets that don't block, connected in the background | [socket2](https://docs.rs/socket2) |
 | TLS, the authorities of the system | [rustls](https://docs.rs/rustls) with aws-lc-rs, [rustls-native-certs](https://docs.rs/rustls-native-certs) |
+| HTTP/1.1 and HTTP/2, its threads | [hyper](https://docs.rs/hyper) and [hyper-util](https://docs.rs/hyper-util), on [tokio](https://docs.rs/tokio), with [tokio-rustls](https://docs.rs/tokio-rustls) |
 | Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
 
 ## Different from the C++ version
@@ -89,7 +91,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |
 | TCP conflation and UDP recovery; QUIC; threads that wait for sockets | next |
-| HTTP server | next |
+| HTTP server: HTTP/1.1, HTTP/2, TLS, plugins, routes, roles, URI templates | done, without HTTP/3 |
+| The plugins of the HTTP server: StaticFile, authentication, messages, LVC, tables, symbols | next |
 | JSON Schema of the config, tables of reference data, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).

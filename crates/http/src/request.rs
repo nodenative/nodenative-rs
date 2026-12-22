@@ -1,0 +1,256 @@
+//! What a route gets, a [`Request`], and what it gives: a [`Response`], or the request to the next route
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use rustls::pki_types::CertificateDer;
+
+use crate::uri_template::{End, UriTemplate, UriValue};
+
+/// An error of a route: the server answers 500, and logs it
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The body of a response
+pub type Body = BoxBody<Bytes, BoxError>;
+
+/// What the server sends
+pub type Response = http::Response<Body>;
+
+/// A body of bytes
+pub fn body(bytes: impl Into<Bytes>) -> Body {
+    Full::new(bytes.into()).map_err(|never| match never {}).boxed()
+}
+
+/// A response without body
+pub fn empty(status: StatusCode) -> Response {
+    let mut response = Response::new(body(Bytes::new()));
+    *response.status_mut() = status;
+    response
+}
+
+/// A response of text: `Content-Type: text/plain; charset=utf-8`
+pub fn text(status: StatusCode, text: impl Into<Bytes>) -> Response {
+    let mut response = Response::new(body(text));
+    *response.status_mut() = status;
+    let plain = HeaderValue::from_static("text/plain; charset=utf-8");
+    response.headers_mut().insert(header::CONTENT_TYPE, plain);
+    response
+}
+
+/// The user of a request, which a plugin that authenticates sets: its name, its roles, and the scheme that
+/// authenticated it (`Basic`, `Bearer`...)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Principal {
+    pub name: String,
+    pub roles: Vec<String>,
+    pub scheme: String,
+}
+
+impl Principal {
+    /// Whether the user has a role
+    pub fn has_role(&self, role: &str) -> bool {
+        self.roles.iter().any(|own| own == role)
+    }
+}
+
+/// What a connection tells its requests
+#[derive(Debug)]
+pub(crate) struct Connection {
+    pub remote: SocketAddr,
+    pub secure: bool,
+    /// Of a client over TLS that has one: its own first
+    pub certificates: Option<Vec<CertificateDer<'static>>>,
+}
+
+/// A request with its whole body, as the routes see it. A route takes it, and gives it back to let the next routes
+/// run: [`Outcome::Next`].
+#[derive(Debug)]
+pub struct Request {
+    head: http::request::Parts,
+    body: Bytes,
+    connection: Arc<Connection>,
+    /// Where the path of the route starts in the path of the URI; at its end, the path is `/`
+    path_start: usize,
+    values: UriValue,
+    principal: Option<Principal>,
+}
+
+impl Request {
+    /// A request that didn't come from a connection, e.g. to call [`Routes::handle`](crate::Routes::handle) in a test:
+    /// from `0.0.0.0:0`, not secure
+    pub fn new(request: http::Request<Bytes>) -> Self {
+        let remote = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let connection = Arc::new(Connection { remote, secure: false, certificates: None });
+        Self::with_connection(request, connection)
+    }
+
+    pub(crate) fn with_connection(request: http::Request<Bytes>, connection: Arc<Connection>) -> Self {
+        let (head, body) = request.into_parts();
+        Self { head, body, connection, path_start: 0, values: UriValue::default(), principal: None }
+    }
+
+    pub fn method(&self) -> &Method {
+        &self.head.method
+    }
+
+    /// The whole URI, as the client sent it
+    pub fn uri(&self) -> &Uri {
+        &self.head.uri
+    }
+
+    pub fn version(&self) -> Version {
+        self.head.version
+    }
+
+    pub fn headers(&self) -> &HeaderMap {
+        &self.head.headers
+    }
+
+    /// The text of a header, `None` without it or if it isn't visible ASCII
+    pub fn header(&self, name: impl header::AsHeaderName) -> Option<&str> {
+        self.head.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The query of the URI, without `?`
+    pub fn query(&self) -> Option<&str> {
+        self.head.uri.query()
+    }
+
+    pub fn body(&self) -> &Bytes {
+        &self.body
+    }
+
+    /// The path the route sees: what follows the paths of its plugin and of the route, from the `/` that ends them if
+    /// they end with one; `/` when nothing follows. A plugin at `/api` with a route `/users` sees `/7` for
+    /// `/api/users/7`. Percent-encoded, as the client sent it.
+    pub fn path(&self) -> &str {
+        match &self.head.uri.path()[self.path_start..] {
+            "" => "/",
+            path => path,
+        }
+    }
+
+    /// The path of the URI, as the client sent it
+    pub fn full_path(&self) -> &str {
+        self.head.uri.path()
+    }
+
+    /// Matches a template on [`path`](Self::path), adds the values of its parameters, and sets the path to what
+    /// follows the matched part, from the `/` that ends it if it does. False, and nothing changes, without a match.
+    pub(crate) fn enter(&mut self, template: &UriTemplate, end: End) -> bool {
+        let path = match &self.head.uri.path()[self.path_start..] {
+            "" => "/",
+            path => path,
+        };
+        let Some(length) = template.extract(path, end, &mut self.values) else { return false };
+        // On the "/" of an empty path, the match is "/" and moves nothing
+        let length = if length > 0 && path.as_bytes()[length - 1] == b'/' { length - 1 } else { length };
+        self.path_start += length;
+        true
+    }
+
+    /// Where the path of the route starts, to come back to it
+    pub(crate) fn path_start(&self) -> usize {
+        self.path_start
+    }
+
+    pub(crate) fn set_path_start(&mut self, start: usize) {
+        self.path_start = start;
+    }
+
+    /// The values of the parameters of the plugin's path and of the route's: `/users/:id` gives `id`
+    pub fn values(&self) -> &UriValue {
+        &self.values
+    }
+
+    /// The user, which a plugin that authenticates set before
+    pub fn principal(&self) -> Option<&Principal> {
+        self.principal.as_ref()
+    }
+
+    /// Sets the user of the request, for the next plugins: their `roles` let it through, or not
+    pub fn set_principal(&mut self, principal: Principal) {
+        self.principal = Some(principal);
+    }
+
+    /// The address of the client
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.connection.remote
+    }
+
+    /// Over TLS
+    pub fn is_secure(&self) -> bool {
+        self.connection.secure
+    }
+
+    /// The certificates of a client over TLS that sent one (a listener with `clientCa`), its own first
+    pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
+        self.connection.certificates.as_deref()
+    }
+
+    /// Values that a plugin leaves for the next ones, by type
+    pub fn extensions(&self) -> &http::Extensions {
+        &self.head.extensions
+    }
+
+    pub fn extensions_mut(&mut self) -> &mut http::Extensions {
+        &mut self.head.extensions
+    }
+}
+
+/// What a route did: it answered, or it lets the next routes run
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a box would cost an allocation at each route that lets the next run"
+)]
+pub enum Outcome {
+    Respond(Response),
+    Next(Request),
+}
+
+impl From<Response> for Outcome {
+    fn from(response: Response) -> Self {
+        Self::Respond(response)
+    }
+}
+
+impl From<Request> for Outcome {
+    fn from(request: Request) -> Self {
+        Self::Next(request)
+    }
+}
+
+/// What a route may return: a [`Response`], a [`Request`] for the next routes, an [`Outcome`], or a `Result` of one
+/// of them, whose error gets 500
+pub trait IntoOutcome {
+    fn into_outcome(self) -> Result<Outcome, BoxError>;
+}
+
+impl IntoOutcome for Outcome {
+    fn into_outcome(self) -> Result<Outcome, BoxError> {
+        Ok(self)
+    }
+}
+
+impl IntoOutcome for Response {
+    fn into_outcome(self) -> Result<Outcome, BoxError> {
+        Ok(Outcome::Respond(self))
+    }
+}
+
+impl IntoOutcome for Request {
+    fn into_outcome(self) -> Result<Outcome, BoxError> {
+        Ok(Outcome::Next(self))
+    }
+}
+
+impl<T: IntoOutcome, E: Into<BoxError>> IntoOutcome for Result<T, E> {
+    fn into_outcome(self) -> Result<Outcome, BoxError> {
+        self.map_err(Into::into)?.into_outcome()
+    }
+}

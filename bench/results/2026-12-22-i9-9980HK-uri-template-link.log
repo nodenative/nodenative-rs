@@ -1,0 +1,19 @@
+11:39  up 5 days, 14:09, 2 users, load averages: 4.27 6.89 9.81
+building
+Undefined symbols for architecture x86_64:
+  "_CFRelease", referenced from:
+      absl::lts_20260817::time_internal::cctz::local_time_zone() in libabsl_time_zone.a[8](time_zone_lookup.cc.o)
+  "_CFStringGetCString", referenced from:
+      absl::lts_20260817::time_internal::cctz::local_time_zone() in libabsl_time_zone.a[8](time_zone_lookup.cc.o)
+  "_CFStringGetLength", referenced from:
+      absl::lts_20260817::time_internal::cctz::local_time_zone() in libabsl_time_zone.a[8](time_zone_lookup.cc.o)
+  "_CFStringGetMaximumSizeForEncoding", referenced from:
+      absl::lts_20260817::time_internal::cctz::local_time_zone() in libabsl_time_zone.a[8](time_zone_lookup.cc.o)
+  "_CFTimeZoneCopyDefault", referenced from:
+      absl::lts_20260817::time_internal::cctz::local_time_zone() in libabsl_time_zone.a[8](time_zone_lookup.cc.o)
+  "_CFTimeZoneGetName", referenced from:
+      absl::lts_20260817::time_internal::cctz::local_time_zone() in libabsl_time_zone.a[8](time_zone_lookup.cc.o)
+ld: symbol(s) not found for architecture x86_64
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+exit 1
+11:39  up 5 days, 14:09, 2 users, load averages: 4.33 6.86 9.78
