@@ -1,0 +1,561 @@
+//! UdpPublisher and UdpSubscriber: two engines in one process, or one of them and a plain UDP socket. The cases of
+//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `UdpGaps`, `UdpMulticast` and `UdpLateSubscriber` of the C++
+//! nodenative, and more.
+
+use std::cell::{Cell, RefCell};
+use std::net::UdpSocket;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use nodenative::config::parse_yaml;
+use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes, wire};
+use nodenative::{
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
+    message,
+};
+use serde::Deserialize;
+
+#[message("md.Quote", version = 1)]
+struct QuoteMsg {
+    seq: u64,
+    bid: i64,
+}
+
+#[message("md.Quote", version = 2)]
+struct QuoteV2Msg {
+    seq: u64,
+    bid: i64,
+    ask: i64,
+}
+
+#[element]
+struct Level {
+    price: i64,
+}
+
+#[message("md.Book", version = 1, arrays(levels: Level))]
+struct BookMsg {
+    seq: u64,
+}
+
+/// The tests share TO_SEND, and ports
+static SERIAL: Mutex<()> = Mutex::new(());
+/// The feed publishes quotes up to this one
+static TO_SEND: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedParams {
+    /// Of the books, every tenth quote; none for 0
+    #[serde(default)]
+    levels: u32,
+    /// Symbols S0 to S4 of the table `main`, rather than IDs 0 to 4
+    #[serde(default)]
+    table: bool,
+}
+
+/// Publishes quotes of version 2 up to TO_SEND: quote `seq` for symbol `seq % 5`, bid `10 * seq`, ask `bid + 1`; and
+/// with every tenth a book of `levels` levels, priced 0, 1, 2...
+struct FeedNode {
+    levels: u32,
+    symbols: Vec<SymbolId>,
+    sent: Cell<u64>,
+    quotes: Publisher<QuoteV2Msg>,
+    books: Publisher<Flex<BookMsg>>,
+    book: RefCell<Box<Flex<BookMsg>>>,
+}
+
+impl Node for FeedNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let FeedParams { levels, table } = ctx.params()?;
+        let symbols = if table {
+            let table = ctx.symbol_table::<MainSymbol>()?;
+            (0..5)
+                .map(|k| table.get_index(&MainSymbol::new(&format!("S{k}")).unwrap()))
+                .collect::<Result<_, _>>()?
+        } else {
+            (0..5).map(SymbolId).collect()
+        };
+        ctx.poll(Self::poll);
+        Ok(Self {
+            levels,
+            symbols,
+            sent: Cell::new(0),
+            quotes: ctx.publisher("Quotes", &[])?,
+            books: ctx.publisher("Books", &[levels.max(1)])?,
+            book: RefCell::new(BookMsg::boxed(levels.max(1))),
+        })
+    }
+}
+
+impl FeedNode {
+    fn poll(&self) -> bool {
+        if self.sent.get() >= TO_SEND.load(Ordering::Acquire) {
+            return false;
+        }
+        let seq = self.sent.get() + 1;
+        self.sent.set(seq);
+        let symbol = self.symbols[(seq % 5) as usize];
+        let bid = 10 * seq as i64;
+        self.quotes.publish(symbol, &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
+        if self.levels != 0 && seq.is_multiple_of(10) {
+            let mut book = self.book.borrow_mut();
+            book.clear();
+            book.seq = seq;
+            for price in 0..self.levels {
+                book.array_mut(BookMsg::LEVELS).push(Level { price: i64::from(price) }).unwrap();
+            }
+            self.books.publish(symbol, &book).unwrap();
+        }
+        true
+    }
+}
+
+/// Keeps the quotes it gets as version 1, and the books
+#[derive(Default)]
+struct RecorderNode {
+    /// seq, symbol, bid
+    quotes: RefCell<Vec<(u64, SymbolId, i64)>>,
+    /// seq, and whether its levels were priced 0, 1, 2...
+    books: RefCell<Vec<(u64, usize, bool)>>,
+}
+
+impl Node for RecorderNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+            node.quotes.borrow_mut().push((quote.seq, symbol, quote.bid));
+        })?;
+        ctx.subscribe("Books", |node: &Self, _, book: &Flex<BookMsg>| {
+            let levels = book.array(BookMsg::LEVELS);
+            let right = levels.iter().enumerate().all(|(at, level)| level.price == at as i64);
+            node.books.borrow_mut().push((book.seq, levels.len(), right));
+        })?;
+        Ok(Self::default())
+    }
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::new();
+    registry.add_message::<QuoteV2Msg>().unwrap().add_message::<Flex<BookMsg>>().unwrap();
+    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<RecorderNode>("Recorder").unwrap();
+    add_nodes(&mut registry).unwrap();
+    registry
+}
+
+fn engine(config: &str) -> Engine {
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    engine
+}
+
+fn config_error(config: &str) -> String {
+    let mut engine = Engine::new(registry());
+    match engine.configure(&parse_yaml(config, "a.yaml").unwrap()) {
+        Ok(()) => engine.start().unwrap_err().to_string(),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Waits until `done` is true, at most 20 s
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "waited 20 s for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn publisher<R: Send + 'static>(engine: &mut Engine, get: fn(&UdpPublisher) -> R) -> R {
+    engine.with_node("out", get).unwrap()
+}
+
+fn subscriber<R: Send + 'static>(engine: &mut Engine, get: fn(&UdpSubscriber) -> R) -> R {
+    engine.with_node("in", get).unwrap()
+}
+
+/// received, dropped, gaps, invalid datagrams
+fn counts(engine: &mut Engine) -> (u64, u64, u64, u64) {
+    subscriber(engine, |node| (node.received(), node.dropped(), node.gaps(), node.invalid_datagrams()))
+}
+
+fn quotes(engine: &mut Engine) -> Vec<(u64, SymbolId, i64)> {
+    engine.with_node("recorder", |node: &RecorderNode| node.quotes.borrow().clone()).unwrap()
+}
+
+fn books(engine: &mut Engine) -> Vec<(u64, usize, bool)> {
+    engine.with_node("recorder", |node: &RecorderNode| node.books.borrow().clone()).unwrap()
+}
+
+/// A publishing engine: a feed, and a UdpPublisher of its quotes and books to `address`
+fn publishing(address: &str, feed: &str, params: &str) -> String {
+    format!(
+        "
+symbols: [{{ type: main, capacity: 16 }}]
+nodes:
+  - {{ type: Feed, name: feed, thread: feed, params: {{ {feed} }} }}
+  - {{ type: UdpPublisher, name: out, thread: out, params: {{ address: '{address}', messages: [Quotes, Books]{params} \
+         }} }}
+"
+    )
+}
+
+/// A subscribing engine: a UdpSubscriber on `address`, and a recorder on its thread
+fn subscribing(address: &str, levels: u32, params: &str) -> String {
+    format!(
+        "
+symbols: [{{ type: main, capacity: 16 }}]
+nodes:
+  - {{ type: UdpSubscriber, name: in, thread: net, params: {{ address: '{address}', messages: {{ Quotes: md.Quote, \
+         Books: {{ type: md.Book, capacities: [{levels}] }} }}{params} }} }}
+  - {{ type: Recorder, name: recorder, thread: net }}
+"
+    )
+}
+
+/// The feed publishes up to `last`, then waits until it has
+fn send_up_to(publishing: &mut Engine, last: u64, messages: u64) {
+    TO_SEND.store(last, Ordering::Release);
+    wait_for("the feed", || publisher(publishing, |node| node.sent()) == messages);
+}
+
+#[test]
+fn messages_over_udp() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ""));
+    let port = subscriber(&mut b, |node| node.port());
+    assert_ne!(port, 0);
+    let mut a = engine(&publishing(&format!("127.0.0.1:{port}"), "levels: 3", ", maxDatagram: 200"));
+    // 100 quotes and 10 books at a time: no burst beyond the receive buffer of the system
+    for round in 1..=10 {
+        send_up_to(&mut a, 100 * round, 110 * round);
+        wait_for("the messages", || counts(&mut b).0 == 110 * round);
+    }
+    assert_eq!(counts(&mut b), (1100, 0, 0, 0));
+    let quotes = quotes(&mut b);
+    let expected: Vec<_> = (1..=1000).map(|seq| (seq, SymbolId(seq % 5), 10 * seq as i64)).collect();
+    assert_eq!(quotes, expected, "in order, of version 1, with the IDs of the feed");
+    let expected: Vec<_> = (1..=100).map(|k| (10 * k, 3, true)).collect();
+    assert_eq!(books(&mut b), expected);
+    assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// A subscriber that starts after the publisher sent its Names and Symbols gets them in the next announcement: it
+/// starts with the first message it can publish, without gaps
+#[test]
+fn a_late_subscriber_gets_the_names_and_symbols() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // free once dropped
+    let address = format!("127.0.0.1:{port}");
+    let mut a = engine(&publishing(&address, "table: true", ", symbols: main, announce: 20ms"));
+    send_up_to(&mut a, 5, 5); // nobody receives them: every symbol is sent
+    let mut b = engine(&subscribing(&address, 4, ", symbols: main"));
+    let mut last = 5;
+    wait_for("the quotes", || {
+        last += 1;
+        send_up_to(&mut a, last, last);
+        std::thread::sleep(Duration::from_millis(5));
+        quotes(&mut b).len() >= 5
+    });
+    let (received, _, gaps, invalid) = counts(&mut b);
+    assert_eq!((gaps, invalid), (0, 0), "it starts at the first message it can read");
+    let quotes = quotes(&mut b);
+    assert_eq!(quotes.len() as u64, received);
+    let first = quotes[0].0;
+    assert!(first > 5, "the first quote sent after it started: {first}");
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    for (at, &(seq, symbol, _)) in quotes.iter().enumerate() {
+        assert_eq!(seq, first + at as u64);
+        assert_eq!(table.at(symbol).name(), format!("S{}", seq % 5), "quote {seq}");
+    }
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+fn quote(out: &mut Vec<u8>, sequence: u64, seq: u64) {
+    let record = QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 0 };
+    wire::append_message(out, sequence, 0, seq % 5, bytemuck::bytes_of(&record), 0);
+}
+
+/// Datagrams of fake publishers: each has its own sequence
+#[test]
+fn gaps_late_and_wrong_datagrams() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ""));
+    let to = format!("127.0.0.1:{}", subscriber(&mut b, |node| node.port()));
+    let send = |from: &UdpSocket, frames: &dyn Fn(&mut Vec<u8>)| {
+        let mut datagram = Vec::new();
+        frames(&mut datagram);
+        from.send_to(&datagram, &to).unwrap();
+    };
+    let one = UdpSocket::bind("127.0.0.1:0").unwrap();
+    send(&one, &|out| {
+        wire::append_hello(out, 7, "one", 0);
+        wire::append_name(out, 0, "Quotes", QuoteV2Msg::INFO);
+        quote(out, 1, 1);
+    });
+    wait_for("the first quote", || counts(&mut b).0 == 1);
+    for sequence in [2, 5, 4, 6] {
+        send(&one, &|out| quote(out, sequence, sequence)); // 3 and 4 lost, then 4 too late
+    }
+    wait_for("the quotes", || counts(&mut b).0 == 4 && counts(&mut b).1 == 1);
+    assert_eq!(counts(&mut b), (4, 1, 2, 0));
+    send(&one, &|out| wire::append_heartbeat(out, 9, 0)); // 7, 8 and 9 lost
+    wait_for("the heartbeat", || counts(&mut b).2 == 5);
+    send(&one, &|out| quote(out, 10, 10));
+    wait_for("the quote", || counts(&mut b).0 == 5);
+
+    // Another publisher, with its own numbers: from 1 again
+    let two = UdpSocket::bind("127.0.0.1:0").unwrap();
+    send(&two, &|out| {
+        wire::append_hello(out, 8, "two", 0);
+        wire::append_name(out, 3, "Quotes", QuoteV2Msg::INFO);
+        wire::append_message(out, 1, 3, 1, bytemuck::bytes_of(&QuoteV2Msg { seq: 100, bid: 1, ask: 0 }), 0);
+    });
+    wait_for("the quote of two", || counts(&mut b).0 == 6);
+    send(&one, &|out| quote(out, 11, 11));
+    wait_for("the quote of one", || counts(&mut b).0 == 7);
+    assert_eq!(counts(&mut b), (7, 1, 5, 0), "no gap between the publishers");
+    let seqs: Vec<u64> = quotes(&mut b).iter().map(|&(seq, _, _)| seq).collect();
+    assert_eq!(seqs, [1, 2, 5, 6, 10, 100, 11]);
+
+    send(&one, &|out| quote(out, 12, 12));
+    send(&two, &|out| wire::append_message(out, 2, 1, 0, &[0; 8], 0)); // name 1 was never announced
+    wait_for("the drop", || counts(&mut b).1 == 2);
+    one.send_to(b"not frames", &to).unwrap();
+    wait_for("the invalid datagram", || counts(&mut b).3 == 1);
+    let mut cut = Vec::new();
+    quote(&mut cut, 13, 13);
+    one.send_to(&cut[..cut.len() - 8], &to).unwrap(); // a frame that ends past the datagram
+    wait_for("the cut datagram", || counts(&mut b).3 == 2);
+    let wrong = wire::Header { size: 20, kind: 4, flags: 0, sequence: 14 }; // not a multiple of 8
+    one.send_to(bytemuck::bytes_of(&wrong), &to).unwrap();
+    wait_for("the wrong header", || counts(&mut b).3 == 3);
+    send(&one, &|out| wire::append_name(out, 1 << 16, "Quotes", QuoteV2Msg::INFO)); // past the name numbers
+    wait_for("the wrong name", || counts(&mut b).3 == 4);
+    assert_eq!(counts(&mut b), (8, 2, 5, 4));
+    b.stop().unwrap();
+}
+
+/// What a UdpPublisher sends: a Hello first, the Name before the first message of a name, datagrams of whole frames
+/// within `maxDatagram`, the Hello and the Names again every `announce`, and heartbeats when idle
+#[test]
+fn datagrams_announcements_and_heartbeats() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+    let params = ", maxDatagram: 120, announce: 50ms, heartbeat: 10ms";
+    let mut a = engine(&publishing(&address, "", params));
+    send_up_to(&mut a, 10, 10);
+    // Each datagram: its frames, and their kinds and sequences
+    let mut frames = Vec::new();
+    let mut buffer = vec![0u64; 8192];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut announced, mut heartbeats) = (0, 0);
+    while announced < 2 || heartbeats < 2 {
+        assert!(Instant::now() < deadline, "waited 20 s for the announcements and heartbeats");
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+        let size = socket.recv(bytes).unwrap();
+        assert!(size <= 120, "a datagram of {size} bytes");
+        let mut offset = 0;
+        let mut datagram = Vec::new();
+        while let Some(frame) = wire::read_frame(&bytes[..size], &mut offset).unwrap() {
+            datagram.push((frame.kind, frame.header.sequence));
+        }
+        assert_eq!(offset, size, "whole frames");
+        match datagram[0].0 {
+            wire::Kind::Hello if !frames.is_empty() => {
+                assert_eq!(datagram[1..], [(wire::Kind::Name, 0)], "Hello, then the Name of Quotes");
+                announced += 1;
+            }
+            wire::Kind::Heartbeat if announced > 0 => {
+                assert_eq!(datagram, [(wire::Kind::Heartbeat, 0)]);
+                heartbeats += 1;
+            }
+            _ => {}
+        }
+        frames.push(datagram);
+    }
+    let first: Vec<_> = frames.iter().flatten().take(12).copied().collect();
+    let mut expected = vec![(wire::Kind::Hello, 0), (wire::Kind::Name, 0)];
+    expected.extend((1..=10).map(|sequence| (wire::Kind::Message, sequence)));
+    assert_eq!(first, expected, "in {} datagrams", frames.len());
+    assert!(frames.len() >= 4, "several datagrams of at most 120 bytes");
+    a.stop().unwrap();
+}
+
+/// Datagrams of 32 KB: macOS refuses one above 9216 bytes unless sendBuffer is larger
+#[test]
+fn large_datagrams() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let mut b = engine(&subscribing("127.0.0.1:0", 4096, ", receiveBuffer: 1048576"));
+    let port = subscriber(&mut b, |node| node.port());
+    let params = ", maxDatagram: 60000, sendBuffer: 262144";
+    let mut a = engine(&publishing(&format!("127.0.0.1:{port}"), "levels: 4000", params));
+    for book in 1..=20 {
+        send_up_to(&mut a, 10 * book, 11 * book); // one book at a time
+        wait_for("the book", || counts(&mut b).0 == 11 * book);
+    }
+    assert_eq!(counts(&mut b), (220, 0, 0, 0));
+    assert!(books(&mut b).iter().all(|&(_, levels, right)| levels == 4000 && right));
+    assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why
+#[test]
+fn a_datagram_too_large() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+    let mut a = engine(&publishing(&address, "levels: 10000", ""));
+    send_up_to(&mut a, 9, 9);
+    assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
+    send_up_to(&mut a, 10, 11); // a book of 80 KB: larger than any UDP datagram, a frame that goes alone
+    wait_for("the lost datagram", || publisher(&mut a, |node| node.lost_datagrams()) == 1);
+    assert_eq!(publisher(&mut a, |node| node.send_error()), Some(libc::EMSGSIZE));
+    send_up_to(&mut a, 11, 12); // quote 11, message 12
+    std::thread::sleep(Duration::from_millis(10));
+    assert_eq!(publisher(&mut a, |node| node.lost_datagrams()), 1, "the next ones are sent");
+    let mut buffer = [0u8; 2048];
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut sequences = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sequences.last() != Some(&12) {
+        assert!(Instant::now() < deadline, "waited 20 s for message 12: {sequences:?}");
+        let size = socket.recv(&mut buffer).unwrap();
+        let mut offset = 0;
+        while let Some(frame) = wire::read_frame(&buffer[..size], &mut offset).unwrap() {
+            if frame.kind == wire::Kind::Message {
+                sequences.push(frame.header.sequence);
+            }
+        }
+    }
+    assert_eq!(sequences, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12], "the book, 11, lost");
+    a.stop().unwrap();
+}
+
+#[test]
+fn multicast() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let group = ", interface: 127.0.0.1";
+    let mut b = Engine::new(registry());
+    b.configure(&parse_yaml(&subscribing("239.255.42.42:0", 4, group), "a.yaml").unwrap()).unwrap();
+    if let Err(e) = b.start() {
+        eprintln!("no multicast on this host: {e}");
+        return;
+    }
+    let port = subscriber(&mut b, |node| node.port());
+    let mut a = engine(&publishing(&format!("239.255.42.42:{port}"), "", group));
+    send_up_to(&mut a, 1, 1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while counts(&mut b).0 == 0 {
+        if Instant::now() > deadline {
+            eprintln!("multicast doesn't loop back on this host");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(counts(&mut b), (1, 0, 0, 0));
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+#[test]
+fn config_errors() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let node = |node_type: &str, thread: &str, params: &str| {
+        format!(
+            "nodes:\n  - {{ type: Feed, name: feed, thread: feed }}\n  - {{ type: {node_type}, name: n{thread}, \
+             params: {{ {params} }} }}"
+        )
+    };
+    let column = |config: &str, text: &str| config.lines().nth(2).unwrap().find(text).unwrap() + 1;
+    let publisher = node("UdpPublisher", "", "address: '127.0.0.1:9', messages: [Quotes]");
+    assert_eq!(
+        config_error(&publisher),
+        "node n, new: a.yaml:3:5: a UdpPublisher sends from a thread of its own, not one that publishes its \
+         messages: give the node a thread"
+    );
+    let subscriber = node("UdpSubscriber", "", "address: '127.0.0.1:0', messages: {}");
+    assert_eq!(
+        config_error(&subscriber),
+        "node n, new: a.yaml:3:5: a UdpSubscriber publishes from a thread of its own: give the node a thread"
+    );
+    let cases = [
+        ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], recovery: '0.0.0.0:0'", "'0.0.0.0:0'"),
+        ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], quic: true", "true"),
+        ("UdpSubscriber", "address: '127.0.0.1:0', messages: {}, recover: true", "true"),
+    ];
+    for (node_type, params, value) in cases {
+        let config = node(node_type, ", thread: t", params);
+        let key = params.rsplit(", ").next().unwrap().split(':').next().unwrap();
+        assert_eq!(
+            config_error(&config),
+            format!("node n, new: a.yaml:3:{}: {key} is not there yet", column(&config, value))
+        );
+    }
+    let cases = [
+        (
+            "UdpPublisher",
+            "address: '127.0.0.1:9', messages: [Quotes], interface: eth0",
+            "eth0",
+            "interface eth0: an IPv4 address, e.g. 127.0.0.1",
+        ),
+        (
+            "UdpSubscriber",
+            "address: '127.0.0.1:0', messages: {}, interface: '::1'",
+            "'::1'",
+            "interface ::1: an IPv4 address, e.g. 127.0.0.1",
+        ),
+        (
+            "UdpPublisher",
+            "address: '127.0.0.1:9', messages: [Quotes], maxDatagram: 65508",
+            "65508",
+            "maxDatagram: at most 65507 bytes",
+        ),
+        (
+            "UdpSubscriber",
+            "address: '127.0.0.1:0', messages: {}, receiveBuffer: 4294967296",
+            "4294967296",
+            "receiveBuffer: at most 2147483647 bytes",
+        ),
+        (
+            "UdpPublisher",
+            "address: 'nowhere', messages: [Quotes]",
+            "'nowhere'",
+            "address: nowhere is not host:port",
+        ),
+    ];
+    for (node_type, params, value, error) in cases {
+        let config = node(node_type, ", thread: t", params);
+        assert!(
+            config_error(&config)
+                .starts_with(&format!("node n, new: a.yaml:3:{}: {error}", column(&config, value))),
+            "{}",
+            config_error(&config)
+        );
+    }
+    let typo = node("UdpPublisher", ", thread: t", "address: '127.0.0.1:9', messages: [Quotes], listen: x");
+    assert!(config_error(&typo).contains("unknown field `listen`"), "{}", config_error(&typo));
+    let in_use = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = in_use.local_addr().unwrap().port();
+    let taken = node("UdpSubscriber", ", thread: t", &format!("address: '127.0.0.1:{port}', messages: {{}}"));
+    assert!(
+        config_error(&taken)
+            .starts_with(&format!("node n, pre_start_publish: can't receive on 127.0.0.1:{port}: bind: ")),
+        "{}",
+        config_error(&taken)
+    );
+}

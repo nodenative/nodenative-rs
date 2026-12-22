@@ -8,11 +8,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodenative_channel as channel;
 use nodenative_config::duration;
-use nodenative_core::latency::{LatencyRecorder, cpu_ticks, format_nanos};
-use nodenative_core::{SymbolId, SymbolStore};
-use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing, RingMessage, RingStart};
+use nodenative_core::SymbolStore;
+use nodenative_core::latency::{LatencyRecorder, format_nanos};
+use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
 use rustls::{ServerConfig, ServerConnection};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -21,10 +20,9 @@ use tracing::{info, warn};
 use crate::params::{
     address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
+use crate::stream::{Feed, Stream};
 use crate::{tls, wire};
 
-/// Messages taken from the ring in one step, before the sockets
-const BATCH: usize = 256;
 /// How often new and closed connections are checked
 const CHECK: Duration = Duration::from_millis(1);
 /// Sent bytes kept at the start of a buffer before they are removed
@@ -101,17 +99,10 @@ pub struct TcpPublisher {
 }
 
 struct Running {
-    reader: channel::Subscriber,
-    messages: Vec<RingMessage>,
+    feed: Feed,
     listener: TcpListener,
     clients: Vec<Client>,
     session: u64,
-    /// Of the last message
-    sequence: u64,
-    /// A symbol, its arrays compacted
-    symbol: Vec<u64>,
-    /// With `latency`: the `cpu_ticks` of the publish of each message taken in this step
-    starts: Vec<u64>,
     last_send: Instant,
     next_check: Instant,
 }
@@ -120,13 +111,9 @@ struct Running {
 struct Client {
     stream: TcpStream,
     peer: SocketAddr,
-    out: Vec<u8>,
-    /// Bytes of `out` sent
+    frames: Stream,
+    /// Bytes of `frames.out` sent
     sent: usize,
-    /// By name of the ring: its Name frame was sent
-    names: Vec<bool>,
-    /// By symbol of the table: its Symbol frame was sent
-    symbols: Vec<bool>,
     /// With `tls`: until its handshake ends, `out` waits
     tls: Option<Box<ServerConnection>>,
     accepted: Instant,
@@ -139,7 +126,7 @@ impl Node for TcpPublisher {
         let params = params(&info);
         refuse_later(
             &params,
-            &["conflate", "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval"],
+            &["conflate", "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval", "sendBuffer"],
         )?;
         let address = address(&params, "listen")?;
         let Params { capacity, heartbeat, max_client_buffer, handshake_timeout, .. } = params.to()?;
@@ -173,24 +160,17 @@ impl Node for TcpPublisher {
     }
 
     fn pre_start_receive(&self) -> NodeResult {
-        let RingStart { reader, messages, timed } = self.ring.take().ok_or("the start gives the ring")?;
-        if let Some(long) = messages.iter().find(|message| message.name.len() > usize::from(u16::MAX)) {
-            return Err(format!("the message name {}... is longer than 64 KiB", &long.name[..64]).into());
-        }
+        let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?)?;
         let listener =
             TcpListener::bind(self.address).map_err(|e| format!("can't listen on {}: {e}", self.address))?;
         listener.set_nonblocking(true)?;
         self.port.set(listener.local_addr()?.port());
         let now = Instant::now();
         *self.running.borrow_mut() = Some(Running {
-            reader,
-            messages,
+            feed,
             listener,
             clients: Vec::new(),
             session: random_session(),
-            sequence: 0,
-            symbol: Vec::new(),
-            starts: if timed { Vec::with_capacity(BATCH) } else { Vec::new() },
             last_send: now,
             next_check: now,
         });
@@ -242,22 +222,11 @@ impl TcpPublisher {
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
-        let Running { reader, messages, clients, sequence, symbol: buffer, starts, .. } = &mut *running;
+        let Running { feed, clients, .. } = &mut *running;
         let symbols = self.symbols.as_deref();
-        let timed = self.latency.is_some();
-        let taken = reader.poll(BATCH, |frame| {
-            *sequence += 1;
-            let mut bytes = frame.bytes;
-            if timed {
-                let (start, rest) = bytes.split_at(size_of::<u64>());
-                starts.push(bytemuck::pod_read_unaligned(start)); // at most BATCH: no allocation
-                bytes = rest;
-            }
-            let (symbol, record) = bytes.split_at(size_of::<SymbolId>());
-            let symbol: SymbolId = bytemuck::pod_read_unaligned(symbol);
+        let taken = feed.take(|taken, buffer| {
             for client in clients.iter_mut() {
-                let symbol = client.symbol(symbols, symbol, buffer);
-                client.encode(frame.kind, &messages[frame.kind as usize], symbol, record, *sequence);
+                client.frames.encode(&taken, symbols, buffer);
             }
         });
         self.sent.set(self.sent.get() + taken as u64);
@@ -270,7 +239,7 @@ impl TcpPublisher {
             busy |= self.check_handshakes(running, now);
             if now.duration_since(running.last_send) >= self.heartbeat {
                 for client in &mut running.clients {
-                    wire::append_heartbeat(&mut client.out, running.sequence, 0);
+                    wire::append_heartbeat(&mut client.frames.out, running.feed.sequence, 0);
                 }
                 running.last_send = now;
             }
@@ -279,15 +248,7 @@ impl TcpPublisher {
             running.last_send = now;
             busy = true;
         }
-        if let Some(latency) = &self.latency
-            && !running.starts.is_empty()
-        {
-            let now = cpu_ticks();
-            for &start in &running.starts {
-                latency.record(now.saturating_sub(start));
-            }
-            running.starts.clear();
-        }
+        running.feed.sent(self.latency.as_deref());
         busy
     }
 
@@ -300,7 +261,7 @@ impl TcpPublisher {
             let error = match client.handshake(&self.name).and_then(|()| client.write()) {
                 Ok(count) => {
                     sent |= count != 0;
-                    let pending = client.out.len() - client.sent;
+                    let pending = client.frames.out.len() - client.sent;
                     if pending > self.max_client_buffer {
                         self.slow_clients.set(self.slow_clients.get() + 1);
                         Some(format!("too slow, {pending} bytes waiting"))
@@ -342,20 +303,16 @@ impl TcpPublisher {
                     continue;
                 }
             };
-            let mut out = Vec::new();
-            wire::append_hello(&mut out, running.session, &self.name, 0);
             info!(
                 "tcp publisher {}: subscriber {peer} connected, from message {}",
                 self.name,
-                running.sequence + 1
+                running.feed.sequence + 1
             );
             running.clients.push(Client {
                 stream,
                 peer,
-                out,
+                frames: Stream::new(running.feed.messages.len(), running.session, &self.name, 0),
                 sent: 0,
-                names: vec![false; running.messages.len()],
-                symbols: Vec::new(),
                 tls,
                 accepted: Instant::now(),
             });
@@ -421,43 +378,14 @@ impl TcpPublisher {
 }
 
 impl Client {
-    /// The symbol of a message on the wire. With a table, its Symbol frame goes first, the first time: the symbol is
-    /// in the table before a message about it goes into the ring. Not one of the table: `NO_SYMBOL`.
-    fn symbol(&mut self, table: Option<&SymbolStore>, symbol: SymbolId, buffer: &mut Vec<u64>) -> u64 {
-        let Some(table) = table else { return symbol.0 }; // as it is; SymbolId::UNDEFINED is NO_SYMBOL
-        let Some(record) = table.get(symbol) else { return wire::NO_SYMBOL };
-        let at = symbol.0 as usize; // less than the capacity of the table, which is in memory
-        if self.symbols.get(at) != Some(&true) {
-            if self.symbols.len() <= at {
-                self.symbols.resize(at + 1, false);
-            }
-            let info = table.info();
-            let size = info.compact_size(record.bytes());
-            buffer.resize(size.div_ceil(8), 0);
-            let out = &mut bytemuck::cast_slice_mut::<u64, u8>(buffer)[..size];
-            info.compact(record.bytes(), out);
-            wire::append_symbol(&mut self.out, symbol.0, info, out);
-            self.symbols[at] = true;
-        }
-        symbol.0
-    }
-
-    /// Appends a message, after the Name frame of its name the first time
-    fn encode(&mut self, kind: u32, message: &RingMessage, symbol: u64, record: &[u8], sequence: u64) {
-        if !self.names[kind as usize] {
-            wire::append_name(&mut self.out, kind, &message.name, message.info);
-            self.names[kind as usize] = true;
-        }
-        wire::append_message(&mut self.out, sequence, kind, symbol, record, 0);
-    }
-
     /// Writes as much as the socket takes; with TLS, after the handshake only. Returns the bytes of `out` written.
     fn write(&mut self) -> std::io::Result<usize> {
         let mut written = 0;
+        let out = &mut self.frames.out;
         match &mut self.tls {
             None => {
-                while self.sent < self.out.len() {
-                    match self.stream.write(&self.out[self.sent..]) {
+                while self.sent < out.len() {
+                    match self.stream.write(&out[self.sent..]) {
                         Ok(0) => return Err(ErrorKind::WriteZero.into()),
                         Ok(count) => {
                             self.sent += count;
@@ -472,19 +400,19 @@ impl Client {
             Some(tls) if tls.is_handshaking() => return Ok(0),
             Some(tls) => {
                 // A record at a time, once the previous ones are in the socket: rustls never holds more than one
-                while send_tls(tls, &mut self.stream)? && self.sent < self.out.len() {
-                    let end = self.out.len().min(self.sent + RECORD);
-                    let count = tls.writer().write(&self.out[self.sent..end])?;
+                while send_tls(tls, &mut self.stream)? && self.sent < out.len() {
+                    let end = out.len().min(self.sent + RECORD);
+                    let count = tls.writer().write(&out[self.sent..end])?;
                     self.sent += count;
                     written += count;
                 }
             }
         }
-        if self.sent == self.out.len() {
-            self.out.clear();
+        if self.sent == out.len() {
+            out.clear();
             self.sent = 0;
         } else if self.sent > KEEP_SENT {
-            self.out.drain(..self.sent);
+            out.drain(..self.sent);
             self.sent = 0;
         }
         Ok(written)
@@ -579,7 +507,8 @@ impl fmt::Display for TcpPublisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "tcp publisher {} ({}, port {})", self.name, self.address, self.port())?;
         if let Some(running) = &*self.running.borrow() {
-            let names: Vec<&str> = running.messages.iter().map(|message| message.name.as_str()).collect();
+            let names: Vec<&str> =
+                running.feed.messages.iter().map(|message| message.name.as_str()).collect();
             write!(f, ": messages {}", names.join(", "))?;
         }
         match &self.symbols {

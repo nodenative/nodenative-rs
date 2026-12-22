@@ -621,6 +621,12 @@ fn config_errors() {
         config_error(&later),
         format!("node n, new: a.yaml:3:{}: conflate is not there yet", column(&later, "true"))
     );
+    let later =
+        node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: {}, receiveBuffer: 1");
+    assert_eq!(
+        config_error(&later),
+        format!("node n, new: a.yaml:3:{}: receiveBuffer is not there yet", column(&later, "1 }"))
+    );
     let address = node("TcpPublisher", ", thread: out", "listen: 'nowhere', messages: [Quotes]");
     assert!(
         config_error(&address).starts_with(&format!(

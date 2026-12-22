@@ -1,7 +1,7 @@
 //! What the network nodes read from their config
 
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -38,6 +38,26 @@ pub(crate) fn address(params: &Value, key: &str) -> Result<SocketAddr, ConfigErr
     let mut addresses =
         text.to_socket_addrs().map_err(|e| value.error(format!("{key}: {text} is not host:port: {e}")))?;
     addresses.next().ok_or_else(|| value.error(format!("{key}: {text} has no address")))
+}
+
+/// `interface`, the IPv4 address of the interface of multicast
+pub(crate) fn interface(params: &Value) -> Result<Option<Ipv4Addr>, ConfigError> {
+    let Some(value) = params.get("interface") else { return Ok(None) };
+    let text: String = value.to()?;
+    let address = text
+        .parse()
+        .map_err(|_| value.error(format!("interface {text}: an IPv4 address, e.g. 127.0.0.1")))?;
+    Ok(Some(address))
+}
+
+/// A size in bytes, at most `max`
+pub(crate) fn bytes(params: &Value, key: &str, max: usize) -> Result<Option<usize>, ConfigError> {
+    let Some(value) = params.get(key) else { return Ok(None) };
+    let size: u64 = value.to()?;
+    match usize::try_from(size) {
+        Ok(size) if size <= max => Ok(Some(size)),
+        _ => Err(value.error(format!("{key}: at most {max} bytes"))),
+    }
 }
 
 /// The table of `symbols`, a symbol type of the config, or of the only type of the config derived from it

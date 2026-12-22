@@ -8,7 +8,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
-  symbols and with TLS
+  symbols, with TLS, and over UDP
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -288,6 +288,33 @@ trips each, 2026-12-22, nodenative at `7af767d`, load 2.5 before and 3.8 after: 
 An earlier run of `symbols`, at `bd4265d`, stopped in round 3: the C++ relay logged `connected, from message 2`. The
 Rust subscriber said `connected()` at the TCP connect, before the publisher accepted, and the bench sent its first
 message into that gap. `connected()` now waits for the publisher's first frame ([network](network.md)).
+
+### Over UDP
+
+The same round trip with a UdpPublisher and a UdpSubscriber at each step (`CASE=udp`): the sender to the relay, the
+relay to the receiver, each subscriber started before the publisher that sends to it. All four cases in turns, the
+medians of 5 rounds of 20000 round trips each, 2026-12-22, the C++ `engine_sample` of 03:29 (`7af767d`), load 2.9
+before and 4.4 after: indicative. Raw results:
+[2026-12-22-i9-9980HK-relay-udp.tsv](../bench/results/2026-12-22-i9-9980HK-relay-udp.tsv).
+
+| Relay | Case | Fastest | Median | 99th percentile |
+|---|---|---:|---:|---:|
+| Rust | UDP | 16.9 | 20.2 | 68.2 |
+| C++ | UDP | 16.4 | 19.9 | 79.6 |
+| Rust | TCP plain | 12.8 | 22.4 | 74.7 |
+| C++ | TCP plain | 12.5 | 21.6 | 92.5 |
+| Rust | TCP symbols | 13.2 | 22.6 | 75.3 |
+| C++ | TCP symbols | 12.6 | 23.2 | 103.4 |
+| Rust | TCP TLS | 15.3 | 27.0 | 79.5 |
+| C++ | TCP TLS | 19.4 | 25.9 | 109.8 |
+
+- **UDP costs the same in both**, 20 µs: 2 µs under TCP for the median, 4 µs over it for the fastest trip. Each
+  datagram is one `send()` and one `recv()` in both; why the fastest trip is slower than with TCP isn't measured.
+- **The TCP nodes didn't change** with the code they now share with the UDP nodes (`Feed`, `Stream`, `Decoder`): the
+  Rust medians are those of the run above, 22.4 and 22.6 µs, and TLS 27.0 against 26.1, its round 5 at 29.2 while the
+  load rose (C++ too: 30.7).
+- The 99th percentile is lower in Rust in every case, as the median of the rounds; not in every round (UDP round 1:
+  72.0 against 59.4).
 
 ## Tokio
 

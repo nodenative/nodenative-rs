@@ -90,6 +90,7 @@ the threads.
 ## Tests
 
 - Engine tests share statics (`LOG`): each test takes the `SERIAL` mutex.
+- `localhost` is `::1` first on the CI runners, `127.0.0.1` here: a test that connects to it listens on it too.
 - Config errors have `file:line:column` of the value. Compute the column (`line.index(value) + 1`) instead of
   guessing it.
 - Multi-line edits: a short Python script that asserts each old text occurs once is faster and safer than `sed`.

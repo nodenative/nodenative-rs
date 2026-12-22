@@ -1,0 +1,291 @@
+//! `UdpPublisher`: sends the messages of the names it matches in datagrams, to a multicast group or to one address
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nodenative_config::duration;
+use nodenative_core::SymbolStore;
+use nodenative_core::latency::LatencyRecorder;
+use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use tracing::{info, warn};
+
+use crate::params::{
+    address, bytes, interface, one_second, params, random_session, refuse_later, require_thread, symbol_store,
+};
+use crate::sockets::udp_sender;
+use crate::stream::{Feed, Stream};
+use crate::wire;
+
+/// How often the announcement and the heartbeat are checked
+const CHECK: Duration = Duration::from_millis(1);
+/// The largest UDP datagram over IPv4
+const MAX_DATAGRAM: usize = 65507;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Params {
+    #[serde(rename = "address")]
+    _address: IgnoredAny,
+    #[serde(rename = "messages")]
+    _messages: IgnoredAny,
+    #[serde(rename = "symbols", default)]
+    _symbols: Option<IgnoredAny>,
+    #[serde(rename = "latency", default)]
+    _latency: Option<IgnoredAny>,
+    #[serde(rename = "interface", default)]
+    _interface: Option<IgnoredAny>,
+    #[serde(rename = "maxDatagram", default)]
+    _max_datagram: Option<IgnoredAny>,
+    #[serde(rename = "sendBuffer", default)]
+    _send_buffer: Option<IgnoredAny>,
+    #[serde(default = "one_hop")]
+    ttl: u8,
+    #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
+    announce: Duration,
+    #[serde(default = "default_capacity")]
+    capacity: usize,
+    #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
+    heartbeat: Duration,
+}
+
+fn one_hop() -> u8 {
+    1
+}
+
+fn default_capacity() -> usize {
+    4096
+}
+
+/// Sends each message of the names of `messages` to `address`, a multicast group or one address, in datagrams of
+/// whole frames, at most `maxDatagram` bytes each. See `doc/network.md`.
+///
+/// It never waits: a datagram the system refuses is lost, and counted by `lost_datagrams()`. A subscriber sees the
+/// messages it lost as a gap in their sequence.
+///
+/// Every `announce` it sends again its Hello, the Names and the Symbols it sent: a subscriber that starts later, or
+/// lost them, knows the messages that follow.
+///
+/// With `latency`, it measures the stage `send`: from the publish of a message to its datagram.
+pub struct UdpPublisher {
+    name: String,
+    address: SocketAddr,
+    interface: Option<Ipv4Addr>,
+    ttl: u8,
+    max_datagram: usize,
+    send_buffer: Option<usize>,
+    announce: Duration,
+    heartbeat: Duration,
+    symbols: Option<Arc<SymbolStore>>,
+    ring: NodeRing,
+    latency: Option<Rc<LatencyRecorder>>,
+    running: RefCell<Option<Running>>,
+    sent: Cell<u64>,
+    lost_datagrams: Cell<u64>,
+    send_error: Cell<Option<i32>>,
+}
+
+struct Running {
+    feed: Feed,
+    socket: UdpSocket,
+    stream: Stream,
+    session: u64,
+    last_send: Instant,
+    last_announce: Instant,
+    next_check: Instant,
+}
+
+impl Node for UdpPublisher {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let info = ctx.info().clone();
+        require_thread(&info, "sends from a thread of its own, not one that publishes its messages")?;
+        let params = params(&info);
+        refuse_later(&params, &["recovery", "quic", "fullDisruptorReport", "fullDisruptorInterval"])?;
+        let address = address(&params, "address")?;
+        let Params { ttl, announce, capacity, heartbeat, .. } = params.to()?;
+        let max_datagram = bytes(&params, "maxDatagram", MAX_DATAGRAM)?.unwrap_or(1400);
+        let send_buffer = bytes(&params, "sendBuffer", i32::MAX as usize)?;
+        let interface = interface(&params)?;
+        let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
+        let latency = ctx.latency_param("send")?;
+        let ring = if latency.is_some() {
+            ctx.timed_ring(messages, capacity)?
+        } else {
+            ctx.ring(messages, capacity)?
+        };
+        let symbols = symbol_store(ctx, &params)?;
+        ctx.poll_input(Self::step);
+        Ok(Self {
+            name: info.name.clone(),
+            address,
+            interface,
+            ttl,
+            max_datagram,
+            send_buffer,
+            announce,
+            heartbeat,
+            symbols,
+            ring,
+            latency,
+            running: RefCell::new(None),
+            sent: Cell::new(0),
+            lost_datagrams: Cell::new(0),
+            send_error: Cell::new(None),
+        })
+    }
+
+    fn pre_start_receive(&self) -> NodeResult {
+        let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?)?;
+        let socket = udp_sender(self.address, self.interface, self.ttl, self.send_buffer)
+            .map_err(|e| format!("can't send to {}: {e}", self.address))?;
+        let session = random_session();
+        let stream = Stream::new(feed.messages.len(), session, &self.name, 0);
+        let now = Instant::now();
+        *self.running.borrow_mut() = Some(Running {
+            feed,
+            socket,
+            stream,
+            session,
+            last_send: now,
+            last_announce: now,
+            next_check: now,
+        });
+        info!("{self}");
+        Ok(())
+    }
+
+    fn stop_receive(&self) -> NodeResult {
+        self.step(); // what the publishers put in before they stopped
+        self.running.borrow_mut().take();
+        Ok(())
+    }
+}
+
+impl UdpPublisher {
+    /// Messages taken from the ring
+    pub fn sent(&self) -> u64 {
+        self.sent.get()
+    }
+
+    /// Datagrams the system refused: a full send buffer, a datagram too large. Lost.
+    pub fn lost_datagrams(&self) -> u64 {
+        self.lost_datagrams.get()
+    }
+
+    /// The error (`errno`) of the last datagram the system refused for another reason than a full buffer: `EMSGSIZE`
+    /// for one too large. Logged once as a warning.
+    pub fn send_error(&self) -> Option<i32> {
+        self.send_error.get()
+    }
+
+    /// One turn of its thread: the messages of the ring into frames, every millisecond the announcement and the
+    /// heartbeat when it is time, then the frames into datagrams
+    fn step(&self) -> bool {
+        let mut running = self.running.borrow_mut();
+        let Some(running) = running.as_mut() else { return false };
+        let Running { feed, stream, .. } = &mut *running;
+        let symbols = self.symbols.as_deref();
+        let taken = feed.take(|taken, buffer| stream.encode(&taken, symbols, buffer));
+        self.sent.set(self.sent.get() + taken as u64);
+        let now = Instant::now();
+        if now >= running.next_check {
+            running.next_check = now + CHECK;
+            if now.duration_since(running.last_announce) >= self.announce {
+                let Running { feed, stream, session, .. } = &mut *running;
+                stream.announce(*session, &self.name, 0, &feed.messages, symbols, &mut feed.symbol);
+                running.last_announce = now;
+            }
+            if now.duration_since(running.last_send) >= self.heartbeat {
+                wire::append_heartbeat(&mut running.stream.out, running.feed.sequence, 0);
+            }
+        }
+        let sent = self.flush(running);
+        if sent {
+            running.last_send = now;
+        }
+        running.feed.sent(self.latency.as_deref());
+        taken != 0 || sent
+    }
+
+    /// Sends the frames in datagrams: whole frames in each, at most `maxDatagram` bytes, a larger frame alone.
+    /// Returns whether it sent any.
+    fn flush(&self, running: &mut Running) -> bool {
+        let out = &mut running.stream.out;
+        if out.is_empty() {
+            return false;
+        }
+        let mut start = 0;
+        while start < out.len() {
+            let mut end = start;
+            while end < out.len() {
+                let size = wire::frame_size(&out[end..]);
+                if end > start && end + size - start > self.max_datagram {
+                    break;
+                }
+                end += size;
+            }
+            self.send(&running.socket, &out[start..end]);
+            start = end;
+        }
+        out.clear();
+        true
+    }
+
+    /// Sends a datagram, without waiting: one the system refuses is lost
+    fn send(&self, socket: &UdpSocket, datagram: &[u8]) {
+        let error = loop {
+            match socket.send(datagram) {
+                Ok(_) => return,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break e,
+            }
+        };
+        self.lost_datagrams.set(self.lost_datagrams.get() + 1);
+        let code = error.raw_os_error();
+        if error.kind() == ErrorKind::WouldBlock || code == Some(libc::ENOBUFS) {
+            return; // a full buffer: nothing to say
+        }
+        if code != self.send_error.get() {
+            // Said once: the next datagrams likely fail the same way
+            let hint = if code == Some(libc::EMSGSIZE) {
+                " (lower maxDatagram, or raise sendBuffer: on macOS it limits datagrams to 9216 bytes by default)"
+            } else {
+                ""
+            };
+            warn!("udp publisher {}: datagrams not sent: {error}{hint}", self.name);
+            self.send_error.set(code);
+        }
+    }
+}
+
+/// `udp publisher out (239.1.1.1:9001): messages Books, Quotes; symbols main`
+impl fmt::Display for UdpPublisher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "udp publisher {} ({}", self.name, self.address)?;
+        if let Some(interface) = self.interface {
+            write!(f, ", interface {interface}")?;
+        }
+        f.write_str(")")?;
+        if let Some(running) = &*self.running.borrow() {
+            let names: Vec<&str> =
+                running.feed.messages.iter().map(|message| message.name.as_str()).collect();
+            write!(f, ": messages {}", names.join(", "))?;
+        }
+        match &self.symbols {
+            Some(table) => write!(f, "; symbols {}", table.info().name),
+            None => f.write_str("; symbols as they are"),
+        }
+    }
+}
+
+impl fmt::Debug for UdpPublisher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "UdpPublisher({})", self.name)
+    }
+}

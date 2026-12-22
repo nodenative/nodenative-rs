@@ -3,11 +3,11 @@
 //!
 //! Every frame starts with a [`Header`] and is a multiple of 8 bytes, so the records in it stay aligned to 8 when frames
 //! follow each other in an aligned buffer. The publisher numbers its Message frames 1, 2, 3...: the same sequence for
-//! every connection, so that a subscriber sees the messages it missed. The other frames have the sequence 0.
+//! every connection and for UDP, so that a subscriber sees the messages it missed. The other frames have the sequence 0.
 //!
 //! | Frame | Content |
 //! |---|---|
-//! | Hello | the session (random, new at each start of the publisher) and the publisher's name: first on a connection |
+//! | Hello | the session (random, new at each start of the publisher) and the publisher's name: first on a connection; UDP: with each announcement |
 //! | Name | a message name and its type: the publisher's number for it, the type ID and version, the sizes |
 //! | Symbol | a symbol of the publisher's table: its index there and its record |
 //! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
@@ -266,6 +266,12 @@ pub fn read_frame<'a>(data: &'a [u8], offset: &mut usize) -> Result<Option<Frame
     }
     *offset += header.size as usize;
     Ok(Some(Frame { header, kind, body: &rest[HEADER..header.size as usize] }))
+}
+
+/// The size of the first frame of frames this process wrote, which are whole
+pub(crate) fn frame_size(frames: &[u8]) -> usize {
+    let header: Header = bytemuck::pod_read_unaligned(&frames[..HEADER]);
+    header.size as usize
 }
 
 /// A Hello frame
