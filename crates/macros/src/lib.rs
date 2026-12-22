@@ -3,6 +3,10 @@
 //! They make a struct plain data (`#[repr(C)]`, `Copy`, [`bytemuck::Pod`](https://docs.rs/bytemuck)) and describe its
 //! layout in a `RecordInfo`. `Pod` refuses a struct with padding bytes, so padding fields are explicit, and the layout
 //! is the same in every process.
+//!
+//! They describe its fields too, for the text forms of records (`doc/text.md`): all but those whose name starts with
+//! `_`. A field attribute says what an integer or bytes hold: `#[text]` on a `[u8; N]`, `#[timestamp]` (nanoseconds
+//! since 1970) or `#[duration]` (nanoseconds) on an `i64`.
 
 mod record;
 
@@ -38,6 +42,19 @@ pub fn symbol(args: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn element(args: TokenStream, item: TokenStream) -> TokenStream {
     let _ = parse_macro_input!(args as syn::parse::Nothing);
-    let item = parse_macro_input!(item as ItemStruct);
-    record::plain_data(&item).into()
+    let mut item = parse_macro_input!(item as ItemStruct);
+    match record::text_form(&mut item) {
+        Ok(text) => {
+            let ty = &item.ident;
+            let data = record::plain_data(&item);
+            quote::quote! {
+                #data
+                #text
+                // The checks of the fields run when the struct is compiled, not when it is first used
+                const _: () = { let _ = <#ty as ::nodenative::TextForm>::FIELD; };
+            }
+            .into()
+        }
+        Err(error) => error.into_compile_error().into(),
+    }
 }

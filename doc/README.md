@@ -15,6 +15,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | Page | Content |
 |---|---|
 | [Records](records.md) | Plain data structs, IDs, versions, arrays (`Flex`) |
+| [Text](text.md) | Records as text and back: a pretty print, JSON, CSV |
 | [Messages](messages.md) | Message names, dispatchers, publish and subscribe |
 | [Symbols](symbols.md) | Symbol tables and `get_index()`, parents |
 | [Nodes](nodes.md) | `Node`, `NodeContext`, phases, the registry and the engine |
@@ -86,7 +87,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Config: YAML, JSON with comments, interpolation, durations | done |
 | Latencies of the nodes, the LatencyMonitor, `LatencyMsg` | done |
 | `run()`: command line, log, signals | done |
-| Text forms of records (`NN_FIELDS`), MsgPrinter | next |
+| Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |
+| MsgPrinter | next |
 | ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |

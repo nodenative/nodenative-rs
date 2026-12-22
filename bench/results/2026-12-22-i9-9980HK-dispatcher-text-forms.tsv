@@ -1,0 +1,82 @@
+# dispatcher, main (a3e7517) and text-forms in turns; load before: 4.21 5.08 4.47
+before	1	order, no subscriber	2.28	2.79	3.20
+before	1	order, 1 subscriber	4.38	4.48	9.80
+before	1	order, 4 subscribers	8.06	8.31	16.00
+before	1	order, 16 subscribers	24.02	26.45	35.98
+before	1	order through a chain of 3 nodes	12.95	14.21	31.16
+before	1	order v1 to a v2 subscriber (copy)	13.88	15.54	23.85
+before	1	book of 10 levels, 1 subscriber	13.82	14.67	18.18
+before	1	book v1, a v1 and a v2 subscriber (copy)	61.61	71.40	107.51
+after	1	order, no subscriber	2.18	2.18	4.04
+after	1	order, 1 subscriber	3.95	4.22	5.01
+after	1	order, 4 subscribers	8.72	9.54	17.87
+after	1	order, 16 subscribers	23.67	26.25	37.83
+after	1	order through a chain of 3 nodes	12.89	14.15	20.99
+after	1	order v1 to a v2 subscriber (copy)	13.59	15.65	32.80
+after	1	book of 10 levels, 1 subscriber	14.56	15.04	27.18
+after	1	book v1, a v1 and a v2 subscriber (copy)	61.77	67.92	101.79
+before	2	order, no subscriber	2.13	2.14	6.62
+before	2	order, 1 subscriber	4.38	5.49	11.50
+before	2	order, 4 subscribers	8.43	10.48	14.08
+before	2	order, 16 subscribers	24.02	25.90	44.33
+before	2	order through a chain of 3 nodes	13.72	14.70	25.77
+before	2	order v1 to a v2 subscriber (copy)	14.16	15.90	26.96
+before	2	book of 10 levels, 1 subscriber	12.63	13.99	26.30
+before	2	book v1, a v1 and a v2 subscriber (copy)	60.15	69.95	105.22
+after	2	order, no subscriber	2.28	2.79	6.80
+after	2	order, 1 subscriber	4.24	4.37	12.11
+after	2	order, 4 subscribers	9.00	12.08	15.57
+after	2	order, 16 subscribers	24.52	25.97	39.43
+after	2	order through a chain of 3 nodes	13.53	14.08	26.60
+after	2	order v1 to a v2 subscriber (copy)	14.24	14.98	32.30
+after	2	book of 10 levels, 1 subscriber	13.59	14.80	24.88
+after	2	book v1, a v1 and a v2 subscriber (copy)	62.83	71.07	109.79
+before	3	order, no subscriber	2.18	2.18	5.25
+before	3	order, 1 subscriber	4.19	4.60	7.61
+before	3	order, 4 subscribers	7.89	8.45	18.15
+before	3	order, 16 subscribers	24.02	26.26	43.65
+before	3	order through a chain of 3 nodes	13.09	13.32	26.49
+before	3	order v1 to a v2 subscriber (copy)	13.94	16.17	24.25
+before	3	book of 10 levels, 1 subscriber	12.80	13.52	21.70
+before	3	book v1, a v1 and a v2 subscriber (copy)	61.08	72.56	106.63
+after	3	order, no subscriber	2.39	2.39	5.54
+after	3	order, 1 subscriber	4.32	4.32	4.41
+after	3	order, 4 subscribers	8.32	8.96	12.80
+after	3	order, 16 subscribers	24.52	26.47	36.66
+after	3	order through a chain of 3 nodes	13.16	14.40	28.57
+after	3	order v1 to a v2 subscriber (copy)	15.21	15.59	16.97
+after	3	book of 10 levels, 1 subscriber	14.22	15.04	16.45
+after	3	book v1, a v1 and a v2 subscriber (copy)	60.01	70.40	99.46
+before	4	order, no subscriber	2.13	2.13	5.66
+before	4	order, 1 subscriber	3.95	4.13	6.50
+before	4	order, 4 subscribers	8.35	8.92	13.73
+before	4	order, 16 subscribers	24.73	26.49	48.80
+before	4	order through a chain of 3 nodes	12.77	13.54	20.60
+before	4	order v1 to a v2 subscriber (copy)	13.87	15.91	23.23
+before	4	book of 10 levels, 1 subscriber	13.67	15.04	23.38
+before	4	book v1, a v1 and a v2 subscriber (copy)	60.56	71.72	82.91
+after	4	order, no subscriber	2.09	2.09	4.65
+after	4	order, 1 subscriber	4.25	4.45	7.11
+after	4	order, 4 subscribers	8.63	10.63	12.36
+after	4	order, 16 subscribers	23.49	26.58	43.57
+after	4	order through a chain of 3 nodes	13.17	14.40	32.45
+after	4	order v1 to a v2 subscriber (copy)	13.88	15.21	20.60
+after	4	book of 10 levels, 1 subscriber	13.59	14.46	17.16
+after	4	book v1, a v1 and a v2 subscriber (copy)	62.10	68.50	104.36
+before	5	order, no subscriber	2.18	2.18	5.28
+before	5	order, 1 subscriber	3.95	4.22	6.18
+before	5	order, 4 subscribers	8.54	8.76	9.46
+before	5	order, 16 subscribers	24.19	27.14	34.89
+before	5	order through a chain of 3 nodes	12.77	13.78	20.64
+before	5	order v1 to a v2 subscriber (copy)	15.91	16.53	19.55
+before	5	book of 10 levels, 1 subscriber	14.26	15.72	24.57
+before	5	book v1, a v1 and a v2 subscriber (copy)	59.94	68.30	105.41
+after	5	order, no subscriber	2.18	2.18	4.72
+after	5	order, 1 subscriber	3.95	4.22	8.37
+after	5	order, 4 subscribers	8.14	8.74	13.52
+after	5	order, 16 subscribers	23.50	26.39	39.48
+after	5	order through a chain of 3 nodes	12.89	13.75	25.48
+after	5	order v1 to a v2 subscriber (copy)	13.58	15.24	23.36
+after	5	book of 10 levels, 1 subscriber	13.59	14.35	27.61
+after	5	book v1, a v1 and a v2 subscriber (copy)	61.00	68.62	117.73
+# load after: 4.28 5.02 4.46

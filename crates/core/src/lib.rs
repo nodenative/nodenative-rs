@@ -3,6 +3,7 @@
 //! - [`RecordInfo`], [`Record`], [`Flex`]: plain data with a stable layout, versions and arrays
 //! - [`Message`], [`Dispatcher`], [`Publisher`]: records sent between nodes, by name
 //! - [`Symbol`], [`SymbolTable`]: records kept for the whole run, found by their identity
+//! - [`text`]: records as text, in a pretty print, JSON and CSV
 //! - [`latency`]: the clock of the CPU, and latencies that one thread records and another collects
 //!
 //! This crate knows nothing of configs, nodes or logs: see `nodenative-engine`.
@@ -15,13 +16,14 @@ pub mod latency;
 mod message;
 mod record;
 mod symbol;
+pub mod text;
 
 pub use dispatcher::{DispatchError, Dispatcher, Endpoint, PublishError, Publisher, RawPublisher};
 pub use message::{Message, MessageHeader};
 pub use nodenative_macros::{element, message, symbol};
 pub use record::{
-    ArrayFull, ArrayHeader, ArrayInfo, ArrayIter, ArrayKey, ArrayMut, ArrayRef, Dim, Flex, MAX_ARRAYS,
-    RawRecord, Record, RecordId, RecordInfo,
+    ArrayFull, ArrayHeader, ArrayInfo, ArrayIter, ArrayKey, ArrayMut, ArrayRef, Dim, Field, FieldType,
+    Fields, Flex, MAX_ARRAYS, RawRecord, Record, RecordId, RecordInfo, TextForm,
 };
 pub use symbol::{
     MainSymbol, NameTooLong, Symbol, SymbolArrays, SymbolError, SymbolHeader, SymbolId, SymbolKey,

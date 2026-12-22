@@ -126,3 +126,8 @@ in all versions. It is the layout of the C++ version.
 - The descriptors are data, which may come from another process one day: `array()` checks that the array is inside the
   record before it gives access to it, once for each call, and panics if not. The dispatcher refuses such a message
   before (`PublishError::Invalid`).
+
+## Text
+
+`record.pretty()`, `to_json()`, `to_csv()` and `read_json()`, `read_csv()` write a record as text and read it back,
+from the fields that the macros describe: see [Text](text.md).

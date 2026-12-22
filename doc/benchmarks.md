@@ -53,6 +53,27 @@ doesn't grow with the number of levels.
 got larger, C++ calls `memcpy` and `memset` for each one. Here the array is zeroed once, and the elements are copied by
 a loop made for their size (`crates/core/src/record/convert.rs`). The C++ version could do the same.
 
+### With the fields of records
+
+The text forms of records added the fields to `RecordInfo` and `ArrayInfo`, which the publish path reads: an
+`ArrayInfo` went from 16 to 24 bytes. No code of the publish path changed. Rust LTO, median of 5 rounds of each in
+turns, in ns:
+
+| Case | Before (`a3e7517`) | After |
+|---|---:|---:|
+| order, no subscriber | 2.18 | 2.18 |
+| order, 1 subscriber | 4.48 | 4.32 |
+| order, 4 subscribers | 8.76 | 9.54 |
+| order, 16 subscribers | 26.45 | 26.39 |
+| order through a chain of 3 nodes | 13.78 | 14.15 |
+| order v1 to a v2 subscriber (copy) | 15.91 | 15.24 |
+| book of 10 levels, 1 subscriber | 14.67 | 14.80 |
+| book v1, a v1 and a v2 subscriber (copy) | 71.40 | 68.62 |
+
+The load was 4.2 to 5.1: indicative. The differences go both ways and stay inside the spread of the rounds of each
+case (8.3 to 12.1 ns for 4 subscribers, a case that reads no array): no change.
+[All rounds](../bench/results/2026-12-22-i9-9980HK-dispatcher-text-forms.tsv).
+
 ### Instructions
 
 They don't depend on the load of the machine. For one `publish()` with the loop of the benchmark:

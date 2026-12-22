@@ -234,6 +234,13 @@ unsafe impl<H: ArrayHeader> Record for Flex<H> {
         // SAFETY: as in from_raw, and the caller has the only access
         unsafe { &mut *Self::fat(ptr, len) }
     }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        let len = size_of_val(self);
+        // SAFETY: a &mut Flex covers the struct and its arrays, plain data that any bytes are (Pod and u64). The
+        // descriptors are checked where they are used.
+        unsafe { std::slice::from_raw_parts_mut(ptr::from_mut(self).cast::<u8>(), len) }
+    }
 }
 
 /// The elements of an array. Steps with the element size of the writer, which may be a newer version of `E`.

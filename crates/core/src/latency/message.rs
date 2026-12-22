@@ -12,8 +12,10 @@ use super::LatencyStats;
 #[derive(Debug)]
 pub struct LatencyMsg {
     /// The end of the interval, since the Unix epoch
+    #[timestamp]
     pub time: i64,
     /// Since the previous message of the stage, or the start
+    #[duration]
     pub interval: i64,
     /// Measures in the interval
     pub count: u64,
@@ -21,22 +23,37 @@ pub struct LatencyMsg {
     pub lower_outliers: u64,
     /// And from the end of the buckets on
     pub upper_outliers: u64,
+    #[duration]
     pub min: i64,
+    #[duration]
     pub p1: i64,
+    #[duration]
     pub p5: i64,
+    #[duration]
     pub p10: i64,
+    #[duration]
     pub p25: i64,
+    #[duration]
     pub p50: i64,
+    #[duration]
     pub p75: i64,
+    #[duration]
     pub p90: i64,
+    #[duration]
     pub p95: i64,
+    #[duration]
     pub p99: i64,
+    #[duration]
     pub p999: i64,
+    #[duration]
     pub max: i64,
+    #[duration]
     pub mean: i64,
     /// The node that measures, cut to 47 bytes, then 0
+    #[text]
     pub node: [u8; 48],
     /// Then 0
+    #[text]
     pub stage: [u8; 16],
 }
 
