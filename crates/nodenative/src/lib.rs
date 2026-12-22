@@ -34,4 +34,6 @@ mod doc {
     mod lvc {}
     #[doc = include_str!("../../../doc/network.md")]
     mod network {}
+    #[doc = include_str!("../../../doc/latency.md")]
+    mod latency {}
 }

@@ -12,7 +12,7 @@ use crate::engine::Engine;
 use crate::error::EngineError;
 use crate::node::NodeInfo;
 use crate::thread::Wait;
-use crate::{disruptor, lvc};
+use crate::{disruptor, latency, lvc};
 
 /// The keys of the config. The sections are read from the `Value`, which knows where they are.
 #[derive(Deserialize)]
@@ -32,6 +32,8 @@ struct Sections {
     _threads: Option<IgnoredAny>,
     #[serde(rename = "nodes")]
     _nodes: Option<IgnoredAny>,
+    #[serde(rename = "latency")]
+    _latency: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +145,10 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
         engine.set_wait(&entry.name, entry.wait);
         threads.push((entry.name, value));
     }
+    if let Some(value) = config.get("latency") {
+        let latency = latency::read_section(value)?;
+        engine.set_latency(latency).map_err(|e| at(Some(value), e))?;
+    }
     for value in section(config, "nodes")? {
         add_node(engine, value)?;
     }
@@ -162,6 +168,10 @@ pub(crate) fn add_node(engine: &mut Engine, value: &Value) -> Result<bool, Engin
     if !disruptor && !lvc && engine.registry().factory(&entry.type_name).is_none() {
         let error = EngineError::UnknownType { kind: "node", name: entry.type_name };
         return Err(at(value.get("type"), error)); // also for a node that is not enabled
+    }
+    if entry.type_name == latency::TYPE {
+        let error = "the engine adds the LatencyMonitor: the latency section of the config sets it";
+        return Err(value.get("type").unwrap_or(value).error(error).into());
     }
     if entry.enabled == Some(false) {
         return Ok(false);

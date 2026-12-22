@@ -176,7 +176,7 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
             carried.iter().enumerate().filter(|(_, graph)| senders(graph, at).any(|from| from == thread));
         let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
         let (name, report) = (engine.disruptors[at].name().to_string(), handles.report.clone());
-        engine.call(thread, move |local| local.add_output(&name, publisher, messages, report))??;
+        engine.call(thread, move |local| local.add_output(&name, publisher, messages, report, false))??;
     }
     for (&thread, subscriber) in to.iter().zip(handles.subscribers) {
         let here = |graph: &&Graph| graph.through.get(&thread) == Some(&at);
@@ -207,7 +207,8 @@ fn feed_rings(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> 
         let from = unique(carried.iter().flat_map(|graph| graph.publishers.keys().copied()).collect());
         let largest = carried.iter().map(|graph| graph.info.required_size(&graph.capacities)).max().flatten();
         let largest = largest.expect("Local::message() checked the capacities, and the sizes are below 4 GB");
-        let builder = channel::Disruptor::builder(slot.capacity, size_of::<SymbolId>() + largest);
+        let head = if slot.timed { size_of::<u64>() + size_of::<SymbolId>() } else { size_of::<SymbolId>() };
+        let builder = channel::Disruptor::builder(slot.capacity, head + largest);
         let builder = from.iter().fold(builder, |builder, &at| builder.publisher(engine.thread_name(at)));
         let (ring, publishers, mut readers) =
             builder.subscriber(slot.node.clone()).build().map_err(|e| error(e.to_string()))?;
@@ -215,7 +216,8 @@ fn feed_rings(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> 
             let messages = carried.iter().enumerate().filter(|(_, graph)| graph.publishers.contains_key(&at));
             let messages = messages.map(|(kind, graph)| (graph.name.clone(), kind as u32)).collect();
             let node = slot.node.clone();
-            engine.call(at, move |local| local.add_output(&node, publisher, messages, None))??;
+            let timed = slot.timed;
+            engine.call(at, move |local| local.add_output(&node, publisher, messages, None, timed))??;
         }
         let messages: Vec<RingMessage> = carried
             .iter()
@@ -234,7 +236,7 @@ fn feed_rings(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> 
             ring.frame_size()
         );
         let reader = readers.pop().expect("one subscriber");
-        *slot.started.lock() = Some(RingStart { reader, messages });
+        *slot.started.lock() = Some(RingStart { reader, messages, timed: slot.timed });
     }
     Ok(())
 }

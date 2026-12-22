@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nodenative_config::{Kind, Value};
+use nodenative_core::latency::{LatencyRecorder, latency_reporter};
 use nodenative_core::{
     DispatchError, Dispatcher, Message, Publisher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId,
     SymbolStore, SymbolTable,
@@ -13,6 +14,7 @@ use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 
 use crate::error::EngineError;
+use crate::latency::{self, LatencyConfig, LatencyEntry, LatencyOptions};
 use crate::local::Local;
 use crate::lvc::LvcReader;
 use crate::registry::Registry;
@@ -323,11 +325,22 @@ impl<N: Node> NodeContext<'_, N> {
     /// hot path, e.g. to send them: a publisher only writes the message into the ring, and the node reads it on its own
     /// thread, which publishes none of these names. The start fails if no name with a publisher matches.
     pub fn ring(&mut self, messages: &Value, capacity: usize) -> NodeResult<NodeRing> {
+        self.new_ring(messages, capacity, false)
+    }
+
+    /// The same, with frames that start with the [`cpu_ticks`](nodenative_core::latency::cpu_ticks) of the publish: to
+    /// measure how long a message waits in the ring, and what the node does with it. It costs the publishers a read of
+    /// the clock.
+    pub fn timed_ring(&mut self, messages: &Value, capacity: usize) -> NodeResult<NodeRing> {
+        self.new_ring(messages, capacity, true)
+    }
+
+    fn new_ring(&mut self, messages: &Value, capacity: usize, timed: bool) -> NodeResult<NodeRing> {
         if !(2..=1 << 31).contains(&capacity) {
             return Err(messages.error("the capacity of a ring: from 2 to 2^31 messages").into());
         }
         let (node, thread) = (self.info.name.clone(), self.info.thread.clone());
-        let slot = Arc::new(RingSlot::new(node, thread, messages, capacity)?);
+        let slot = Arc::new(RingSlot::new(node, thread, messages, capacity, timed)?);
         self.local.shared.add_ring(slot.clone());
         Ok(NodeRing::new(slot))
     }
@@ -335,6 +348,55 @@ impl<N: Node> NodeContext<'_, N> {
     /// The table of a symbol type of the config, or the only one of a type derived from it
     pub fn symbol_table<S: Symbol + ?Sized>(&self) -> NodeResult<SymbolTable<S>> {
         self.local.shared.symbol_table().map_err(Into::into)
+    }
+
+    /// Measures the latencies of a stage of the node, e.g. `send`: the node records them on its thread, and the
+    /// [`LatencyMonitor`](crate::LatencyMonitor) collects them every interval, then logs or publishes them as
+    /// `options` says. A stage has 1 to 15 bytes, once per node.
+    ///
+    /// ```ignore
+    /// let start = cpu_ticks();
+    /// ... // the stage
+    /// self.latency.record_since(start);
+    /// ```
+    pub fn latency(&mut self, stage: &str, options: LatencyOptions) -> NodeResult<Rc<LatencyRecorder>> {
+        if !(1..=15).contains(&stage.len()) {
+            return Err(format!("a latency stage of 1 to 15 bytes, not {stage:?}").into());
+        }
+        if !options.log && !options.publish {
+            return Err(format!("a latency {stage} that is neither logged nor published").into());
+        }
+        let mut latency = self.local.shared.latency();
+        if latency.stages.iter().any(|known| known.node == self.info.name && known.stage == stage) {
+            return Err(format!("the latency {stage} is there twice").into());
+        }
+        let (recorder, collector) = latency_reporter(options.buckets.unwrap_or(latency.config.buckets))?;
+        let (node, stage) = (self.info.name.clone(), stage.to_string());
+        latency.stages.push(LatencyEntry { node, stage, options, collector });
+        let recorder = Rc::new(recorder);
+        let service = recorder.clone();
+        self.bindings.push(Box::new(move |_, local| {
+            local.latencies.push(service);
+            Ok(())
+        }));
+        Ok(recorder)
+    }
+
+    /// The same as `latency` of the params says: `true` logs, `{log: true, publish: true}` does both, and may give the
+    /// buckets (`startOffset`, `bucketSize`, `bucketCount`). `None` without it.
+    pub fn latency_param(&mut self, stage: &str) -> NodeResult<Option<Rc<LatencyRecorder>>> {
+        let Some(value) = self.info.config.get("params").and_then(|params| params.get("latency")) else {
+            return Ok(None);
+        };
+        let defaults = self.local.shared.latency().config.buckets;
+        let Some(options) = latency::read_param(value, defaults)? else { return Ok(None) };
+        self.latency(stage, options).map(Some).map_err(|e| value.error(e.to_string()).into())
+    }
+
+    /// The config of the latency monitor, and the stages it collects
+    pub(crate) fn take_latencies(&mut self) -> (LatencyConfig, Vec<LatencyEntry>) {
+        let mut latency = self.local.shared.latency();
+        (latency.config.clone(), std::mem::take(&mut latency.stages))
     }
 
     /// The same by the name of the type, for code that doesn't know the type: its symbols are bytes, e.g. those that

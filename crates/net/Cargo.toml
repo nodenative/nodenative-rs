@@ -14,7 +14,7 @@ nodenative-config.workspace = true
 nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
 serde.workspace = true
-libc = "0.2"
+libc.workspace = true
 socket2 = { version = "0.6", features = ["all"] }
 tracing.workspace = true
 

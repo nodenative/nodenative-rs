@@ -15,8 +15,9 @@ use crate::filter::Filter;
 /// each thread that publishes a name it matches, and the node [`take`](Self::take)s its reading end.
 ///
 /// A frame is a message: its `kind` is the index of its name in [`RingStart::messages`], its bytes the symbol
-/// (`SymbolId`, 8 bytes) then the record, with its arrays compacted. A publisher waits when the ring is full: the node
-/// reads it often, on a thread that publishes none of these names.
+/// (`SymbolId`, 8 bytes) then the record, with its arrays compacted. In a [timed](RingStart::timed) ring, 8 bytes of
+/// [`cpu_ticks`](nodenative_core::latency::cpu_ticks) come first: when the message was published. A publisher waits
+/// when the ring is full: the node reads it often, on a thread that publishes none of these names.
 pub struct NodeRing {
     slot: Arc<RingSlot>,
 }
@@ -27,6 +28,8 @@ pub struct RingStart {
     pub reader: channel::Subscriber,
     /// By kind of frame
     pub messages: Vec<RingMessage>,
+    /// The frames start with the `cpu_ticks` of the publish, before the symbol
+    pub timed: bool,
 }
 
 /// A message name that a ring carries
@@ -64,6 +67,8 @@ pub(crate) struct RingSlot {
     pub thread: Option<String>,
     pub filter: Filter,
     pub capacity: usize,
+    /// The frames start with the `cpu_ticks` of the publish
+    pub timed: bool,
     pub started: Mutex<Option<RingStart>>,
 }
 
@@ -73,7 +78,8 @@ impl RingSlot {
         thread: Option<String>,
         messages: &Value,
         capacity: usize,
+        timed: bool,
     ) -> Result<Self, ConfigError> {
-        Ok(Self { node, thread, filter: Filter::new(messages)?, capacity, started: Mutex::new(None) })
+        Ok(Self { node, thread, filter: Filter::new(messages)?, capacity, timed, started: Mutex::new(None) })
     }
 }

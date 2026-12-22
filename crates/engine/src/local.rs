@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use nodenative_channel as channel;
+use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::{
     Dispatcher, Message, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
 };
@@ -14,6 +15,7 @@ use tracing::error;
 
 use crate::disruptor::FullReport;
 use crate::error::EngineError;
+use crate::latency::{LatencyConfig, LatencyEntry};
 use crate::lvc::{LvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
@@ -30,6 +32,16 @@ pub(crate) struct Shared {
     lvc_readers: Mutex<Vec<Arc<ReaderSlot>>>,
     /// Of the nodes that asked for a ring of their own
     rings: Mutex<Vec<Arc<RingSlot>>>,
+    /// The config of the monitor, and the stages of the nodes until it takes them
+    latency: Mutex<Latencies>,
+}
+
+#[derive(Default)]
+pub(crate) struct Latencies {
+    pub config: LatencyConfig,
+    /// The config has the `latency` section
+    pub section: bool,
+    pub stages: Vec<LatencyEntry>,
 }
 
 #[derive(Default)]
@@ -55,7 +67,12 @@ impl Shared {
             panicked: OnceLock::new(),
             lvc_readers: Mutex::default(),
             rings: Mutex::default(),
+            latency: Mutex::default(),
         }
+    }
+
+    pub(crate) fn latency(&self) -> parking_lot::MutexGuard<'_, Latencies> {
+        self.latency.lock()
     }
 
     /// See [`Engine::symbol_table`](crate::Engine::symbol_table)
@@ -190,6 +207,8 @@ pub(crate) struct Local {
     /// Of [`NodeContext::poll_input`](crate::NodeContext::poll_input), called while receiving
     pub input_pollers: Vec<Poller>,
     inputs: Vec<Input>,
+    /// Of the nodes of this thread: they answer the latency monitor in each turn
+    pub latencies: Vec<Rc<LatencyRecorder>>,
     /// Takes messages from other threads
     pub receiving: bool,
     /// Calls the pollers of the nodes
@@ -205,6 +224,7 @@ impl Local {
             pollers: Vec::new(),
             input_pollers: Vec::new(),
             inputs: Vec::new(),
+            latencies: Vec::new(),
             receiving: false,
             publishing: false,
         }
@@ -290,15 +310,19 @@ impl Local {
         endpoints.collect()
     }
 
-    /// Forwards messages that nodes of this thread publish into a ring: `messages` has the name and the kind of each
+    /// Forwards messages that nodes of this thread publish into a ring: `messages` has the name and the kind of each.
+    /// `timed`: the frames start with the `cpu_ticks` of the publish.
     pub(crate) fn add_output(
         &mut self,
         disruptor: &str,
         publisher: channel::Publisher,
         messages: Vec<(String, u32)>,
         report: Option<Arc<FullReport>>,
+        timed: bool,
     ) -> Result<(), EngineError> {
-        const SYMBOL: usize = size_of::<SymbolId>();
+        const TICKS: usize = size_of::<u64>();
+        let symbol_at = if timed { TICKS } else { 0 };
+        let record_at = symbol_at + size_of::<SymbolId>();
         let publisher = Rc::new(RefCell::new(publisher));
         for (name, kind) in messages {
             let message = &self.messages[&name];
@@ -314,9 +338,12 @@ impl Local {
                 }
                 // An error: every subscriber is gone, so nobody misses the message. It can't be too large, the
                 // dispatcher checked the capacities.
-                let Ok(mut claim) = publisher.claim(kind, SYMBOL + size) else { return };
-                claim[..SYMBOL].copy_from_slice(bytemuck::bytes_of(&symbol));
-                info.compact(record, &mut claim[SYMBOL..]);
+                let Ok(mut claim) = publisher.claim(kind, record_at + size) else { return };
+                if timed {
+                    claim[..TICKS].copy_from_slice(&cpu_ticks().to_ne_bytes());
+                }
+                claim[symbol_at..record_at].copy_from_slice(bytemuck::bytes_of(&symbol));
+                info.compact(record, &mut claim[record_at..]);
                 claim.commit();
             })?;
         }
@@ -387,6 +414,7 @@ impl Local {
     pub(crate) fn busy(&self) -> bool {
         (self.receiving && !(self.inputs.is_empty() && self.input_pollers.is_empty()))
             || (self.publishing && !self.pollers.is_empty())
+            || !self.latencies.is_empty() // they answer the monitor in each turn
     }
 
     /// Takes messages from other threads, a batch of each ring. Returns whether there were any.
@@ -421,6 +449,9 @@ impl Local {
     /// One turn of the loop of a thread. Returns whether there was something to do.
     #[inline]
     pub(crate) fn turn(&mut self) -> bool {
+        for recorder in &self.latencies {
+            recorder.service(); // a relaxed load, unless the monitor asks
+        }
         let mut any = self.receive();
         if self.publishing {
             for poll in &self.pollers {

@@ -3,6 +3,7 @@
 //! - [`RecordInfo`], [`Record`], [`Flex`]: plain data with a stable layout, versions and arrays
 //! - [`Message`], [`Dispatcher`], [`Publisher`]: records sent between nodes, by name
 //! - [`Symbol`], [`SymbolTable`]: records kept for the whole run, found by their identity
+//! - [`latency`]: the clock of the CPU, and latencies that one thread records and another collects
 //!
 //! This crate knows nothing of configs, nodes or logs: see `nodenative-engine`.
 
@@ -10,6 +11,7 @@
 extern crate self as nodenative;
 
 mod dispatcher;
+pub mod latency;
 mod message;
 mod record;
 mod symbol;

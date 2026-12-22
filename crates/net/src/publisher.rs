@@ -4,11 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodenative_channel as channel;
 use nodenative_config::duration;
+use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::{SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing, RingMessage, RingStart};
 use serde::Deserialize;
@@ -36,6 +38,8 @@ struct Params {
     _messages: IgnoredAny,
     #[serde(rename = "symbols", default)]
     _symbols: Option<IgnoredAny>,
+    #[serde(rename = "latency", default)]
+    _latency: Option<IgnoredAny>,
     #[serde(default = "default_capacity")]
     capacity: usize,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
@@ -61,6 +65,8 @@ fn default_max_client_buffer() -> usize {
 ///
 /// With `symbols`, the type of a table, a subscriber gets each symbol before the first message about it, so that it
 /// finds the same symbol in its own table. Without, the IDs go as they are.
+///
+/// With `latency`, it measures the stage `send`: from the publish of a message to its write into the sockets.
 pub struct TcpPublisher {
     name: String,
     address: SocketAddr,
@@ -68,6 +74,7 @@ pub struct TcpPublisher {
     heartbeat: Duration,
     max_client_buffer: usize,
     ring: NodeRing,
+    latency: Option<Rc<LatencyRecorder>>,
     running: RefCell<Option<Running>>,
     port: Cell<u16>,
     sent: Cell<u64>,
@@ -85,6 +92,8 @@ struct Running {
     sequence: u64,
     /// A symbol, its arrays compacted
     symbol: Vec<u64>,
+    /// With `latency`: the `cpu_ticks` of the publish of each message taken in this step
+    starts: Vec<u64>,
     last_send: Instant,
     next_check: Instant,
 }
@@ -109,12 +118,17 @@ impl Node for TcpPublisher {
         let params = params(&info);
         refuse_later(
             &params,
-            &["conflate", "conflateAfter", "latency", "fullDisruptorReport", "fullDisruptorInterval"],
+            &["conflate", "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval"],
         )?;
         let address = address(&params, "listen")?;
         let Params { capacity, heartbeat, max_client_buffer, .. } = params.to()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
-        let ring = ctx.ring(messages, capacity)?;
+        let latency = ctx.latency_param("send")?;
+        let ring = if latency.is_some() {
+            ctx.timed_ring(messages, capacity)?
+        } else {
+            ctx.ring(messages, capacity)?
+        };
         let symbols = symbol_store(ctx, &params)?;
         ctx.poll_input(Self::step);
         Ok(Self {
@@ -124,6 +138,7 @@ impl Node for TcpPublisher {
             heartbeat,
             max_client_buffer,
             ring,
+            latency,
             running: RefCell::new(None),
             port: Cell::new(0),
             sent: Cell::new(0),
@@ -133,7 +148,7 @@ impl Node for TcpPublisher {
     }
 
     fn pre_start_receive(&self) -> NodeResult {
-        let RingStart { reader, messages } = self.ring.take().ok_or("the start gives the ring")?;
+        let RingStart { reader, messages, timed } = self.ring.take().ok_or("the start gives the ring")?;
         if let Some(long) = messages.iter().find(|message| message.name.len() > usize::from(u16::MAX)) {
             return Err(format!("the message name {}... is longer than 64 KiB", &long.name[..64]).into());
         }
@@ -150,6 +165,7 @@ impl Node for TcpPublisher {
             session: random_session(),
             sequence: 0,
             symbol: Vec::new(),
+            starts: if timed { Vec::with_capacity(BATCH) } else { Vec::new() },
             last_send: now,
             next_check: now,
         });
@@ -196,12 +212,19 @@ impl TcpPublisher {
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
-        let Running { reader, messages, clients, sequence, symbol: buffer, .. } = &mut *running;
+        let Running { reader, messages, clients, sequence, symbol: buffer, starts, .. } = &mut *running;
         let symbols = self.symbols.as_deref();
+        let timed = self.latency.is_some();
         let taken = reader.poll(BATCH, |frame| {
             *sequence += 1;
-            let symbol: SymbolId = bytemuck::pod_read_unaligned(&frame.bytes[..size_of::<SymbolId>()]);
-            let record = &frame.bytes[size_of::<SymbolId>()..];
+            let mut bytes = frame.bytes;
+            if timed {
+                let (start, rest) = bytes.split_at(size_of::<u64>());
+                starts.push(bytemuck::pod_read_unaligned(start)); // at most BATCH: no allocation
+                bytes = rest;
+            }
+            let (symbol, record) = bytes.split_at(size_of::<SymbolId>());
+            let symbol: SymbolId = bytemuck::pod_read_unaligned(symbol);
             for client in clients.iter_mut() {
                 let symbol = client.symbol(symbols, symbol, buffer);
                 client.encode(frame.kind, &messages[frame.kind as usize], symbol, record, *sequence);
@@ -224,6 +247,15 @@ impl TcpPublisher {
         if self.flush(running) {
             running.last_send = now;
             busy = true;
+        }
+        if let Some(latency) = &self.latency
+            && !running.starts.is_empty()
+        {
+            let now = cpu_ticks();
+            for &start in &running.starts {
+                latency.record(now.saturating_sub(start));
+            }
+            running.starts.clear();
         }
         busy
     }

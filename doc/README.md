@@ -21,8 +21,9 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Network](network.md) | TcpPublisher and TcpSubscriber: messages to other processes, also C++ ones |
+| [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [Config](config.md) | Config files, interpolation, the command line |
-| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables and a TCP relay, in Rust and C++; against tokio |
+| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables, latencies and a TCP relay, in Rust and C++; against tokio |
 
 ## Crates
 
@@ -80,6 +81,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Registry, `register_*!` | done |
 | Nodes: context, phases, roles, `on_message_name` | done |
 | Config: YAML, JSON with comments, interpolation, durations | done |
+| Latencies of the nodes, the LatencyMonitor, `LatencyMsg` | done |
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`), MsgPrinter | next |
 | ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |

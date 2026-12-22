@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use nodenative::config::parse_yaml;
+use nodenative::latency::cpu_ticks;
 use nodenative::{
     Engine, Flex, Node, NodeContext, NodeResult, NodeRing, Publisher, RawRecord, Record, Registry, RingStart,
     SymbolId, element, message,
@@ -100,17 +101,23 @@ struct CollectorNode {
     books: Cell<u64>,
     levels: Cell<u64>,
     wrong: Cell<u64>,
+    /// `timed: true` in its params: the frames start with the ticks of the publish
+    timed: bool,
+    /// Of the start: the publishes come after
+    start_ticks: Cell<u64>,
+    /// Frames whose ticks are between the start and their read
+    in_time: Cell<u64>,
 }
 
 impl Node for CollectorNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let params = ctx.info().config.get("params").expect("params").clone();
         let capacity = params.get("capacity").map_or(Ok(64), |value| value.to())?;
+        let timed = params.get("timed").map_or(Ok(false), |value| value.to())?;
+        let messages = params.get("messages").expect("messages");
         ctx.poll_input(Self::poll);
-        Ok(Self {
-            ring: Some(ctx.ring(params.get("messages").expect("messages"), capacity)?),
-            ..Self::default()
-        })
+        let ring = if timed { ctx.timed_ring(messages, capacity)? } else { ctx.ring(messages, capacity)? };
+        Ok(Self { ring: Some(ring), timed, start_ticks: Cell::new(cpu_ticks()), ..Self::default() })
     }
 
     fn pre_start_receive(&self) -> NodeResult {
@@ -119,6 +126,7 @@ impl Node for CollectorNode {
             started.messages.iter().map(|message| format!("{} {:?}", message.name, message.capacities));
         *self.names.borrow_mut() = names.collect();
         assert!(self.ring.as_ref().unwrap().take().is_none(), "once");
+        assert_eq!(started.timed, self.timed);
         *self.started.borrow_mut() = Some(started);
         Ok(())
     }
@@ -132,10 +140,18 @@ impl Node for CollectorNode {
 impl CollectorNode {
     fn poll(&self) -> bool {
         let mut started = self.started.borrow_mut();
-        let RingStart { reader, messages } = started.as_mut().expect("started");
+        let RingStart { reader, messages, .. } = started.as_mut().expect("started");
         let taken = reader.poll(64, |frame| {
-            let symbol: SymbolId = bytemuck::pod_read_unaligned(&frame.bytes[..8]);
-            let record = RawRecord::from(&frame.bytes[8..]);
+            let mut bytes = frame.bytes;
+            if self.timed {
+                let ticks: u64 = bytemuck::pod_read_unaligned(&bytes[..8]);
+                if (self.start_ticks.get()..=cpu_ticks()).contains(&ticks) {
+                    self.in_time.set(self.in_time.get() + 1);
+                }
+                bytes = &bytes[8..];
+            }
+            let symbol: SymbolId = bytemuck::pod_read_unaligned(&bytes[..8]);
+            let record = RawRecord::from(&bytes[8..]);
             match messages[frame.kind as usize].name.as_str() {
                 "Orders" => {
                     // SAFETY: the ring carries records of the name's version
@@ -181,14 +197,27 @@ fn start_error(config: &str) -> String {
 
 #[test]
 fn messages_of_all_threads() {
-    let config = "
+    all_threads(false);
+}
+
+/// The same with the ticks of the publish before each frame, for the latency of the ring and the node
+#[test]
+fn timed_frames() {
+    all_threads(true);
+}
+
+fn all_threads(timed: bool) {
+    let config = format!(
+        "
 nodes:
-  - { type: Feed, name: a, thread: a, params: { first: 0, count: 3000 } }
-  - { type: Feed, name: b, thread: b, params: { first: 3000, count: 2000 } }
-  - { type: Collector, name: out, thread: out, params: { capacity: 16, messages: [Orders, '/Bo.*/'] } }
-";
+  - {{ type: Feed, name: a, thread: a, params: {{ first: 0, count: 3000 }} }}
+  - {{ type: Feed, name: b, thread: b, params: {{ first: 3000, count: 2000 }} }}
+  - {{ type: Collector, name: out, thread: out, params: {{ capacity: 16, messages: [Orders, '/Bo.*/'], timed: {timed} \
+         }} }}
+"
+    );
     let mut engine = Engine::new(registry());
-    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
     engine.start().unwrap();
     let sent =
         |engine: &mut Engine, node: &str| engine.with_node(node, |feed: &FeedNode| feed.sent.get()).unwrap();
@@ -205,6 +234,8 @@ nodes:
     assert_eq!(names, ["Books [4]", "Orders []"], "in the order of the names");
     let levels: u64 = (0..5000).filter(|id: &u64| id.is_multiple_of(10)).map(|id| id % 4).sum();
     assert_eq!(got, (5000, 4999 * 5000 / 2, 500, levels, 0));
+    let in_time = engine.with_node("out", |node: &CollectorNode| node.in_time.get()).unwrap();
+    assert_eq!(in_time, if timed { 5500 } else { 0 });
 }
 
 /// A node that publishes more than the ring holds in its `start_publish`: the ring is read from `start_receive` on, or

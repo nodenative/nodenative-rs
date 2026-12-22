@@ -55,8 +55,8 @@ nodes:
 
 ## Status
 
-The core of the engine, the threads of its nodes, LVC nodes, and TCP publishers and subscribers that talk to the C++
-version, symbols included. [doc/README.md](doc/README.md) explains how it works, lists what is done and what the C++ version has that is
+The core of the engine, the threads of its nodes, LVC nodes, TCP publishers and subscribers that talk to the C++
+version, symbols included, and the latencies of the nodes. [doc/README.md](doc/README.md) explains how it works, lists what is done and what the C++ version has that is
 missing here, and why some things are different in Rust.
 
 ## Performance
