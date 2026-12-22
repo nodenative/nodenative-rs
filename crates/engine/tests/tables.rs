@@ -5,7 +5,17 @@ use std::path::PathBuf;
 
 use nodenative::config::{ConfigError, Value, parse_yaml};
 use nodenative::table::{Cell, ColumnType, Table};
-use nodenative::{Engine, Node, NodeContext, NodeResult, Registry, TableSource, register_table_format};
+use nodenative::{
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Registry, TableSource, register_table_format, symbol,
+};
+
+#[symbol("test.Venue", version = 1)]
+struct VenueSym {
+    #[parent]
+    h: MainSymbol,
+    lot: u32,
+    _pad0: u32,
+}
 
 /// A folder of its own for each test, with the files given
 fn folder(test: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -407,4 +417,68 @@ fn formats_of_the_registry() {
     let twice = registry.add_table_format("y", read_words, &["columns"]).unwrap_err();
     assert_eq!(twice.to_string(), "table format y: columns is a key of every table");
     assert!(format!("{registry:?}").contains("table_formats: [\"csv\", \"json\", \"rows\"]"));
+}
+
+fn with_venues() -> Registry {
+    let mut registry = Registry::new();
+    registry.add_symbol::<VenueSym>().unwrap();
+    registry
+}
+
+#[test]
+fn symbols_from_a_table() {
+    let dir = folder("symbols", &[]);
+    // The tables are loaded first, wherever the section is
+    let config = Config::new(
+        &dir,
+        "symbols: [{ type: test.Venue, capacity: 8, table: venues }]
+tables:
+  - name: venues
+    rows: [{ name: XNAS, lot: 100 }, { name: XLON, lot: 1 }]
+",
+    );
+    let engine = config.engine(with_venues()).unwrap();
+    let venues = engine.symbol_table::<VenueSym>().unwrap();
+    assert_eq!(venues.len(), 2);
+    let xlon = venues.store().find_text("XLON").unwrap();
+    assert_eq!(venues.at(xlon).lot, 1);
+
+    let check = |rows: &str, symbols: &str, at: &str, message: &str| {
+        let text = format!("tables: [{{ name: venues, rows: [{rows}] }}]\nsymbols: [{symbols}]");
+        let config = Config::new(&dir, &text);
+        assert_eq!(config.error_with(with_venues()), format!("{}: {message}", config.at(at, 0)), "{symbols}");
+    };
+    let rows = "{ name: XNAS, lot: 1 }, { name: XLON, lot: 2 }";
+    let venues = "{ type: test.Venue, capacity: 8, table: venues }";
+    check(
+        rows,
+        "{ type: test.Venue, capacity: 8, table: nope }",
+        "nope",
+        "no table nope: the tables are venues",
+    );
+    check(
+        rows,
+        "{ type: test.Venue, capacity: 1, table: venues }",
+        "venues }",
+        "table venues has 2 symbols, the symbol table test.Venue has room for 1",
+    );
+    check(
+        rows,
+        "{ type: test.Venue, capacity: 8, table: [venues] }",
+        "[venues]",
+        "invalid type: sequence, expected a string",
+    );
+    check("{ name: XNAS }", venues, "venues }", "table venues has no column lot for test.Venue");
+    check(
+        "{ name: XNAS, lot: -1 }",
+        venues,
+        "venues }",
+        "table venues, row 1, column lot: -1 is not an unsigned integer",
+    );
+    check(
+        "{ name: XNAS, lot: 1 }, { name: XNAS, lot: 2 }",
+        venues,
+        "venues }",
+        "table venues, row 2: symbol XNAS is there already, in row 1",
+    );
 }

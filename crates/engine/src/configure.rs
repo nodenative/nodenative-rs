@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use nodenative_config::{ConfigError, Kind, Value};
 use nodenative_core::RecordInfo;
+use nodenative_core::table::add_symbols;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tracing::warn;
@@ -55,6 +56,8 @@ struct SymbolEntry {
     #[serde(rename = "maxDims")]
     _max_dims: Option<IgnoredAny>,
     version: Option<u32>,
+    /// A table of the config: a symbol for each row
+    table: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +134,11 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
         let info = info.map_err(|e| at(value.get("type"), e))?;
         let max_dims = capacities(value.get("maxDims"), info)?;
         let added = engine.add_symbol_table(&entry.type_name, entry.capacity, &max_dims, entry.version);
-        added.map_err(|e| at(Some(value), e))?;
+        let store = added.map_err(|e| at(Some(value), e))?;
+        if let Some(name) = &entry.table {
+            let table = engine.table(name).map_err(|e| at(value.get("table"), e))?;
+            add_symbols(&store, &table).map_err(|e| at(value.get("table"), e))?;
+        }
     }
     for value in section(config, "messages")? {
         let entry: MessageEntry = value.to()?;

@@ -26,6 +26,8 @@ pub enum EngineError {
     NoTable(&'static str),
     #[error("symbol type {parent} is the parent of two tables, {first} and {second}: use their types")]
     ManyTables { parent: &'static str, first: &'static str, second: &'static str },
+    #[error(transparent)]
+    Table(#[from] nodenative_core::table::TableError),
     #[error("a table without a name")]
     TableWithoutName,
     #[error("two tables {0}")]
