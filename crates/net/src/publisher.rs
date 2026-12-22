@@ -4,17 +4,20 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodenative_channel as channel;
 use nodenative_config::duration;
-use nodenative_core::SymbolId;
+use nodenative_core::{SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing, RingMessage, RingStart};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tracing::{info, warn};
 
-use crate::params::{address, one_second, params, random_session, refuse_later, require_thread};
+use crate::params::{
+    address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
+};
 use crate::wire;
 
 /// Messages taken from the ring in one step, before the sockets
@@ -31,6 +34,8 @@ struct Params {
     _listen: IgnoredAny,
     #[serde(rename = "messages")]
     _messages: IgnoredAny,
+    #[serde(rename = "symbols", default)]
+    _symbols: Option<IgnoredAny>,
     #[serde(default = "default_capacity")]
     capacity: usize,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
@@ -53,9 +58,13 @@ fn default_max_client_buffer() -> usize {
 /// The publishers of the messages only put them into a ring of the node; its thread, which publishes none of them,
 /// takes them out and writes them to the sockets. A subscriber that doesn't take its bytes has them wait in a buffer of
 /// its own; past `maxClientBuffer` it is disconnected, so that it never slows the others.
+///
+/// With `symbols`, the type of a table, a subscriber gets each symbol before the first message about it, so that it
+/// finds the same symbol in its own table. Without, the IDs go as they are.
 pub struct TcpPublisher {
     name: String,
     address: SocketAddr,
+    symbols: Option<Arc<SymbolStore>>,
     heartbeat: Duration,
     max_client_buffer: usize,
     ring: NodeRing,
@@ -74,6 +83,8 @@ struct Running {
     session: u64,
     /// Of the last message
     sequence: u64,
+    /// A symbol, its arrays compacted
+    symbol: Vec<u64>,
     last_send: Instant,
     next_check: Instant,
 }
@@ -87,6 +98,8 @@ struct Client {
     sent: usize,
     /// By name of the ring: its Name frame was sent
     names: Vec<bool>,
+    /// By symbol of the table: its Symbol frame was sent
+    symbols: Vec<bool>,
 }
 
 impl Node for TcpPublisher {
@@ -96,23 +109,18 @@ impl Node for TcpPublisher {
         let params = params(&info);
         refuse_later(
             &params,
-            &[
-                "symbols",
-                "conflate",
-                "conflateAfter",
-                "latency",
-                "fullDisruptorReport",
-                "fullDisruptorInterval",
-            ],
+            &["conflate", "conflateAfter", "latency", "fullDisruptorReport", "fullDisruptorInterval"],
         )?;
         let address = address(&params, "listen")?;
         let Params { capacity, heartbeat, max_client_buffer, .. } = params.to()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let ring = ctx.ring(messages, capacity)?;
+        let symbols = symbol_store(ctx, &params)?;
         ctx.poll_input(Self::step);
         Ok(Self {
             name: info.name.clone(),
             address,
+            symbols,
             heartbeat,
             max_client_buffer,
             ring,
@@ -141,6 +149,7 @@ impl Node for TcpPublisher {
             clients: Vec::new(),
             session: random_session(),
             sequence: 0,
+            symbol: Vec::new(),
             last_send: now,
             next_check: now,
         });
@@ -187,12 +196,14 @@ impl TcpPublisher {
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
-        let Running { reader, messages, clients, sequence, .. } = &mut *running;
+        let Running { reader, messages, clients, sequence, symbol: buffer, .. } = &mut *running;
+        let symbols = self.symbols.as_deref();
         let taken = reader.poll(BATCH, |frame| {
             *sequence += 1;
             let symbol: SymbolId = bytemuck::pod_read_unaligned(&frame.bytes[..size_of::<SymbolId>()]);
             let record = &frame.bytes[size_of::<SymbolId>()..];
             for client in clients.iter_mut() {
+                let symbol = client.symbol(symbols, symbol, buffer);
                 client.encode(frame.kind, &messages[frame.kind as usize], symbol, record, *sequence);
             }
         });
@@ -273,6 +284,7 @@ impl TcpPublisher {
                 out,
                 sent: 0,
                 names: vec![false; running.messages.len()],
+                symbols: Vec::new(),
             });
             self.clients.set(running.clients.len());
         }
@@ -307,14 +319,34 @@ impl TcpPublisher {
 }
 
 impl Client {
+    /// The symbol of a message on the wire. With a table, its Symbol frame goes first, the first time: the symbol is
+    /// in the table before a message about it goes into the ring. Not one of the table: `NO_SYMBOL`.
+    fn symbol(&mut self, table: Option<&SymbolStore>, symbol: SymbolId, buffer: &mut Vec<u64>) -> u64 {
+        let Some(table) = table else { return symbol.0 }; // as it is; SymbolId::UNDEFINED is NO_SYMBOL
+        let Some(record) = table.get(symbol) else { return wire::NO_SYMBOL };
+        let at = symbol.0 as usize; // less than the capacity of the table, which is in memory
+        if self.symbols.get(at) != Some(&true) {
+            if self.symbols.len() <= at {
+                self.symbols.resize(at + 1, false);
+            }
+            let info = table.info();
+            let size = info.compact_size(record.bytes());
+            buffer.resize(size.div_ceil(8), 0);
+            let out = &mut bytemuck::cast_slice_mut::<u64, u8>(buffer)[..size];
+            info.compact(record.bytes(), out);
+            wire::append_symbol(&mut self.out, symbol.0, info, out);
+            self.symbols[at] = true;
+        }
+        symbol.0
+    }
+
     /// Appends a message, after the Name frame of its name the first time
-    fn encode(&mut self, kind: u32, message: &RingMessage, symbol: SymbolId, record: &[u8], sequence: u64) {
+    fn encode(&mut self, kind: u32, message: &RingMessage, symbol: u64, record: &[u8], sequence: u64) {
         if !self.names[kind as usize] {
             wire::append_name(&mut self.out, kind, &message.name, message.info);
             self.names[kind as usize] = true;
         }
-        // SymbolId::UNDEFINED is NO_SYMBOL
-        wire::append_message(&mut self.out, sequence, kind, symbol.0, record, 0);
+        wire::append_message(&mut self.out, sequence, kind, symbol, record, 0);
     }
 
     /// Writes as much as the socket takes. Returns the bytes written.
@@ -351,7 +383,10 @@ impl fmt::Display for TcpPublisher {
             let names: Vec<&str> = running.messages.iter().map(|message| message.name.as_str()).collect();
             write!(f, ": messages {}", names.join(", "))?;
         }
-        Ok(())
+        match &self.symbols {
+            Some(table) => write!(f, "; symbols {}", table.info().name),
+            None => f.write_str("; symbols as they are"),
+        }
     }
 }
 

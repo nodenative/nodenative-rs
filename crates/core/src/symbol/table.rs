@@ -1,10 +1,8 @@
 use std::fmt;
-use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use foldhash::fast::FixedState;
-
+use super::key::hash_identity;
 use super::{Symbol, SymbolError, SymbolHeader, SymbolId, SymbolStore, TableFull};
 use crate::record::{RawRecord, RecordInfo};
 
@@ -42,7 +40,7 @@ impl<S: Symbol + ?Sized> SymbolTable<S> {
 
     #[inline]
     fn hash(key: &S::Header) -> u64 {
-        FixedState::default().hash_one(key.identity())
+        hash_identity(key.identity())
     }
 
     #[inline]

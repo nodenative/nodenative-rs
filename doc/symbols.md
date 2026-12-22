@@ -42,6 +42,16 @@ bytes, is the usual base. Applications can write others, and derive on several l
 - One type of a hierarchy can declare arrays (`arrays(...)`); types derived from it say `inherit_arrays`. Such symbols
   are seen as `Flex<T>`, and `maxDims` in the config gives the capacities.
 
+## Symbols from other processes
+
+An ID is an index in the table of one process. Between processes, a symbol goes with its record, and the other process
+finds it in its own table by its identity: `SymbolStore::intern_received`, which the TcpSubscriber uses (see
+[Network](network.md#symbols)). The record may be of another version, as for messages.
+
+Code that has only the bytes of a symbol finds its identity in `RecordInfo::key`, a `SymbolKey` that `#[symbol]` makes:
+the `Hash` and `Eq` of the identity, as functions of the bytes. Its hash is the one of `SymbolTable`, so a symbol added
+from bytes is found by `get_index()` and `find()`, and the other way around.
+
 ## Threads
 
 Any thread can use a table, and it is allocated once.

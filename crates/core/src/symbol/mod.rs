@@ -1,5 +1,6 @@
 //! Symbols: records kept in a table for the whole run, e.g. instruments or venues. See `doc/symbols.md`.
 
+mod key;
 mod main_symbol;
 mod store;
 mod table;
@@ -9,6 +10,7 @@ use std::hash::Hash;
 
 use bytemuck::{Pod, Zeroable};
 
+pub use key::SymbolKey;
 pub use main_symbol::{MainSymbol, NameTooLong};
 pub use store::{SymbolStore, TableFull};
 pub use table::SymbolTable;
@@ -72,6 +74,8 @@ pub enum SymbolError {
     MaxDims { name: &'static str, arrays: usize, given: usize },
     #[error("symbol table {0} is too large")]
     TooLarge(&'static str),
+    #[error("{0} is not a symbol type: declare it with #[symbol]")]
+    NotASymbol(&'static str),
     #[error("{table} is not a {view}")]
     NotA { table: &'static str, view: &'static str },
     #[error("{view} is newer than the version of the table, {table}")]

@@ -175,6 +175,22 @@ The same run as the rings. Both hash the key and probe an open-addressing index;
 [foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once show that readers don't slow each other
 down, in both.
 
+### SymbolKey
+
+`SymbolTable` hashes the identity with the same function as `SymbolKey`, which finds symbols from other processes
+(`RecordInfo::key`). The same bench before and after, `main` and the branch in turns, 3 rounds each, 2026-12-22, load
+2.7, with the profile of the workspace: [2026-12-22-i9-9980HK-symbols-key.tsv](../bench/results/2026-12-22-i9-9980HK-symbols-key.tsv).
+
+| Case | Before | After |
+|---|---:|---:|
+| find, 10000 symbols | 29.9 | 29.8 |
+| find a symbol that is not there | 16.2 | 15.4 |
+| get_index of a symbol that is there | 33.7 | 31.7 |
+| get_index of a new symbol | 28.2 | 28.3 |
+| find on 4 threads at once | 33.9 | 33.0 |
+
+The medians of the rounds. The same within the noise: the code of the hash didn't change, only its place.
+
 ## TCP relay
 
 The round trip of a message over TCP on one machine, in µs: a Rust engine sends it (a node, then a TcpPublisher), a
@@ -194,6 +210,22 @@ The medians of 5 rounds of 20000 round trips each, 2026-12-22, nodenative at `ff
 **The relays cost the same.** Two trips through the loopback of the kernel take most of the 22 µs: each relay only
 reads a socket, publishes, and writes a ring and a socket. The 99th percentile is lower in Rust in every round (89 to 97
 µs, against 114 to 117).
+
+### With symbols
+
+The same relay with `symbols: main` on every network node (`CASE=symbols`): each subscriber finds the symbol of the
+message in its own table, by the index the publisher sent. Round 1 of
+[2026-12-22-i9-9980HK-relay-symbols.tsv](../bench/results/2026-12-22-i9-9980HK-relay-symbols.tsv), nodenative at
+`bd4265d`, load 2.4 before:
+
+| Relay | Plain, median | Symbols, median | Plain, p99 | Symbols, p99 |
+|---|---:|---:|---:|---:|
+| Rust | 21.6 | 21.7 | 95.7 | 93.9 |
+| C++ | 21.1 | 21.5 | 105.7 | 109.8 |
+
+One round only, indicative: a C++ build of another session started during round 2 (load 104), and the bench stopped in
+round 3. Symbols add an array lookup on each side of a message, nanoseconds against the 21 µs of the trip: the same
+within the noise, in both.
 
 ## Tokio
 

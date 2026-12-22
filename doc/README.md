@@ -83,8 +83,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`), MsgPrinter | next |
 | ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
-| TcpPublisher and TcpSubscriber, the frames of the C++ version | done, without symbols and conflation |
-| Symbols between processes; UDP; TCP conflation and UDP recovery; threads that wait for sockets | next |
+| TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes | done, without conflation |
+| UDP; TCP conflation and UDP recovery; threads that wait for sockets | next |
 | HTTP server | next |
 | JSON Schema of the config, tables of reference data, shared memory | planned |
 

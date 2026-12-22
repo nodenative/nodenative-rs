@@ -60,7 +60,15 @@ impl Shared {
 
     /// See [`Engine::symbol_table`](crate::Engine::symbol_table)
     pub(crate) fn symbol_table<S: Symbol + ?Sized>(&self) -> Result<SymbolTable<S>, EngineError> {
-        let view = S::INFO;
+        Ok(SymbolTable::new(self.store_of(S::INFO)?)?)
+    }
+
+    /// The store of a symbol type of the registry, by its name, or the only one of a type derived from it
+    pub(crate) fn symbol_store(&self, name: &str) -> Result<Arc<SymbolStore>, EngineError> {
+        self.store_of(self.registry.symbol(name, None)?)
+    }
+
+    fn store_of(&self, view: &RecordInfo) -> Result<Arc<SymbolStore>, EngineError> {
         let symbols = self.symbols.read();
         let own = symbols.iter().find(|store| store.info().id == view.id);
         let mut derived = symbols.iter().filter(|store| store.info().level(view.id).is_some());
@@ -75,7 +83,7 @@ impl Shared {
             }
             (None, None, _) => return Err(EngineError::NoTable(view.name)),
         };
-        Ok(SymbolTable::new(store.clone())?)
+        Ok(store.clone())
     }
 
     /// The capacity of the table of a symbol type, by its name

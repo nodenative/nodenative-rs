@@ -22,8 +22,8 @@ pub use record::{
     RawRecord, Record, RecordId, RecordInfo,
 };
 pub use symbol::{
-    MainSymbol, NameTooLong, Symbol, SymbolArrays, SymbolError, SymbolHeader, SymbolId, SymbolStore,
-    SymbolTable, TableFull,
+    MainSymbol, NameTooLong, Symbol, SymbolArrays, SymbolError, SymbolHeader, SymbolId, SymbolKey,
+    SymbolStore, SymbolTable, TableFull,
 };
 
 /// For the code the macros generate

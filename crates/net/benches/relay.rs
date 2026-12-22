@@ -4,11 +4,14 @@
 //! time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE` names
 //! it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
 //!
+//! The cases: `plain`, symbol IDs as they are, and `symbols`, every node with `symbols: main`: each subscriber finds
+//! the symbol of the message in its own table. `CASE=symbols` runs one.
+//!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-net --bench relay
 //! ```
 //!
-//! Prints, for each relay and round: the fastest round trip, the median and the 99th percentile.
+//! Prints, for each relay, case and round: the fastest round trip, the median and the 99th percentile.
 
 use std::cell::Cell;
 use std::net::TcpListener;
@@ -20,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes};
-use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use serde::Deserialize;
 
 /// `StatusMsg` of the C++ samples/engine/nodes.cpp, which its engine knows: `up` is the number of the round trip
 #[message("sample.Status", version = 1)]
@@ -52,16 +56,29 @@ fn shared() -> &'static Shared {
     SHARED.get().expect("set before the engines")
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SenderParams {
+    /// The symbol of the messages is in a table
+    symbols: bool,
+}
+
 /// Sends message n + 1 when message n came back, until WARMUP + TRIPS
 struct SenderNode {
+    symbol: SymbolId,
     sent: Cell<u32>,
     publisher: Publisher<StatusMsg>,
 }
 
 impl Node for SenderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let SenderParams { symbols } = ctx.params()?;
+        let symbol = match symbols {
+            true => ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new("VOD.L")?)?,
+            false => SymbolId(0),
+        };
         ctx.poll(Self::poll);
-        Ok(Self { sent: Cell::new(0), publisher: ctx.publisher("Ping", &[])? })
+        Ok(Self { symbol, sent: Cell::new(0), publisher: ctx.publisher("Ping", &[])? })
     }
 }
 
@@ -78,7 +95,7 @@ impl SenderNode {
         let up = sent + 1;
         self.sent.set(up);
         shared.sent_at.store(shared.epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        self.publisher.publish(SymbolId(0), &StatusMsg { up, _pad0: 0 }).unwrap();
+        self.publisher.publish(self.symbol, &StatusMsg { up, _pad0: 0 }).unwrap();
         true
     }
 }
@@ -114,8 +131,17 @@ fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
+/// What the configs of a case add: the table, then the param of the network nodes
+fn symbols(case: &str) -> (&'static str, &'static str) {
+    match case {
+        "symbols" => ("symbols: [{ type: main, capacity: 16 }]", ", symbols: main"),
+        _ => ("", ""),
+    }
+}
+
 /// The config of a relay, for both languages: Ping from `from`, to subscribers on `listen`
-fn relay_config(from: u16, listen: u16, rust: bool) -> String {
+fn relay_config(from: u16, listen: u16, rust: bool, case: &str) -> String {
+    let (table, param) = symbols(case);
     let threads = if rust {
         "[{ name: net, wait: spin }, { name: out, wait: spin }]"
     } else {
@@ -123,11 +149,13 @@ fn relay_config(from: u16, listen: u16, rust: bool) -> String {
     };
     format!(
         "
+{table}
 threads: {threads}
 nodes:
   - {{ name: in, type: TcpSubscriber, thread: net, params: {{ connect: '127.0.0.1:{from}', reconnect: 10ms, \
-         messages: {{ Ping: sample.Status }} }} }}
-  - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{listen}', messages: [Ping] }} }}
+         messages: {{ Ping: sample.Status }}{param} }} }}
+  - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{listen}', messages: [Ping]{param} \
+         }} }}
 "
     )
 }
@@ -160,21 +188,24 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// One round: WARMUP + TRIPS round trips through a new relay. Returns the trips after the warmup, sorted, in ns.
-fn round(cpp: Option<&str>) -> Vec<u64> {
+fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     let shared = shared();
     shared.back.store(0, Ordering::Release);
     shared.go.store(false, Ordering::Release);
-    let mut sender = engine(
+    let (table, param) = symbols(case);
+    let mut sender = engine(&format!(
         "
-threads: [{ name: ping, wait: spin }, { name: out, wait: spin }]
+{table}
+threads: [{{ name: ping, wait: spin }}, {{ name: out, wait: spin }}]
 nodes:
-  - { type: Sender, name: sender, thread: ping }
-  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [Ping] } }
+  - {{ type: Sender, name: sender, thread: ping, params: {{ symbols: {} }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Ping]{param} }} }}
 ",
-    );
+        !param.is_empty()
+    ));
     let from = sender.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
     let listen = free_port();
-    let config = relay_config(from, listen, cpp.is_none());
+    let config = relay_config(from, listen, cpp.is_none(), case);
     let _relay = match cpp {
         None => Relay::Rust { _engine: Box::new(engine(&config)) },
         Some(program) => {
@@ -191,10 +222,11 @@ nodes:
     };
     let mut receiver = engine(&format!(
         "
+{table}
 threads: [{{ name: back, wait: spin }}]
 nodes:
   - {{ type: TcpSubscriber, name: in, thread: back, params: {{ connect: '127.0.0.1:{listen}', reconnect: 10ms, \
-         messages: {{ Ping: sample.Status }} }} }}
+         messages: {{ Ping: sample.Status }}{param} }} }}
   - {{ type: Receiver, name: receiver, thread: back }}
 "
     ));
@@ -226,17 +258,24 @@ fn main() {
         Some(program) => vec![("rust", None), ("cpp", Some(program.as_str()))],
         None => vec![("rust", None)],
     };
-    println!("relay\tround\tfastest\tmedian\tp99");
+    let only = std::env::var("CASE").ok();
+    let cases: Vec<&str> = ["plain", "symbols"]
+        .into_iter()
+        .filter(|case| only.as_deref().is_none_or(|only| only == *case))
+        .collect();
+    println!("relay\tcase\tround\tfastest\tmedian\tp99");
     for round_number in 1..=ROUNDS {
-        for &(name, program) in &relays {
-            let trips = round(program);
-            let us = |ns: u64| ns as f64 / 1000.0;
-            println!(
-                "{name}\t{round_number}\t{:.1}\t{:.1}\t{:.1}",
-                us(trips[0]),
-                us(trips[trips.len() / 2]),
-                us(trips[trips.len() * 99 / 100])
-            );
+        for case in &cases {
+            for &(name, program) in &relays {
+                let trips = round(program, case);
+                let us = |ns: u64| ns as f64 / 1000.0;
+                println!(
+                    "{name}\t{case}\t{round_number}\t{:.1}\t{:.1}\t{:.1}",
+                    us(trips[0]),
+                    us(trips[trips.len() / 2]),
+                    us(trips[trips.len() * 99 / 100])
+                );
+            }
         }
     }
 }
