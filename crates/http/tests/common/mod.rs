@@ -87,6 +87,25 @@ where
 }
 
 impl Sender {
+    /// Sends a request once the connection is ready: it may still be busy with the last response, and hyper refuses a
+    /// request until then. The error has its cause: "operation was canceled" alone doesn't say why.
+    pub async fn send_request(
+        &mut self,
+        request: http::Request<Full<Bytes>>,
+    ) -> Result<http::Response<hyper::body::Incoming>, String> {
+        match self {
+            Sender::One(sender) => match sender.ready().await {
+                Ok(()) => sender.send_request(request).await,
+                Err(e) => Err(e),
+            },
+            Sender::Two(sender) => match sender.ready().await {
+                Ok(()) => sender.send_request(request).await,
+                Err(e) => Err(e),
+            },
+        }
+        .map_err(|e| format!("{e:?}"))
+    }
+
     pub async fn send(
         &mut self,
         method: &str,
@@ -99,11 +118,7 @@ impl Sender {
             request = request.header(*name, *value);
         }
         let request = request.body(Full::new(Bytes::from(body.to_string()))).unwrap();
-        let response = match self {
-            Sender::One(sender) => sender.send_request(request).await,
-            Sender::Two(sender) => sender.send_request(request).await,
-        }
-        .map_err(|e| e.to_string())?;
+        let response = self.send_request(request).await?;
         let (head, body) = response.into_parts();
         let body = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
         let body = String::from_utf8(body.to_vec()).unwrap();
@@ -287,11 +302,7 @@ pub async fn web_socket_on(
     if http2 {
         request.extensions_mut().insert(hyper::ext::Protocol::from_static("websocket"));
     }
-    let response = match sender {
-        Sender::One(sender) => sender.send_request(request).await,
-        Sender::Two(sender) => sender.send_request(request).await,
-    }
-    .map_err(|e| e.to_string())?;
+    let response = sender.send_request(request).await?;
     let accepted = response.status() == if http2 { StatusCode::OK } else { StatusCode::SWITCHING_PROTOCOLS };
     let (head, body) = response.into_parts();
     if !accepted {

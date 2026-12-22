@@ -508,7 +508,6 @@ fn clients_and_their_connections() {
 
         // A connection of HTTP/2 with a stream is not idle: it takes more requests
         let (mut sender, _) = common::connect(web, true, None).await.unwrap();
-        let common::Sender::Two(sender) = &mut sender else { unreachable!() };
         let request = |path: &str| http::Request::get(path).body(Full::new(Bytes::new())).unwrap();
         let streaming = sender.send_request(request("/stream")).await.unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;

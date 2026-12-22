@@ -196,11 +196,18 @@ impl Drop for Server {
     }
 }
 
-/// A GET, and its whole response: the status and the length of the body
+/// A GET, and its whole response: the status and the length of the body. It waits until the connection is ready: it
+/// may still be busy with the last response, and hyper refuses a request until then.
 async fn get(sender: &mut Sender, request: http::Request<Full<Bytes>>) -> (u16, usize, Option<String>) {
     let response = match sender {
-        Sender::One(sender) => sender.send_request(request).await,
-        Sender::Two(sender) => sender.send_request(request).await,
+        Sender::One(sender) => match sender.ready().await {
+            Ok(()) => sender.send_request(request).await,
+            Err(e) => Err(e),
+        },
+        Sender::Two(sender) => match sender.ready().await {
+            Ok(()) => sender.send_request(request).await,
+            Err(e) => Err(e),
+        },
     }
     .unwrap();
     let (head, body) = response.into_parts();

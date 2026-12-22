@@ -262,11 +262,12 @@ fn hello_over_http1_and_http2() {
         // A plugin at /api doesn't get /apis
         assert_eq!(send(web, http2, "GET", "/apis/hello/ann", &[], "").status, StatusCode::NOT_FOUND);
     }
-    // Several requests on one connection, of both versions
+    // Many requests on one connection, of both versions, one after the other: the next one waits until the
+    // connection is ready
     runtime().block_on(async {
         for http2 in [false, true] {
             let (mut sender, _) = connect(web, http2, None).await.unwrap();
-            for name in ["a", "b", "c"] {
+            for name in 0..2000 {
                 let reply = sender.send("GET", &format!("/api/hello/{name}"), &[], "").await.unwrap();
                 assert_eq!(reply.body, format!("hello {name}"));
             }
