@@ -79,7 +79,7 @@ where
     } else {
         let (sender, connection) =
             hyper::client::conn::http1::handshake(io).await.map_err(|e| e.to_string())?;
-        Ok((Sender::One(sender), tokio::spawn(async move { drop(connection.await) })))
+        Ok((Sender::One(sender), tokio::spawn(async move { drop(connection.with_upgrades().await) })))
     }
 }
 
@@ -220,4 +220,64 @@ pub fn config_error(params: &str, at: &str) -> (String, String) {
     let line = config.lines().nth(1).unwrap();
     let column = line.find(at).unwrap_or_else(|| panic!("{at} is not in {line}")) + 1;
     (error, format!("node web, new: a.yaml:2:{column}: "))
+}
+
+/// A WebSocket of the client, over HTTP/1.1 or HTTP/2
+pub type ClientSocket = tokio_tungstenite::WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+
+/// Opens a WebSocket: on HTTP/1.1 a GET with `Upgrade`, on HTTP/2 an extended CONNECT (RFC 8441). The head of the
+/// answer, and the WebSocket if the server accepted it. `headers` replace those of the handshake.
+pub async fn web_socket(
+    address: SocketAddr,
+    http2: bool,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<(http::response::Parts, Option<ClientSocket>), String> {
+    let (mut sender, _) = connect(address, http2, None).await?;
+    web_socket_on(&mut sender, address, http2, path, headers).await
+}
+
+/// Opens a WebSocket on a connection: on HTTP/2 it may still send requests
+pub async fn web_socket_on(
+    sender: &mut Sender,
+    address: SocketAddr,
+    http2: bool,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<(http::response::Parts, Option<ClientSocket>), String> {
+    let mut request = http::Request::builder().uri(path).header("sec-websocket-version", "13");
+    if http2 {
+        request = request.method("CONNECT").uri(format!("http://{address}{path}"));
+    } else {
+        request = request
+            .header("host", "localhost")
+            .header("upgrade", "websocket")
+            .header("connection", "Upgrade")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+    }
+    let mut request = request.body(Full::new(Bytes::new())).unwrap();
+    for (name, value) in headers {
+        let name = http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+        request.headers_mut().insert(name, http::HeaderValue::from_str(value).unwrap());
+    }
+    if http2 {
+        request.extensions_mut().insert(hyper::ext::Protocol::from_static("websocket"));
+    }
+    let response = match sender {
+        Sender::One(sender) => sender.send_request(request).await,
+        Sender::Two(sender) => sender.send_request(request).await,
+    }
+    .map_err(|e| e.to_string())?;
+    let accepted = response.status() == if http2 { StatusCode::OK } else { StatusCode::SWITCHING_PROTOCOLS };
+    let (head, body) = response.into_parts();
+    if !accepted {
+        return Ok((head, None));
+    }
+    let upgraded = hyper::upgrade::on(http::Response::from_parts(head.clone(), body))
+        .await
+        .map_err(|e| e.to_string())?;
+    let role = tokio_tungstenite::tungstenite::protocol::Role::Client;
+    let socket =
+        tokio_tungstenite::WebSocketStream::from_raw_socket(TokioIo::new(upgraded), role, None).await;
+    Ok((head, Some(socket)))
 }

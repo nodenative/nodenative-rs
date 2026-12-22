@@ -12,6 +12,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Frame, SizeHint};
 use rustls::pki_types::CertificateDer;
 
+use crate::server::ServerLink;
 use crate::uri_template::{End, UriTemplate, UriValue};
 
 /// An error of a route: the server answers 500, and logs it
@@ -134,6 +135,8 @@ pub(crate) struct Connection {
     pub secure: bool,
     /// Of a client over TLS that has one: its own first
     pub certificates: Option<Vec<CertificateDer<'static>>>,
+    /// `None` for a request that didn't come from the server
+    pub server: Option<ServerLink>,
 }
 
 /// A request with its whole body, as the routes see it. A route takes it, and gives it back to let the next routes
@@ -154,7 +157,7 @@ impl Request {
     /// from `0.0.0.0:0`, not secure
     pub fn new(request: http::Request<Bytes>) -> Self {
         let remote = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-        let connection = Arc::new(Connection { remote, secure: false, certificates: None });
+        let connection = Arc::new(Connection { remote, secure: false, certificates: None, server: None });
         Self::with_connection(request, connection)
     }
 
@@ -269,6 +272,16 @@ impl Request {
         self.connection.certificates.as_deref()
     }
 
+    /// The request asks for a WebSocket: a `GET` with `Upgrade: websocket`. On HTTP/2 it is an extended `CONNECT`
+    /// (RFC 8441), which the routes see as such a `GET`. [`WebSocket::accept`](crate::WebSocket::accept) answers it.
+    pub fn is_websocket(&self) -> bool {
+        self.head.method == Method::GET && has_token(self.header(header::UPGRADE), "websocket")
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
     /// Values that a plugin leaves for the next ones, by type
     pub fn extensions(&self) -> &http::Extensions {
         &self.head.extensions
@@ -277,6 +290,11 @@ impl Request {
     pub fn extensions_mut(&mut self) -> &mut http::Extensions {
         &mut self.head.extensions
     }
+}
+
+/// A header of tokens separated by commas has this one, whatever its case: `keep-alive, Upgrade`
+pub(crate) fn has_token(header: Option<&str>, token: &str) -> bool {
+    header.is_some_and(|header| header.split(',').any(|item| item.trim().eq_ignore_ascii_case(token)))
 }
 
 /// What a route did: it answered, or it lets the next routes run
