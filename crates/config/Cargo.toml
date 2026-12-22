@@ -4,7 +4,7 @@ description = "Config files of nodenative: YAML and JSON with comments, every va
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

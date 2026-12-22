@@ -88,3 +88,16 @@ ThreadSanitizer on the channel and the engine, and Miri on the core and the chan
 | [`nodenative-config`](crates/config) | YAML and JSON with comments, each value with its location, interpolation, `serde` |
 | [`nodenative-channel`](crates/channel) | The Disruptor, a ring between threads, and the LastValueCache, the latest value of each cell: no locks |
 | [`nodenative-engine`](crates/engine) | The registry, nodes, their threads, the engine, and `run()` |
+
+## License
+
+Copyright (C) 2026 Ion Lupascu.
+
+nodenative-rs is free software under the [GNU Affero General Public License version 3](./LICENSE) (AGPLv3): you may use,
+change and share it, and a program that includes it, distributed or offered to users over a network, gives its source
+code under the same license. For use in a closed program, a commercial license is available: ask the maintainer
+through the GitHub project.
+
+Until 2026-12-22 nodenative-rs was under the GNU General Public License version 3. The crates it uses keep their own
+licenses, all permissive: MIT, Apache-2.0, ISC, BSD-3-Clause, Zlib and Unicode-3.0 (`cargo metadata` lists them).
+Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
