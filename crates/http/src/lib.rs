@@ -15,6 +15,7 @@ mod static_file;
 mod symbols;
 mod tls;
 mod uri_template;
+mod websocket;
 
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ pub use server::HttpServer;
 pub use static_file::StaticFile;
 pub use symbols::Symbols;
 pub use uri_template::{End, UriFormats, UriTemplate, UriTemplateError, UriValue};
+pub use websocket::{WebSocket, WebSocketClosed, WebSocketMessage, WebSocketOptions};
 
 /// For the macros
 #[doc(hidden)]

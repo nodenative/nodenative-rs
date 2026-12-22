@@ -26,7 +26,11 @@ bytes = "1"
 # The hash of the paths of StaticFile
 foldhash.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# WebSockets over the connections that hyper upgrades: the frames, their masks and UTF-8, the closing handshake
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The messages of MsgPublisher's WebSocket: data and id kept as their text
+serde_json = { version = "1", features = ["raw_value"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # TLS with the default provider, aws-lc-rs, as nodenative-net
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

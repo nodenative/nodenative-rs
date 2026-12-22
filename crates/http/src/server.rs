@@ -11,7 +11,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -476,7 +476,13 @@ impl Shared {
         {
             return empty(StatusCode::PAYLOAD_TOO_LARGE);
         }
-        let (head, body) = request.into_parts();
+        let (mut head, body) = request.into_parts();
+        // A WebSocket of HTTP/2 shows to the routes as one of HTTP/1.1, as in C++
+        let protocol = head.extensions.get::<hyper::ext::Protocol>().map(hyper::ext::Protocol::as_str);
+        if head.method == Method::CONNECT && protocol == Some("websocket") {
+            head.method = Method::GET;
+            head.headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        }
         let body = if hyper::body::Body::is_end_stream(&body) {
             Ok(bytes::Bytes::new()) // a GET has none
         } else {
@@ -557,8 +563,11 @@ async fn serve(
     _finished: mpsc::Sender<()>,
 ) {
     let _ = stream.set_nodelay(true);
+    let activity = Arc::new(Activity { state: Mutex::new((0, Instant::now())) });
+    let server = ServerLink { stop: stop.clone(), finished: _finished.clone(), activity };
     let Some(acceptor) = tls else {
-        let connection = Arc::new(Connection { remote, secure: false, certificates: None });
+        let connection =
+            Arc::new(Connection { remote, secure: false, certificates: None, server: Some(server) });
         return run_connection(TokioIo::new(stream), connection, shared, stop).await;
     };
     let stream = match tokio::time::timeout(shared.idle_timeout, acceptor.accept(stream)).await {
@@ -567,23 +576,34 @@ async fn serve(
         Err(_) => return tracing::debug!("{remote}: no TLS handshake in {:?}", shared.idle_timeout),
     };
     let certificates = stream.get_ref().1.peer_certificates().map(<[_]>::to_vec);
-    let connection = Arc::new(Connection { remote, secure: true, certificates });
+    let connection = Arc::new(Connection { remote, secure: true, certificates, server: Some(server) });
     run_connection(TokioIo::new(stream), connection, shared, stop).await
 }
 
-/// The requests that run on a connection, and when the last one ended
+/// What a connection keeps of the server, for what outlives its requests: a WebSocket
 #[derive(Debug)]
-struct Activity {
+pub(crate) struct ServerLink {
+    /// True once the server stops
+    pub stop: watch::Receiver<bool>,
+    /// The server waits until all are dropped
+    pub finished: mpsc::Sender<()>,
+    pub activity: Arc<Activity>,
+}
+
+/// The requests and WebSockets that run on a connection, and when the last one ended
+#[derive(Debug)]
+pub(crate) struct Activity {
     state: Mutex<(usize, Instant)>,
 }
 
-/// A request that runs
-struct Active<'a>(&'a Activity);
+/// A request or a WebSocket that runs: the connection is not idle
+#[derive(Debug)]
+pub(crate) struct Active(Arc<Activity>);
 
 impl Activity {
-    fn start(&self) -> Active<'_> {
+    pub(crate) fn start(self: &Arc<Self>) -> Active {
         self.state.lock().expect("not poisoned").0 += 1;
-        Active(self)
+        Active(self.clone())
     }
 
     /// When the connection is idle for `idle`, if no request runs
@@ -593,7 +613,7 @@ impl Activity {
     }
 }
 
-impl Drop for Active<'_> {
+impl Drop for Active {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().expect("not poisoned");
         *state = (state.0 - 1, Instant::now());
@@ -610,7 +630,7 @@ async fn run_connection<I>(
 ) where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
-    let activity = Arc::new(Activity { state: Mutex::new((0, Instant::now())) });
+    let activity = connection.server.as_ref().expect("a connection of the server").activity.clone();
     let service = {
         let (shared, connection, activity) = (shared.clone(), connection.clone(), activity.clone());
         service_fn(move |request| {
@@ -624,7 +644,9 @@ async fn run_connection<I>(
     let mut builder = auto::Builder::new(TokioExecutor::new());
     // A head that doesn't end in idleTimeout closes the connection: a graceful shutdown waits for it
     builder.http1().timer(TokioTimer::new()).header_read_timeout(shared.idle_timeout);
-    let served = builder.serve_connection(io, service);
+    // WebSockets over HTTP/2 (RFC 8441)
+    builder.http2().enable_connect_protocol();
+    let served = builder.serve_connection_with_upgrades(io, service);
     tokio::pin!(served);
     let mut closing = false;
     loop {

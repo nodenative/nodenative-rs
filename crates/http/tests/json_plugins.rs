@@ -169,7 +169,85 @@ nodes:
             Orders: trading.Order
             Book: { type: md.Book, capacities: [2] }
         - { type: Lvc, path: /latest, messages: [Quotes], symbols: main }
+        - { type: MsgPublisher, path: /plain, messages: { Orders: trading.Order } }
 ";
+
+/// Publishes from WebSockets on both versions, each message answered in order
+#[test]
+fn msg_publisher_web_sockets() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let _serial = serial();
+    let mut engine = engine(PUBLISHING, &["AAPL", "MSFT"]);
+    let web = address(&mut engine, 0);
+    let refused = r#"{"error":"POST a message to its name, or open a WebSocket here"}"#;
+    expect(get(web, "/publish"), 404, refused);
+
+    let messages = [
+        r#"{"id":1,"message":"Quotes","symbol":"AAPL","data":{"price":6}}"#,
+        r#"{"id":"b","message":"Quotes","symbol":"MSFT","data":[{"price":7},{"price":8}]}"#,
+        r#"{"message":"Trades","data":{}}"#,
+        "nope",
+        r#"{"id":[1],"message":"Quotes","symbol":"IBM","data":{}}"#,
+        r#"{"id":2,"message":"Quotes","data":{"price":"x"}}"#,
+        r#"{"id":3,"message":"Quotes"}"#,
+        r#"{"id":4,"message":"Orders","symbol":7,"data":{}}"#,
+    ];
+    let open = common::runtime().block_on(async {
+        for http2 in [false, true] {
+            let mut socket =
+                common::web_socket(web, http2, "/publish", &[]).await.unwrap().1.expect("accepted");
+            // All at once: the answers come in order
+            for message in messages {
+                socket.feed(Message::text(message)).await.unwrap();
+            }
+            socket.flush().await.unwrap();
+            let mut answers = Vec::new();
+            for _ in messages {
+                answers.push(socket.next().await.unwrap().unwrap().into_text().unwrap().to_string());
+            }
+            assert_eq!(answers[0], r#"{"id":1,"published":1}"#);
+            assert_eq!(answers[1], r#"{"id":"b","published":2}"#);
+            assert_eq!(answers[2], r#"{"error":"no message Trades here","status":404}"#);
+            let not_an_object =
+                r#"{"error":"a message is a JSON object: {\"message\": ..., \"data\": ...}","status":400}"#;
+            assert_eq!(answers[3], not_an_object);
+            assert_eq!(answers[4], r#"{"id":[1],"error":"unknown symbol IBM","status":404}"#);
+            assert_eq!(
+                answers[5],
+                r#"{"id":2,"error":"price: the text \"x\" is not an integer","status":400}"#
+            );
+            assert_eq!(
+                answers[6],
+                r#"{"id":3,"error":"a message needs message (its name) and data","status":400}"#
+            );
+            assert_eq!(answers[7], r#"{"id":4,"error":"symbol is the text of a symbol","status":400}"#);
+            socket.close(None).await.unwrap();
+            while socket.next().await.is_some() {}
+        }
+        // Without symbols
+        let mut socket = common::web_socket(web, false, "/plain", &[]).await.unwrap().1.expect("accepted");
+        socket.send(Message::text(r#"{"id":5,"message":"Orders","symbol":"AAPL","data":{}}"#)).await.unwrap();
+        let answer = socket.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(answer.as_str(), r#"{"id":5,"error":"no symbols here","status":400}"#);
+        socket.send(Message::text(r#"{"id":6,"message":"Orders","data":{"qty":3}}"#)).await.unwrap();
+        let answer = socket.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(answer.as_str(), r#"{"id":6,"published":1}"#);
+        common::web_socket(web, false, "/publish", &[]).await.unwrap().1.expect("accepted")
+    });
+    expect(
+        get(web, "/latest/Quotes/MSFT"),
+        200,
+        r#"{"symbol":"MSFT","version":4,"message":{"time":"1970-01-01T00:00:00Z","price":8}}"#,
+    );
+
+    // An open WebSocket doesn't keep the server from stopping
+    let start = Instant::now();
+    engine.stop().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    drop(open);
+}
 
 #[test]
 fn msg_publisher_and_lvc() {
@@ -237,7 +315,7 @@ fn msg_publisher_and_lvc() {
         400,
         r#"{"error":"levels: 3 elements, the capacity is 2"}"#,
     );
-    expect(get(web, "/publish"), 404, r#"{"error":"POST a message to its name"}"#);
+    expect(get(web, "/publish"), 404, r#"{"error":"POST a message to its name, or open a WebSocket here"}"#);
     assert_eq!(ORDERS.lock().unwrap().len(), 11);
     engine.stop().unwrap();
 }
@@ -295,16 +373,41 @@ nodes:
     }
     expect(client.join().unwrap(), 200, r#"{"published":1}"#);
 
+    // The messages of a WebSocket are read while the first waits: one turn of the thread publishes them all
+    let socket = std::thread::spawn(move || {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        common::runtime().block_on(async move {
+            let mut socket = common::web_socket(web, false, "/", &[]).await.unwrap().1.expect("accepted");
+            for id in 3..6 {
+                let message = format!(r#"{{"message":"Orders","data":{{"order_id":{id}}}}}"#);
+                socket.send(Message::text(message)).await.unwrap();
+            }
+            let mut answers = Vec::new();
+            for _ in 0..3 {
+                answers.push(socket.next().await.unwrap().unwrap().into_text().unwrap().to_string());
+            }
+            answers
+        })
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    engine.poll();
+    assert_eq!(ORDERS.lock().unwrap().len(), 4);
+    while !socket.is_finished() {
+        engine.poll();
+    }
+    assert_eq!(socket.join().unwrap(), [r#"{"published":1}"#; 3]);
+
     // Nobody polls: the request waits until the server closes
     let client = std::thread::spawn(move || post(web, "/Orders", r#"{"order_id": 2}"#));
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(ORDERS.lock().unwrap().len(), 1);
+    assert_eq!(ORDERS.lock().unwrap().len(), 4);
     let start = Instant::now();
     engine.stop().unwrap();
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     expect(client.join().unwrap(), 200, r#"{"published":1}"#);
     let ids: Vec<u64> = ORDERS.lock().unwrap().iter().map(|order| order.1).collect();
-    assert_eq!(ids, [1, 2]);
+    assert_eq!(ids, [1, 3, 4, 5, 2]);
 }
 
 /// The column of the first `part` in the line `line` of a config, from 1

@@ -124,6 +124,16 @@ and it publishes them in the order they came, a batch in each turn of its loop. 
 them through a `Disruptor` node. On the engine's thread (no `thread`), the requests wait for `Engine::run` or
 `Engine::poll`. When the server closes, it publishes the requests that wait.
 
+`GET /publish` with a WebSocket publishes its messages, each a JSON object; `id`, any JSON, comes back in the answer.
+They are published in the order they came, and answered in that order. A failed one doesn't close the WebSocket.
+
+| Message | Answer |
+|---|---|
+| `{"id":1,"message":"Orders","symbol":"AAPL","data":{"qty":5}}` | `{"id":1,"published":1}` |
+| `{"id":2,"message":"Orders","data":[{"qty":5},{"qty":6}]}` | `{"id":2,"published":2}`: no symbol |
+| `{"id":3,"message":"Trades","data":{}}` | `{"id":3,"error":"no message Trades here","status":404}`: the error and the status of a POST |
+| `nope` | `{"error":"a message is a JSON object: {\"message\": ..., \"data\": ...}","status":400}` |
+
 ## Lvc
 
 The plugin `Lvc` answers with the latest messages that LVC nodes keep, as JSON.
@@ -265,6 +275,51 @@ request back, and has a `challenge()` for the 401 of the plugins with `roles`. I
 once, and lets a request without credentials go on: the `roles` of the next entries decide. What a plugin leaves for
 the next ones goes in `request.extensions_mut()`.
 
+A route accepts a WebSocket with `WebSocket::accept`, which answers the handshake and runs the handler on the
+connection, in a task of its own, on HTTP/1.1 (`Upgrade`) and HTTP/2 (extended `CONNECT`, RFC 8441):
+
+```rust
+use nodenative::http::{Routes, StatusCode, WebSocket, WebSocketOptions, text};
+
+let mut routes = Routes::default();
+routes.get("/echo", |mut request| async move {
+    if !request.is_websocket() {
+        return text(StatusCode::NOT_FOUND, "a WebSocket here");
+    }
+    WebSocket::accept(&mut request, &WebSocketOptions::default(), |mut socket| async move {
+        while let Some(message) = socket.recv().await {
+            if socket.send(message).await.is_err() {
+                break;
+            }
+        }
+    })
+})?;
+# Ok::<(), nodenative::http::UriTemplateError>(())
+```
+
+| `WebSocketOptions` | Default | |
+|---|---|---|
+| `max_message_size` | 1 MiB | Of a message, in all its frames: a larger one closes the WebSocket with 1009 |
+| `protocols` | none | The subprotocols it accepts: the first that the client offers is chosen |
+| `close_timeout` | 5 s | How long the peer has to answer a close, then the connection is closed |
+
+`recv()` gives the next whole message, text or binary, and answers pings meanwhile; it can be cancelled, in a
+`select!` for example. It gives `None` once the WebSocket is closed, and `close_code()` tells why:
+
+| Code | When |
+|---|---|
+| The peer's | The peer closed; 1005 when its close has no code |
+| 1000 | The handler closed with `close(1000, reason)`, or dropped the WebSocket |
+| 1001 | The server stops: it sends its close and doesn't wait for the answer |
+| 1002 | A frame that breaks the protocol: not masked, a reserved bit or opcode, a fragmented or large control frame |
+| 1007 | A text that is not UTF-8 |
+| 1009 | A message larger than `max_message_size` |
+| 1006 | The connection ended without a close |
+
+A request that is not a handshake gets 400, another version of the protocol than 13 gets 426 with
+`Sec-WebSocket-Version: 13`. The connection of a WebSocket is not idle until the handler drops it. When the server
+stops, it waits for the handlers, as for the requests: also for what they do after the close.
+
 `add_server(&mut registry, plugins)` adds the node with the plugin types of an `HttpPlugins`, instead of those of
 `register_http_plugin!`: for tests, or a program that chooses them.
 
@@ -333,7 +388,11 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | MsgPublisher needs a `thread` | On the engine's thread too | The node's poller publishes, on any thread: `Engine::run` polls the engine's thread |
 | MsgPublisher publishes on the server's first thread | On the node's thread, which is not one of the server | The server's threads are tokio's |
 | MsgPublisher needs `capacities` for a message with arrays | They may come from the config, or from other publishers | As the `messages` of a TcpSubscriber |
-| A WebSocket on `GET` of MsgPublisher | 404: not there yet | It comes with MsgSubscriber, which streams messages over WebSockets |
+| `WebSocket::Accept(connection)`, then `onMessage()` | `WebSocket::accept(&mut request, options, handler)`, then `recv()` in the handler | A loop of `recv()` is plain async Rust, and the handler owns the WebSocket |
+| An HTTP/2 WebSocket is a `GET` for the routes | The same | One route for both versions |
+| A client: `WebSocket::Connect(url)` | None yet | The tests use tokio-tungstenite's client; a node that needs one will add it |
+| WebSockets over HTTP/3 (RFC 9220) | None | No HTTP/3 yet |
+| An exception in `onMessage` closes with 1011 | A panic of the handler drops the WebSocket: 1000 | The handler is a task: its panic ends it |
 | A body that is not JSON: `the body is the JSON of a message, or an array of them` | The same, with why | `wrong JSON at 2: expected , or ]` tells the client what to fix |
 | An error in an array of one message: no `[0]` | `[0]` whenever the body is an array | As Symbols |
 | The errors of Lvc's `messages` at the configuration | At the start: `node web reads Quotes from an LVC: no LVC of the config keeps it` | As every LVC reader of the Rust engine |

@@ -1,25 +1,33 @@
 //! The HTTP plugins of the engine's messages: MsgPublisher (JSON to messages) and Lvc (the latest messages as JSON)
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write};
+use std::future::Future;
 use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesOrdered;
 use http::StatusCode;
 use nodenative_config::Kind;
 use nodenative_core::text::{JsonRecords, to_json, write_json_string};
 use nodenative_core::{PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{NamedPublisher, NodeResult, RawLvcReader};
+use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 
 use crate::json::{entry, error, path_value, symbol_store};
 use crate::plugin::{HttpPlugin, PluginContext};
 use crate::request::{Request, Response, json};
 use crate::routes::Routes;
+use crate::websocket::{WebSocket, WebSocketMessage, WebSocketOptions};
 
 /// The requests the node's thread takes in one turn, so that its other nodes get their turn
 const BATCH: usize = 64;
+
+/// The messages of a WebSocket that wait for their answers: it reads no more meanwhile
+const MAX_PENDING: usize = 1024;
 
 /// What the node's thread answers: the number of messages published, or the status and the error
 type Published = Result<usize, (StatusCode, String)>;
@@ -105,38 +113,150 @@ impl HttpPlugin for MsgPublisher {
         if self.symbols.is_some() {
             routes.post("/:message/:symbol", publish)?;
         }
-        routes.get("/", |_| async { error(StatusCode::NOT_FOUND, "POST a message to its name") })?;
+        routes.get("/", move |mut request: Request| {
+            let plugin = self.clone();
+            async move {
+                if !request.is_websocket() {
+                    let message = "POST a message to its name, or open a WebSocket here";
+                    return error(StatusCode::NOT_FOUND, message);
+                }
+                WebSocket::accept(&mut request, &WebSocketOptions::default(), |socket| plugin.serve(socket))
+            }
+        })?;
         Ok(())
     }
 }
 
 impl MsgPublisher {
-    /// Finds the name and the symbol here, and has the node's thread publish
+    /// A POST
     async fn publish(&self, request: Request) -> Response {
         let message = path_value(&request, "message");
-        let Some(&name) = self.names.get(&message) else {
-            return error(StatusCode::NOT_FOUND, &format!("no message {message} here"));
+        let symbol = request.values().get("symbol").map(|_| path_value(&request, "symbol"));
+        match self.submit(&message, symbol.as_deref(), request.body().clone()).await {
+            Ok(count) => json(StatusCode::OK, format!("{{\"published\":{count}}}\n")),
+            Err((status, message)) => error(status, &message),
+        }
+    }
+
+    /// Finds the name and the symbol here, and has the node's thread publish the messages of the body
+    fn submit(
+        &self,
+        message: &str,
+        symbol: Option<&str>,
+        body: Bytes,
+    ) -> impl Future<Output = Published> + use<> {
+        let sent = self.send(message, symbol, body);
+        async move {
+            let stops = (StatusCode::SERVICE_UNAVAILABLE, "the server stops".to_string());
+            sent?.await.unwrap_or(Err(stops))
+        }
+    }
+
+    fn send(
+        &self,
+        message: &str,
+        symbol: Option<&str>,
+        body: Bytes,
+    ) -> Result<oneshot::Receiver<Published>, (StatusCode, String)> {
+        let Some(&name) = self.names.get(message) else {
+            return Err((StatusCode::NOT_FOUND, format!("no message {message} here")));
         };
-        let symbol = match (&self.symbols, request.values().get("symbol")) {
-            (Some(store), Some(_)) => {
-                let text = path_value(&request, "symbol");
-                match store.find_text(&text) {
-                    Some(symbol) => symbol,
-                    None => return error(StatusCode::NOT_FOUND, &format!("unknown symbol {text}")),
-                }
-            }
+        let symbol = match (&self.symbols, symbol) {
+            (Some(store), Some(text)) => store
+                .find_text(text)
+                .ok_or_else(|| (StatusCode::NOT_FOUND, format!("unknown symbol {text}")))?,
             _ => SymbolId::UNDEFINED,
         };
         let (answer, answered) = oneshot::channel();
-        let stops = || error(StatusCode::SERVICE_UNAVAILABLE, "the server stops");
-        if self.jobs.send(Job { name, symbol, body: request.body().clone(), answer }).is_err() {
-            return stops();
+        // The node's thread drops the receiver once the server closed: the answer then tells it
+        let _ = self.jobs.send(Job { name, symbol, body, answer });
+        Ok(answered)
+    }
+
+    /// The messages of a WebSocket, each published as a POST, and answered in their order. The next ones are read
+    /// while the node's thread publishes.
+    async fn serve(self: Arc<Self>, mut socket: WebSocket) {
+        let mut pending = FuturesOrdered::new();
+        loop {
+            tokio::select! {
+                Some(answer) = pending.next(), if !pending.is_empty() => {
+                    if socket.send(WebSocketMessage::Text(answer)).await.is_err() {
+                        break;
+                    }
+                }
+                message = socket.recv(), if pending.len() < MAX_PENDING => match message {
+                    Some(message) => pending.push_back(self.socket_message(message)),
+                    None => break,
+                },
+            }
         }
-        match answered.await {
-            Ok(Ok(count)) => json(StatusCode::OK, format!("{{\"published\":{count}}}\n")),
-            Ok(Err((status, message))) => error(status, &message),
-            Err(_) => stops(),
+    }
+
+    /// `{"message": "Orders", "symbol": "AAPL", "data": {...} or [...], "id": ...}`: the answer, `{"id": ...,
+    /// "published": n}` or `{"id": ..., "error": "...", "status": 404}`
+    fn socket_message(&self, message: WebSocketMessage) -> impl Future<Output = String> + use<> {
+        let (id, published) = match self.read_socket_message(&message) {
+            Ok(read) => (read.id, Ok(self.submit(&read.message, read.symbol.as_deref(), read.data))),
+            Err((id, why)) => (id, Err((StatusCode::BAD_REQUEST, why.to_string()))),
+        };
+        async move {
+            let published = match published {
+                Ok(submitted) => submitted.await,
+                Err(refused) => Err(refused),
+            };
+            let mut answer = String::from("{");
+            if let Some(id) = id {
+                let _ = write!(answer, "\"id\":{id},");
+            }
+            match published {
+                Ok(count) => {
+                    let _ = write!(answer, "\"published\":{count}}}");
+                }
+                Err((status, message)) => {
+                    answer.push_str("\"error\":");
+                    write_json_string(&mut answer, &message);
+                    let _ = write!(answer, ",\"status\":{}}}", status.as_u16());
+                }
+            }
+            answer
         }
+    }
+}
+
+/// A message of a WebSocket, read
+struct SocketMessage {
+    /// As it came, the JSON of any value
+    id: Option<String>,
+    message: String,
+    symbol: Option<String>,
+    /// The JSON of a message, or of an array of them
+    data: Bytes,
+}
+
+impl MsgPublisher {
+    /// The parts of a message of a WebSocket, or why it is wrong, with its `id` if it has one
+    fn read_socket_message(
+        &self,
+        message: &WebSocketMessage,
+    ) -> Result<SocketMessage, (Option<String>, &'static str)> {
+        let not_object = (None, "a message is a JSON object: {\"message\": ..., \"data\": ...}");
+        let WebSocketMessage::Text(text) = message else { return Err(not_object) };
+        // The values as their text: data goes to the node's thread, id back as it came
+        let fields: HashMap<String, Box<RawValue>> = serde_json::from_str(text).map_err(|_| not_object)?;
+        let id = fields.get("id").map(|id| id.get().to_string());
+        let message = fields.get("message").and_then(|name| serde_json::from_str::<String>(name.get()).ok());
+        let (Some(message), Some(data)) = (message, fields.get("data")) else {
+            return Err((id, "a message needs message (its name) and data"));
+        };
+        let symbol = match fields.get("symbol") {
+            None => None,
+            Some(_) if self.symbols.is_none() => return Err((id, "no symbols here")),
+            Some(symbol) => match serde_json::from_str::<String>(symbol.get()) {
+                Ok(symbol) => Some(symbol),
+                Err(_) => return Err((id, "symbol is the text of a symbol")),
+            },
+        };
+        Ok(SocketMessage { id, message, symbol, data: Bytes::from(data.get().to_string()) })
     }
 }
 
