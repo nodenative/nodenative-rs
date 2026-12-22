@@ -1,0 +1,5 @@
+build	case	median	p99	mean	above 65 µs
+before	udp: 200000 messages, one every 10 µs	3477	19295	3857	32
+before	tcp: 200000 messages, one every 10 µs	3297	19605	3761	67
+before	udp: 200000 messages, one every 10 µs	3505	19271	3887	26
+before	tcp: 200000 messages, one every 10 µs	3275	19486	3718	18
