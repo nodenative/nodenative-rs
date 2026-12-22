@@ -23,6 +23,8 @@ pub mod __private {
 mod doc {
     #[doc = include_str!("../../../doc/records.md")]
     mod records {}
+    #[doc = include_str!("../../../doc/text.md")]
+    mod text {}
     #[doc = include_str!("../../../doc/messages.md")]
     mod messages {}
     #[doc = include_str!("../../../doc/symbols.md")]

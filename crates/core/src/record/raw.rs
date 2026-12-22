@@ -4,6 +4,7 @@ use std::ptr::NonNull;
 use bytemuck::Pod;
 
 use super::{Dim, RecordInfo};
+use crate::text::{self, TextError};
 
 /// A record without its Rust type: a pointer to its bytes and their number, arrays included.
 ///
@@ -94,4 +95,57 @@ pub unsafe trait Record: 'static {
     /// # Safety
     /// As [`from_raw`](Self::from_raw), for `len` bytes at `ptr`, and nothing else accesses them during `'a`.
     unsafe fn from_raw_mut<'a>(ptr: *mut u8, len: usize) -> &'a mut Self;
+
+    /// All the bytes of the record, those of its arrays included, to write them
+    fn bytes_mut(&mut self) -> &mut [u8];
+
+    /// Field names and values: `trading.Order{order_id: 7, price: 70, qty: 7}`
+    fn pretty(&self) -> String {
+        text::pretty(Self::INFO, self.raw().bytes())
+    }
+
+    /// `{"order_id":7,"price":70,"qty":7}`
+    fn to_json(&self) -> String {
+        text::to_json(Self::INFO, self.raw().bytes())
+    }
+
+    /// The names of the columns of [`to_csv`](Self::to_csv): `order_id,price,qty`
+    fn csv_header() -> String {
+        text::csv_header(Self::INFO)
+    }
+
+    /// A line of CSV, without its line break: `7,70,7`
+    fn to_csv(&self) -> String {
+        text::to_csv(Self::INFO, self.raw().bytes())
+    }
+
+    /// Sets every field from JSON: those missing are 0. The arrays keep their capacity.
+    fn read_json(&mut self, json: &str) -> Result<(), TextError> {
+        text::from_json(Self::INFO, json, self.bytes_mut())
+    }
+
+    /// Sets every field from a line of CSV. The arrays keep their capacity.
+    fn read_csv(&mut self, line: &str) -> Result<(), TextError> {
+        text::from_csv(Self::INFO, line, self.bytes_mut())
+    }
+
+    /// A record without arrays from JSON: `Order::from_json(r#"{"order_id":7}"#)`
+    fn from_json(json: &str) -> Result<Self, TextError>
+    where
+        Self: Pod,
+    {
+        let mut record = Self::zeroed();
+        record.read_json(json)?;
+        Ok(record)
+    }
+
+    /// A record without arrays from a line of CSV
+    fn from_csv(line: &str) -> Result<Self, TextError>
+    where
+        Self: Pod,
+    {
+        let mut record = Self::zeroed();
+        record.read_csv(line)?;
+        Ok(record)
+    }
 }

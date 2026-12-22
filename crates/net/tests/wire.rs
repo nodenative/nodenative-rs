@@ -2,7 +2,7 @@
 
 use std::mem::offset_of;
 
-use nodenative::{ArrayInfo, RecordId, RecordInfo};
+use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo};
 use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, WireError};
 
 /// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d
@@ -21,8 +21,12 @@ fn cpp(what: &str) -> Vec<u8> {
     (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect()
 }
 
-const ARRAYS: [ArrayInfo; 2] =
-    [ArrayInfo { name: "levels", elem_size: 16 }, ArrayInfo { name: "trades", elem_size: 16 }];
+/// The wire doesn't send the fields
+const NO_FIELDS: Fields = Fields { name: "Element", fields: &[] };
+const ARRAYS: [ArrayInfo; 2] = [
+    ArrayInfo { name: "levels", elem_size: 16, fields: &NO_FIELDS },
+    ArrayInfo { name: "trades", elem_size: 16, fields: &NO_FIELDS },
+];
 
 /// md.Book version 2, as frames.cpp describes it
 fn book() -> RecordInfo {
@@ -34,6 +38,7 @@ fn book() -> RecordInfo {
         align: 8,
         dims_offset: 8,
         arrays: &ARRAYS,
+        fields: &[],
         parent: None,
         identity: None,
         key: None,

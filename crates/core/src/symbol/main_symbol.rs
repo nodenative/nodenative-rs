@@ -9,6 +9,7 @@ use nodenative_macros::symbol;
 #[symbol("main", version = 1)]
 pub struct MainSymbol {
     /// Ends at its first 0, or after 64 bytes
+    #[text]
     name: [u8; 64],
 }
 

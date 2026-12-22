@@ -3,6 +3,7 @@ use std::fmt;
 use bytemuck::{Pod, Zeroable};
 
 use super::convert::convert;
+use super::fields::{Field, Fields, TextForm};
 use crate::symbol::SymbolKey;
 
 /// The most arrays a record can have
@@ -38,17 +39,23 @@ pub struct Dim {
 }
 
 /// An array of a record type
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArrayInfo {
     pub name: &'static str,
     pub elem_size: u32,
+    /// Of the element
+    pub fields: &'static Fields,
 }
 
 impl ArrayInfo {
-    pub const fn of<E: Pod>(name: &'static str) -> Self {
+    /// An array of elements `E`, a struct declared with `#[element]`
+    pub const fn of<E: TextForm>(name: &'static str) -> Self {
         assert!(size_of::<E>() > 0, "an element has a size");
         assert!(align_of::<E>() <= 8, "elements are aligned to 8 bytes at most");
-        Self { name, elem_size: size_of::<E>() as u32 }
+        let Some(fields) = E::FIELD.fields() else {
+            panic!("an element is a struct declared with #[element]")
+        };
+        Self { name, elem_size: size_of::<E>() as u32, fields }
     }
 }
 
@@ -64,6 +71,8 @@ pub struct RecordInfo {
     /// Where the descriptors of the arrays are in the struct
     pub dims_offset: u32,
     pub arrays: &'static [ArrayInfo],
+    /// Those of the struct that have a text form, without the arrays
+    pub fields: &'static [Field],
     /// A derived symbol: the layout of its first field
     pub parent: Option<&'static RecordInfo>,
     /// A symbol: the type whose `Eq` and `Hash` tell symbols apart
@@ -84,6 +93,7 @@ impl RecordInfo {
             align: align_of::<T>() as u32,
             dims_offset: 0,
             arrays: &[],
+            fields: &[],
             parent: None,
             identity: None,
             key: None,
@@ -100,6 +110,11 @@ impl RecordInfo {
         assert!(dims_offset.is_multiple_of(align_of::<Dim>()));
         self.dims_offset = dims_offset as u32;
         self.arrays = arrays;
+        self
+    }
+
+    pub const fn with_fields(mut self, fields: &'static [Field]) -> Self {
+        self.fields = fields;
         self
     }
 

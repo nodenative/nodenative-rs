@@ -1,7 +1,9 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::{
     Error, Fields, Ident, ItemStruct, LitInt, LitStr, Result, Token, Type, parenthesized, parse_quote,
 };
@@ -96,6 +98,66 @@ pub fn plain_data(item: &ItemStruct) -> TokenStream {
     }
 }
 
+/// The kinds of values that a field attribute gives
+const FIELD_ATTRIBUTES: [&str; 3] = ["text", "timestamp", "duration"];
+
+/// Takes `#[text]`, `#[timestamp]` and `#[duration]` off the fields, and gives the type of the struct as a field: an
+/// associated constant `__FIELDS` with those that have a text form (all but those whose name starts with `_`), and
+/// `TextForm`.
+pub fn text_form(item: &mut ItemStruct) -> Result<TokenStream> {
+    let ty = item.ident.clone();
+    let Fields::Named(fields) = &mut item.fields else {
+        return Err(Error::new_spanned(&*item, "a record has named fields"));
+    };
+    let mut list = Vec::new();
+    for field in &mut fields.named {
+        let mut kind = None;
+        let mut error = None;
+        field.attrs.retain(|attr| {
+            let Some(name) = FIELD_ATTRIBUTES.into_iter().find(|name| attr.path().is_ident(name)) else {
+                return true;
+            };
+            if kind.is_some() {
+                error = Some(Error::new_spanned(attr, "one of #[text], #[timestamp] or #[duration]"));
+            } else if let Err(wrong) = attr.meta.require_path_only() {
+                error = Some(wrong);
+            }
+            kind = Some(format_ident!("{name}", span = attr.span()));
+            false
+        });
+        if let Some(error) = error {
+            return Err(error);
+        }
+        let ident = field.ident.as_ref().expect("named fields");
+        let name = ident.unraw().to_string();
+        if name.starts_with('_') {
+            if let Some(kind) = kind {
+                return Err(Error::new(kind.span(), "a field whose name starts with _ has no text form"));
+            }
+            continue;
+        }
+        let field_ty = &field.ty;
+        let mut value = quote_spanned! {field_ty.span()=>
+            ::nodenative::Field::of::<#field_ty>(#name, ::core::mem::offset_of!(#ty, #ident))
+        };
+        if let Some(kind) = kind {
+            value = quote_spanned!(kind.span()=> #value.#kind());
+        }
+        list.push(value);
+    }
+    let name = ty.to_string();
+    Ok(quote! {
+        #[allow(dead_code)]
+        impl #ty {
+            const __FIELDS: &'static ::nodenative::Fields =
+                &::nodenative::Fields { name: #name, fields: &[#(#list),*] };
+        }
+        impl ::nodenative::TextForm for #ty {
+            const FIELD: ::nodenative::Field = ::nodenative::Field::record::<Self>(Self::__FIELDS);
+        }
+    })
+}
+
 /// Takes `#[parent]` off the first field, and gives the field's name and type
 fn take_parent(item: &mut ItemStruct) -> Result<Option<(Ident, Type)>> {
     let mut parent = None;
@@ -115,6 +177,7 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
         return Err(Error::new_spanned(&item.generics, "a record type has no generics"));
     }
     let parent = if kind == Kind::Symbol { take_parent(&mut item)? } else { None };
+    let text = text_form(&mut item)?;
     for (option, what) in [(&args.own_identity, "own_identity"), (&args.inherit_arrays, "inherit_arrays")] {
         if let Some(option) = option
             && parent.is_none()
@@ -145,7 +208,8 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
     let array_names: Vec<String> = arrays.iter().map(|array| array.name.to_string()).collect();
     let elems: Vec<&Type> = arrays.iter().map(|array| &array.elem).collect();
 
-    let mut info = quote!(::nodenative::RecordInfo::of::<#ty>(#name, #version));
+    let mut info =
+        quote!(::nodenative::RecordInfo::of::<#ty>(#name, #version).with_fields(#ty::__FIELDS.fields));
     if count > 0 {
         info = quote! {
             #info.with_arrays(
@@ -171,6 +235,7 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
     let data = plain_data(&item);
     let mut out = quote! {
         #data
+        #text
         // The checks of the layout run when the struct is compiled, not when it is first used
         const _: () = { let _ = <#ty as ::nodenative::__private::Layout>::INFO; };
         impl ::nodenative::__private::Layout for #ty {
@@ -201,6 +266,9 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
                 unsafe fn from_raw_mut<'a>(ptr: *mut u8, _len: usize) -> &'a mut Self {
                     // SAFETY: as above, and the caller has the only access
                     unsafe { &mut *ptr.cast::<Self>() }
+                }
+                fn bytes_mut(&mut self) -> &mut [u8] {
+                    ::nodenative::__private::bytemuck::bytes_of_mut(self)
                 }
             }
             impl ::nodenative::#marker for #ty {}
