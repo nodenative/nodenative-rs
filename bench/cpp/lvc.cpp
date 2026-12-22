@@ -90,6 +90,7 @@ void oneThread() {
     }
     return perOperation(start);
   });
+  write(c.w[0], 7, 1); // also when CASE skips the writes
   uint64_t sum = 0;
   measure("read a cell", 101, [&] {
     const auto start = Clock::now();

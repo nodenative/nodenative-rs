@@ -51,6 +51,16 @@ fn sizes_that_are_not_words() {
         let mut short = [0; 3];
         assert_eq!(cache.read(1, &mut short), Value { version: 2, size: 5 });
         assert_eq!(short, [1, 2, 3]);
+        // A buffer that ends inside the second word, and one longer than the value: the bytes after it stay
+        writers[0].write(1, &bytes);
+        let mut ten = [0xff; 10];
+        assert_eq!(cache.read(1, &mut ten), Value { version: 3, size: 13 });
+        assert_eq!(ten.as_slice(), &bytes[..10]);
+        writers[0].write(1, &bytes[..5]);
+        let mut long = [0xff; 16];
+        assert_eq!(cache.read(1, &mut long), Value { version: 4, size: 5 });
+        assert_eq!(long[..5], bytes[..5]);
+        assert_eq!(long[5..], [0xff; 11]);
     }
 }
 

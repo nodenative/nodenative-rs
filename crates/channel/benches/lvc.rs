@@ -68,6 +68,7 @@ fn one_thread() {
         }
         per_operation(start)
     });
+    write(&mut writers[0], 7, 1); // also when CASE skips the writes
     let mut sum = 0;
     measure("read a cell", 101, || {
         let start = Instant::now();

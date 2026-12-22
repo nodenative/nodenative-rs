@@ -105,28 +105,30 @@ an operation as each thread sees it, while the others run as fast as they can.
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
-| write a cell | 4.2 | 3.9 | 4.8 | 4.0 |
-| read a cell | 5.2 | 4.7 | 5.9 | 6.3 |
-| write 1000 cells in turn | 4.7 | 4.3 | 5.9 | 5.0 |
-| read 10000 cells in turn | 6.4 | 6.1 | 7.4 | 6.0 |
-| read a cell that another thread writes | 126 | 81.3 | 142 | 92.8 |
-| 4 readers, 1 writer, 100 cells | 15.7 | 15.7 | 16.3 | 14.6 |
-| write a cell that 3 threads read | 37.1 | 36.8 | 40.3 | 41.2 |
-| 3 writers of 1 cell | 32.4 | 32.6 | 34.1 | 38.5 |
+| write a cell | 3.9 | 3.4 | 4.6 | 3.8 |
+| read a cell | 4.5 | 5.1 | 4.1 | 3.5 |
+| write 1000 cells in turn | 4.5 | 4.3 | 5.7 | 4.6 |
+| read 10000 cells in turn | 5.9 | 5.7 | 5.2 | 5.0 |
+| read a cell that another thread writes | 77.3 | 71.1 | 75.9 | 54.9 |
+| 4 readers, 1 writer, 100 cells | 15.5 | 15.3 | 14.4 | 14.1 |
+| write a cell that 3 threads read | 37.1 | 35.4 | 38.6 | 42.0 |
+| 3 writers of 1 cell | 31.5 | 31.5 | 32.1 | 38.0 |
 
-Median of 5 rounds, 2026-12-21, on the same machine with nodenative at `d8a27bb` (its PR 14), load 2.7 to 2.9. Raw
-results: [2026-12-21-i9-9980HK-lvc-d8a27bb.tsv](../bench/results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv). With several
-threads the rounds differ by up to 2 times: take the differences below 30% there as noise.
+Median of 5 rounds, 2026-12-22, on the same machine with nodenative at `d8a27bb` (its PR 14), load 2.5 to 2.7. Raw
+results: [2026-12-22-i9-9980HK-lvc-read.tsv](../bench/results/2026-12-22-i9-9980HK-lvc-read.tsv). With several threads
+the rounds differ by up to 2 times: take the differences below 30% there as noise.
 
 ### What it says
 
-**The two are now the same algorithm, and cost about the same.** The state, the sequence of the copy, the words, the
+**The two are the same algorithm, and cost about the same.** The state, the sequence of the copy, the words, the
 sequence again; a write takes the next copy with a comparison, not a division.
 
-**A read of one cell is about 1.5 ns slower in Rust: 6.2 against 4.7 ns with LTO, in every round.** It is not
-explained yet; reading the generated code of both is the next step.
+**Reads: Rust copies the words in a loop by index, which LLVM unrolls.** A loop over `as_chunks_mut` with `enumerate`
+stayed rolled, one word per turn, and a read of one cell took 6.3 ns against 4.7 in C++
+([results](../bench/results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv)). Now 4 loads and 4 stores: 3.5 ns. The same change
+in the write gains nothing.
 
-**A reader of a cell that a thread keeps writing: about 100 ns in both.** The writer writes the same cell all the time,
+**A reader of a cell that a thread keeps writing: 55 to 80 ns in both.** The writer writes the same cell all the time,
 so with 2 copies a reader is disturbed when it reads for longer than one write takes, and reads again.
 
 **Several writers: the same.** They take the lock of the cell, a spin lock in both, which waits in the same way. The
@@ -149,7 +151,8 @@ The slower C++ reader of a cell being written was disturbed more often, which ma
 took both changes. Raw results: [2026-12-21-i9-9980HK-lvc.tsv](../bench/results/2026-12-21-i9-9980HK-lvc.tsv), with
 load 3 to 11.
 
-The harnesses find the next cell without a division too: it took longer than a write.
+The harnesses find the next cell without a division too: it took longer than a write. "read a cell" writes its cell
+first: `CASE="read a cell"` alone read an empty cell before, 1.2 ns in both.
 
 ## Symbols
 
