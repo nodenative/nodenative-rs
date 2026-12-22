@@ -702,6 +702,7 @@ name = "nodenative-http"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "foldhash",
  "futures-util",
  "http",
  "http-body-util",

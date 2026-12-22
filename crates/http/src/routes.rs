@@ -157,18 +157,29 @@ impl Routes {
     /// Runs the routes that match the request's [`path`](Request::path), until one answers. The request comes back
     /// when none did, with the path it had.
     pub async fn handle(&self, mut request: Request) -> Result<Outcome, BoxError> {
-        let mut matches: Vec<(usize, bool, usize)> = Vec::new(); // length, of a method, index
+        // Length, of a method, index: on the stack for up to 16 routes
+        let mut fixed = [(0, false, 0); 16];
+        let mut more = Vec::new();
+        let all = if self.routes.len() <= fixed.len() {
+            &mut fixed[..self.routes.len()]
+        } else {
+            more.resize(self.routes.len(), (0, false, 0));
+            &mut more[..]
+        };
+        let mut count = 0;
         for (index, route) in self.routes.iter().enumerate() {
             if route.method.as_ref().is_some_and(|method| method != request.method()) {
                 continue;
             }
             if let Some(length) = route.template.matches(request.path(), route.end) {
-                matches.push((length, route.method.is_some(), index));
+                all[count] = (length, route.method.is_some(), index);
+                count += 1;
             }
         }
+        let matches = &mut all[..count];
         matches.sort_unstable(); // the index keeps the order of the routes at the same length
         let start = request.path_start();
-        for (_, _, index) in matches {
+        for &mut (_, _, index) in matches {
             let route = &self.routes[index];
             request.set_path_start(start);
             if !request.enter(&route.template, route.end) {

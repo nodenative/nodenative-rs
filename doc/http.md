@@ -158,6 +158,9 @@ A route gets the `Request`, with its whole body, and returns one of:
 | `Outcome` | either |
 | a `Result` of them | an error gets 500 |
 
+The body of a `Response` is a `Body`: bytes (`body(bytes)`, `Body::from`), which it holds without an allocation, or
+any other body, a stream for example, with `Body::boxed`.
+
 A plugin that authenticates sets the user with `request.set_principal(Principal { name, roles, scheme })`, gives the
 request back, and has a `challenge()` for the 401 of the plugins with `roles`. It refuses wrong credentials with 401 at
 once, and lets a request without credentials go on: the `roles` of the next entries decide. What a plugin leaves for

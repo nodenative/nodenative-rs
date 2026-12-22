@@ -1,12 +1,15 @@
 //! What a route gets, a [`Request`], and what it gives: a [`Response`], or the request to the next route
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
+use http_body_util::BodyExt;
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full};
+use hyper::body::{Frame, SizeHint};
 use rustls::pki_types::CertificateDer;
 
 use crate::uri_template::{End, UriTemplate, UriValue};
@@ -14,20 +17,79 @@ use crate::uri_template::{End, UriTemplate, UriValue};
 /// An error of a route: the server answers 500, and logs it
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// The body of a response
-pub type Body = BoxBody<Bytes, BoxError>;
+/// The body of a response: bytes, which it holds without an allocation, or another body, which it boxes
+#[derive(Debug)]
+pub struct Body(Kind);
+
+#[derive(Debug)]
+enum Kind {
+    /// `None` once sent, or when empty
+    Bytes(Option<Bytes>),
+    Boxed(BoxBody<Bytes, BoxError>),
+}
+
+impl Body {
+    /// No body
+    pub fn empty() -> Self {
+        Self(Kind::Bytes(None))
+    }
+
+    /// Any body of bytes, e.g. a stream: boxed
+    pub fn boxed<B>(body: B) -> Self
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + Sync + 'static,
+        B::Error: Into<BoxError>,
+    {
+        Self(Kind::Boxed(body.map_err(Into::into).boxed()))
+    }
+}
+
+impl From<Bytes> for Body {
+    fn from(bytes: Bytes) -> Self {
+        Self(Kind::Bytes(Some(bytes).filter(|bytes| !bytes.is_empty())))
+    }
+}
+
+impl hyper::body::Body for Body {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match &mut self.get_mut().0 {
+            Kind::Bytes(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
+            Kind::Boxed(body) => Pin::new(body).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match &self.0 {
+            Kind::Bytes(bytes) => bytes.is_none(),
+            Kind::Boxed(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match &self.0 {
+            Kind::Bytes(bytes) => SizeHint::with_exact(bytes.as_ref().map_or(0, |bytes| bytes.len() as u64)),
+            Kind::Boxed(body) => body.size_hint(),
+        }
+    }
+}
 
 /// What the server sends
 pub type Response = http::Response<Body>;
 
-/// A body of bytes
+/// A body of bytes, without an allocation
 pub fn body(bytes: impl Into<Bytes>) -> Body {
-    Full::new(bytes.into()).map_err(|never| match never {}).boxed()
+    Body::from(bytes.into())
 }
 
 /// A response without body
 pub fn empty(status: StatusCode) -> Response {
-    let mut response = Response::new(body(Bytes::new()));
+    let mut response = Response::new(Body::empty());
     *response.status_mut() = status;
     response
 }
@@ -141,12 +203,18 @@ impl Request {
 
     /// Matches a template on [`path`](Self::path), adds the values of its parameters, and sets the path to what
     /// follows the matched part, from the `/` that ends it if it does. False, and nothing changes, without a match.
+    /// A template without parameters leaves the values as they are: it has none to give.
     pub(crate) fn enter(&mut self, template: &UriTemplate, end: End) -> bool {
         let path = match &self.head.uri.path()[self.path_start..] {
             "" => "/",
             path => path,
         };
-        let Some(length) = template.extract(path, end, &mut self.values) else { return false };
+        let length = if template.params().is_empty() {
+            template.matches(path, end)
+        } else {
+            template.extract(path, end, &mut self.values)
+        };
+        let Some(length) = length else { return false };
         // On the "/" of an empty path, the match is "/" and moves nothing
         let length = if length > 0 && path.as_bytes()[length - 1] == b'/' { length - 1 } else { length };
         self.path_start += length;
@@ -162,7 +230,8 @@ impl Request {
         self.path_start = start;
     }
 
-    /// The values of the parameters of the plugin's path and of the route's: `/users/:id` gives `id`
+    /// The values of the parameters of the plugin's path and of the route's: `/users/:id` gives `id`. Its text is
+    /// what the last of them with parameters matched.
     pub fn values(&self) -> &UriValue {
         &self.values
     }

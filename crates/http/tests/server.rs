@@ -295,10 +295,9 @@ fn routes_in_order() {
 fn routes_without_server() {
     let mut routes = Routes::default();
     routes
-        .any(
-            "/files/",
-            |request: Request| async move { text(StatusCode::OK, format!("file {}", request.path())) },
-        )
+        .any("/files/", |request: Request| async move {
+            text(StatusCode::OK, format!("file {} [{}]", request.path(), request.values().text()))
+        })
         .unwrap()
         .get(
             "/n/{n}",
@@ -316,12 +315,44 @@ fn routes_without_server() {
             Outcome::Next(request) => format!("next {}", request.path()),
         }
     };
-    assert_eq!(handle("/files/a/b"), "file /a/b");
-    assert_eq!(handle("/files/"), "file /");
+    // A template without parameters leaves the values as they are
+    assert_eq!(handle("/files/a/b"), "file /a/b []");
+    assert_eq!(handle("/files/"), "file / []");
     assert_eq!(handle("/files"), "next /files");
     assert_eq!(handle("/n/5"), "/n/5");
     assert_eq!(handle("/n/5/6"), "next /n/5/6");
     assert_eq!(handle("/x"), "next /x");
+}
+
+/// The order of the routes past 16, which `handle` keeps on the heap: the shortest match first; at the same length,
+/// those of every method, then in the order they were added
+#[test]
+fn many_routes() {
+    #[derive(Clone, Default)]
+    struct Trail(Vec<usize>);
+    let mut routes = Routes::default();
+    for index in 0..20 {
+        let route = move |mut request: Request| async move {
+            request.extensions_mut().get_or_insert_default::<Trail>().0.push(index);
+            Outcome::Next(request)
+        };
+        match index % 4 {
+            0 => routes.get("/a/b", route).unwrap(),
+            1 => routes.any("/a", route).unwrap(),
+            2 => routes.any("/a/b", route).unwrap(),
+            _ => routes.any("/", route).unwrap(),
+        };
+    }
+    let request = Request::new(http::Request::get("/a/b").body(Bytes::new()).unwrap());
+    let Outcome::Next(request) = runtime().block_on(routes.handle(request)).unwrap() else {
+        panic!("answered")
+    };
+    // All 20 match: `any /`, `any /a`, then at the same length `any /a/b` before `get /a/b`
+    let routes_of = |kind| (0..20).filter(move |index| index % 4 == kind);
+    let expected: Vec<usize> =
+        routes_of(3).chain(routes_of(1)).chain(routes_of(2)).chain(routes_of(0)).collect();
+    assert_eq!(request.extensions().get::<Trail>().unwrap().0, expected);
+    assert_eq!(request.path(), "/a/b");
 }
 
 #[test]
