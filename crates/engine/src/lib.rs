@@ -8,6 +8,7 @@
 //! - [`LvcNode`], [`LvcReader`]: the latest message of each symbol, for nodes of any thread
 //! - [`NodeRing`]: the messages of any names, from all threads, for one node
 //! - [`LatencyMonitor`], [`NodeContext::latency`]: latencies that nodes measure, logged or published every interval
+//! - [`MsgPrinter`]: logs messages in their text form
 //! - [`run`]: the `main()` of an application (feature `runner`)
 
 mod configure;
@@ -19,6 +20,7 @@ mod latency;
 mod local;
 mod lvc;
 mod node;
+mod printer;
 mod registry;
 mod ring;
 #[cfg(feature = "runner")]
@@ -32,6 +34,7 @@ pub use error::EngineError;
 pub use latency::{LatencyConfig, LatencyMonitor, LatencyOptions};
 pub use lvc::{LvcNode, LvcReader};
 pub use node::{Node, NodeContext, NodeInfo, NodeResult};
+pub use printer::MsgPrinter;
 pub use registry::{Registry, RegistryError};
 pub use ring::{NodeRing, RingMessage, RingStart};
 #[cfg(feature = "runner")]

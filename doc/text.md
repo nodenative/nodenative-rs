@@ -131,6 +131,42 @@ assert_eq!(text::format_duration(90_000_000_000), "1.5m");
 assert_eq!(text::parse_timestamp("1970-01-02"), Ok(86_400_000_000_000));
 ```
 
+## MsgPrinter
+
+A node of the engine that logs each message of some names on one line, in its text form: to watch a feed, or debug.
+
+```yaml
+nodes:
+  - type: MsgPrinter
+    name: printTrades
+    thread: printer
+    params:
+      messages: [Trades, "/Book.*/"]
+      format: json
+      symbols: main
+```
+
+```text
+INFO msg printer printTrades: BookUS, Trades (json)
+INFO printTrades Trades AAPL: {"price":101,"qty":3}
+INFO printTrades BookUS MSFT: {"instrument_id":1,"levels":[{"price":100,"qty":5}]}
+```
+
+| Param | Value |
+|---|---|
+| `messages` | message names, or regular expressions between slashes, as in a Disruptor |
+| `format` | optional: `pretty` (default) or `json` |
+| `symbols` | optional: the symbol table of the messages, to log the name of a symbol (`AAPL`) instead of its ID (`#12`). `-` is a message without symbol. A symbol that is not a `main` nor derived from it is logged as JSON. |
+| `capacity` | optional: of its ring, in messages (default 4096) |
+
+The publishers write each message into a ring, and the node formats and logs them on its thread, which publishes none
+of these names: a publisher pays a copy, and waits only if the ring is full. The messages still in the ring at the stop
+are logged. The start fails if no message name with a publisher matches. The level `INFO` of the target
+`nodenative_engine::printer` turns the log off: the node then formats nothing.
+
+`MsgPrinter::printed()` counts the messages taken from the ring, and `format(name, symbol, record)` gives the text of
+a line, for tests.
+
 ## What doesn't compile
 
 A field without a text form:
@@ -177,6 +213,8 @@ struct WrongMsg {
 | `bool`, enums | `u8`, `u32` | A record is `Pod`: not every byte is a valid `bool` or enum. |
 | `OrderMsg::PrettyPrint(order)`, `FromJson(json, order)` | `order.pretty()`, `order.read_json(json)`, `OrderMsg::from_json(json)` | Methods of `Record`. |
 | `std::invalid_argument` | `Result<_, TextError>`, with the path and the reason apart | |
+| MsgPrinter formats on the thread that publishes | It formats on its own thread, from a ring | Logging costs a publisher a copy into the ring, not the text and the log. |
+| MsgPrinter: a message without `NN_FIELDS` logs its size | Every record has a text form | The macros describe the fields. |
 | `wrong JSON at 1: Missing a name for object member.` (rapidjson) | `wrong JSON at 1: expected a name in quotes` | Its own small reader: numbers stay text until the type of their field reads them. |
 | The struct name in errors: `no such field in BookMsg` | The record's: `no such field in md.Book` | The name that configs and logs show. Elements and nested structs have their Rust name in both. |
 

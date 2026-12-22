@@ -297,6 +297,14 @@ struct OptionSym {
     strike: i64,
 }
 
+/// A symbol that is not a MainSymbol
+#[symbol("rt.Venue", version = 1)]
+#[derive(PartialEq, Eq, Hash)]
+struct VenueSym {
+    #[text]
+    mic: [u8; 8],
+}
+
 #[test]
 fn symbols() {
     let stock = StockSym { h: MainSymbol::new("AAPL").unwrap(), currency: 840, lot_size: 100 };
@@ -329,6 +337,14 @@ fn symbols() {
     assert_eq!(back.pretty(), pretty);
     back.read_csv(&option.to_csv()).unwrap();
     assert_eq!(back.pretty(), pretty);
+
+    // Names for logs
+    let msft = MainSymbol::new("MSFT").unwrap();
+    assert_eq!(text::symbol_name(<MainSymbol as Record>::INFO, msft.raw().bytes()), "MSFT");
+    assert_eq!(text::symbol_name(<StockSym as Record>::INFO, stock.raw().bytes()), "AAPL");
+    assert_eq!(text::symbol_name(<Flex<OptionSym> as Record>::INFO, option.raw().bytes()), "AAPL 250C");
+    let venue = VenueSym { mic: *b"XNAS\0\0\0\0" };
+    assert_eq!(text::symbol_name(<VenueSym as Record>::INFO, venue.raw().bytes()), r#"{"mic":"XNAS"}"#);
 }
 
 #[test]

@@ -9,7 +9,8 @@ mod time;
 
 use std::fmt::{self, Write};
 
-use crate::record::{Dim, Field, FieldType, RecordInfo};
+use crate::record::{Dim, Field, FieldType, Record, RecordInfo};
+use crate::symbol::MainSymbol;
 use json::{Number, Value};
 pub use time::{format_duration, format_timestamp, parse_duration, parse_timestamp};
 
@@ -306,6 +307,17 @@ pub fn pretty(info: &RecordInfo, record: &[u8]) -> String {
     let mut out = info.name.to_string();
     write_object(&mut out, info.fields, record, 0, Style::Pretty, Some(info));
     out
+}
+
+/// The text of a symbol for logs and tools: the name of a [`MainSymbol`] or of a type derived from
+/// it, else its JSON. Panics for bytes that are not a symbol of `info`.
+pub fn symbol_name(info: &RecordInfo, symbol: &[u8]) -> String {
+    if info.level(<MainSymbol as Record>::INFO.id).is_some() {
+        // MainSymbol is the first field of every symbol derived from it
+        let main: MainSymbol = bytemuck::pod_read_unaligned(&symbol[..size_of::<MainSymbol>()]);
+        return main.name().into_owned();
+    }
+    to_json(info, symbol)
 }
 
 /// `{"order_id":7,"price":70,"qty":7}`. Panics for bytes that are not a record of `info`.
