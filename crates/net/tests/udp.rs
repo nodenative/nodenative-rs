@@ -50,13 +50,20 @@ struct FeedParams {
     /// Of the books, every tenth quote; none for 0
     #[serde(default)]
     levels: u32,
-    /// Symbols S0 to S4 of the table `main`, rather than IDs 0 to 4
+    /// Symbols S0, S1... of the table `main`, rather than IDs 0, 1...
     #[serde(default)]
     table: bool,
+    /// How many: 5 by default
+    #[serde(default = "five")]
+    symbols: u64,
 }
 
-/// Publishes quotes of version 2 up to TO_SEND: quote `seq` for symbol `seq % 5`, bid `10 * seq`, ask `bid + 1`; and
-/// with every tenth a book of `levels` levels, priced 0, 1, 2...
+fn five() -> u64 {
+    5
+}
+
+/// Publishes quotes of version 2 up to TO_SEND: quote `seq` for symbol `seq % symbols`, bid `10 * seq`, ask `bid + 1`;
+/// and with every tenth a book of `levels` levels, priced 0, 1, 2...
 struct FeedNode {
     levels: u32,
     symbols: Vec<SymbolId>,
@@ -68,14 +75,14 @@ struct FeedNode {
 
 impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        let FeedParams { levels, table } = ctx.params()?;
+        let FeedParams { levels, table, symbols } = ctx.params()?;
         let symbols = if table {
             let table = ctx.symbol_table::<MainSymbol>()?;
-            (0..5)
+            (0..symbols)
                 .map(|k| table.get_index(&MainSymbol::new(&format!("S{k}")).unwrap()))
                 .collect::<Result<_, _>>()?
         } else {
-            (0..5).map(SymbolId).collect()
+            (0..symbols).map(SymbolId).collect()
         };
         ctx.poll(Self::poll);
         Ok(Self {
@@ -96,7 +103,7 @@ impl FeedNode {
         }
         let seq = self.sent.get() + 1;
         self.sent.set(seq);
-        let symbol = self.symbols[(seq % 5) as usize];
+        let symbol = self.symbols[(seq % self.symbols.len() as u64) as usize];
         let bid = 10 * seq as i64;
         self.quotes.publish(symbol, &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
         if self.levels != 0 && seq.is_multiple_of(10) {
@@ -424,6 +431,118 @@ fn datagrams_announcements_and_heartbeats() {
     expected.extend((1..=10).map(|sequence| (wire::Kind::Message, sequence)));
     assert_eq!(first, expected, "in {} datagrams", frames.len());
     assert!(frames.len() >= 4, "several datagrams of at most 120 bytes");
+    a.stop().unwrap();
+}
+
+/// An announcement of many symbols: the Hello and the Names at once, then the Symbols a datagram at a time, at most one
+/// every 10 µs, between the messages, the same frames as the first time; the next one starts once it ended
+#[test]
+fn an_announcement_goes_between_the_messages() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    const SYMBOLS: u64 = 1000;
+    /// Quotes after one for each symbol: one every 50 µs, for 20 ms
+    const MORE: u64 = 400;
+    /// Datagrams are read for that long after the first quotes: several announcements
+    const WINDOW: Duration = Duration::from_millis(60);
+    // Large enough for the datagrams that wait while the test is not running: they come every 10 µs
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+    socket.set_recv_buffer_size(4 << 20).unwrap();
+    socket.bind(&"127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap().into()).unwrap();
+    let socket = UdpSocket::from(socket);
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+    let started = Instant::now();
+    let mut a = engine(&format!(
+        "
+symbols: [{{ type: main, capacity: {} }}]
+nodes:
+  - {{ type: Feed, name: feed, thread: feed, params: {{ table: true, symbols: {SYMBOLS} }} }}
+  - {{ type: UdpPublisher, name: out, thread: out, params: {{ address: '{address}', messages: [Quotes, Books], \
+         symbols: main, maxDatagram: 100, announce: 1ms }} }}
+",
+        2 * SYMBOLS
+    ));
+    // The frames in their order: kind, sequence, and the Symbol index and body
+    let mut frames: Vec<(wire::Kind, u64, u64, Vec<u8>)> = Vec::new();
+    let mut buffer = vec![0u64; 8192];
+    // Until `done` is true of the frames of a datagram
+    let mut receive_until = |frames: &mut Vec<(wire::Kind, u64, u64, Vec<u8>)>,
+                             done: &mut dyn FnMut(&[_]) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "waited 20 s, {} frames", frames.len());
+            let from = frames.len();
+            let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+            let size = socket.recv(bytes).unwrap();
+            let mut offset = 0;
+            while let Some(frame) = wire::read_frame(&bytes[..size], &mut offset).unwrap() {
+                let (index, body) = match frame.kind {
+                    wire::Kind::Symbol => (frame.symbol().unwrap().symbol.index, frame.body.to_vec()),
+                    _ => (0, Vec::new()),
+                };
+                frames.push((frame.kind, frame.header.sequence, index, body));
+            }
+            if done(&frames[from..]) {
+                return;
+            }
+        }
+    };
+    let message = |frames: &[(wire::Kind, u64, u64, Vec<u8>)], sequence| {
+        frames.iter().any(|frame| frame.0 == wire::Kind::Message && frame.1 == sequence)
+    };
+    TO_SEND.store(SYMBOLS, Ordering::Release);
+    receive_until(&mut frames, &mut |frames| message(frames, SYMBOLS));
+    // The first time of each symbol, before its first message: an announcement may have started meanwhile
+    let mut first: Vec<(u64, Vec<u8>)> = Vec::new();
+    for frame in frames.iter().filter(|frame| frame.0 == wire::Kind::Symbol) {
+        if first.iter().all(|(index, _)| *index != frame.2) {
+            first.push((frame.2, frame.3.clone()));
+        }
+    }
+    assert_eq!(first.len(), SYMBOLS as usize);
+    // The announcements that follow have them all. Quotes go on meanwhile: the test may read datagrams that waited, so
+    // they go by the clock, through several announcements.
+    let after = frames.len();
+    let quotes = Instant::now();
+    let (mut last, mut hellos) = (false, 0);
+    receive_until(&mut frames, &mut |frames| {
+        let due = (quotes.elapsed().as_micros() / 50) as u64;
+        TO_SEND.store(SYMBOLS + due.min(MORE), Ordering::Release);
+        last |= message(frames, SYMBOLS + MORE);
+        hellos += frames.iter().filter(|frame| frame.0 == wire::Kind::Hello).count();
+        last && hellos >= 3 && quotes.elapsed() >= WINDOW
+    });
+    let elapsed = started.elapsed();
+    let hellos: Vec<usize> = (after..frames.len()).filter(|&at| frames[at].0 == wire::Kind::Hello).collect();
+    let mut between = 0;
+    for pair in hellos.windows(2) {
+        let announcement = &frames[pair[0]..pair[1]];
+        let symbols: Vec<(u64, Vec<u8>)> = announcement
+            .iter()
+            .filter(|frame| frame.0 == wire::Kind::Symbol)
+            .map(|frame| (frame.2, frame.3.clone()))
+            .collect();
+        assert!(
+            symbols == first,
+            "an announcement of {} Symbols, not the {SYMBOLS} of the first time",
+            symbols.len()
+        );
+        let from = announcement.iter().position(|frame| frame.0 == wire::Kind::Symbol).unwrap();
+        let to = announcement.iter().rposition(|frame| frame.0 == wire::Kind::Symbol).unwrap();
+        between += announcement[from..to].iter().filter(|frame| frame.0 == wire::Kind::Message).count();
+    }
+    assert!(between > 0, "quotes between the Symbols of {} announcements", hellos.len() - 1);
+    // An announcement: at least 10 µs between its parts, each of whole frames within 100 bytes, or one larger frame
+    let sizes = first.iter().map(|(_, body)| size_of::<wire::Header>() + body.len());
+    let part = sizes.clone().max().unwrap().max(100);
+    let least = Duration::from_micros(10) * (sizes.sum::<usize>().div_ceil(part) - 1) as u32;
+    assert!(
+        least * (hellos.len() - 1) as u32 <= elapsed,
+        "{} announcements of at least {least:?} in {elapsed:?}",
+        hellos.len() - 1
+    );
+    assert_eq!(publisher(&mut a, |node| node.lost_datagrams()), 0);
     a.stop().unwrap();
 }
 

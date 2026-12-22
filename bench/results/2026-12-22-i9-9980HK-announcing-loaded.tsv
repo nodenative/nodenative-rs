@@ -1,0 +1,21 @@
+build	round	case	median	p99	p99.9	slowest
+before	1	200000 messages, 10000 symbols announced every 50 ms	9.2	3352.8	4747.8	5771.3
+before	1	200000 messages, 10000 symbols not announced	9.1	86.8	175.3	701.9
+after	1	200000 messages, 10000 symbols announced every 50 ms	8.8	89.3	168.0	718.1
+after	1	200000 messages, 10000 symbols not announced	8.9	72.8	136.8	546.3
+before	2	200000 messages, 10000 symbols announced every 50 ms	13.0	3727.0	5080.0	5735.8
+before	2	200000 messages, 10000 symbols not announced	13.1	71.0	150.3	776.3
+after	2	200000 messages, 10000 symbols announced every 50 ms	14.9	176.6	1696.4	49828.1
+after	2	200000 messages, 10000 symbols not announced	13.3	81.0	281.9	675.9
+before	3	200000 messages, 10000 symbols announced every 50 ms	9.6	3355.9	4376.2	5471.1
+before	3	200000 messages, 10000 symbols not announced	9.8	65.4	124.1	684.4
+after	3	200000 messages, 10000 symbols announced every 50 ms	9.8	81.9	4090.8	6027.5
+after	3	200000 messages, 10000 symbols not announced	9.7	65.1	175.0	670.0
+before	4	200000 messages, 10000 symbols announced every 50 ms	9.4	3170.4	3678.9	4122.5
+before	4	200000 messages, 10000 symbols not announced	9.6	60.1	112.6	283.7
+after	4	200000 messages, 10000 symbols announced every 50 ms	9.7	63.0	121.6	596.1
+after	4	200000 messages, 10000 symbols not announced	12.6	77.9	382.9	776.1
+before	5	200000 messages, 10000 symbols announced every 50 ms	1926.9	24005.7	29095.2	30726.5
+before	5	200000 messages, 10000 symbols not announced	1954.1	13746.7	20343.0	24265.8
+after	5	200000 messages, 10000 symbols announced every 50 ms	1988.6	14430.8	27596.0	29916.3
+after	5	200000 messages, 10000 symbols not announced	1693.5	19439.8	36540.1	38076.4

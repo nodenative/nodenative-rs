@@ -122,8 +122,12 @@ ring.
 
 A subscriber that starts later knows nothing of the names and symbols sent before: every `announce`, the publisher
 sends its Hello again, then the Name of every name it sent, and the Symbol of every symbol. Until then, the subscriber
-drops the messages it can't read. A subscriber reads a Symbol frame once per session of its publisher: within a
-session, an index of the publisher keeps its symbol, and the frames that come again cost only their reading.
+drops the messages it can't read. The Hello and the Names go at once. The Symbols go a datagram at a time, at most one
+every 10 µs, between the messages: a message waits for one datagram of Symbols, not for all of them. The publisher
+keeps the Symbol frames it sent, and sends the same bytes again. The next announcement starts `announce` after the
+start of the last one, once that one ended: the 10000 symbols of `MainSymbol` in 834 datagrams of 1400 bytes take at
+least 8.3 ms. A subscriber reads a Symbol frame once per session of its publisher: within a session, an index of the
+publisher keeps its symbol, and the frames that come again cost only their reading.
 
 ## UdpSubscriber
 
@@ -261,6 +265,7 @@ holds whole frames, and the sequence of the messages is the same as on TCP.
 | The log of a handshake names the peer's certificate (`CN=...`) | It says whether there is one | rustls doesn't parse the names of certificates |
 | Linux: a batch of datagrams in one `sendmmsg()` or `recvmmsg()` | One call per datagram, as C++ on macOS | Later, with a measure on Linux |
 | `sendError()`: an `errno`, 0 for none | `send_error()`: `Option<i32>` | |
+| An announcement goes at once, and encodes the Symbols again | Its Symbols go a datagram at a time, at most one every 10 µs, between the messages; their frames are kept | The messages that come during an announcement don't wait for all of it ([benchmarks](benchmarks.md#messages-during-an-announcement)) |
 
 Not there yet, refused by the config: `conflate` and `conflateAfter`, `fullDisruptorReport`; `recovery` of the
 UdpPublisher and `recover` of the UdpSubscriber; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and

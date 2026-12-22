@@ -1,6 +1,8 @@
 //! What the publishers share: the messages they take from their ring, and the frames of a stream, which go to one TCP
 //! subscriber or into the datagrams of UDP
 
+use std::ops::Range;
+
 use nodenative_channel as channel;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::{SymbolId, SymbolStore};
@@ -85,8 +87,11 @@ pub(crate) struct Stream {
     names: Vec<bool>,
     /// By symbol of the table: its Symbol frame was sent
     symbols: Vec<bool>,
-    /// The symbols sent, in their order, for an announcement
-    sent_symbols: Vec<SymbolId>,
+    /// With announcements: the Symbol frames sent, in their order. A symbol never changes once in its table, and its
+    /// frame neither.
+    symbol_frames: Option<Vec<u8>>,
+    /// The Symbol frames of the announcement that goes on, in `symbol_frames`
+    announcing: Range<usize>,
 }
 
 impl Stream {
@@ -95,6 +100,16 @@ impl Stream {
         let mut stream = Self { names: vec![false; names], ..Self::default() };
         wire::append_hello(&mut stream.out, session, publisher, recovery_port);
         stream
+    }
+
+    /// For a stream that announces itself again (UDP): it keeps the Symbol frames it sends
+    pub(crate) fn with_announcements(
+        names: usize,
+        session: u64,
+        publisher: &str,
+        recovery_port: u16,
+    ) -> Self {
+        Self { symbol_frames: Some(Vec::new()), ..Self::new(names, session, publisher, recovery_port) }
     }
 
     /// Appends a message, after the Name of its name and the Symbol of its symbol the first time
@@ -108,16 +123,14 @@ impl Stream {
         wire::append_message(&mut self.out, taken.sequence, taken.kind, symbol, taken.record, 0);
     }
 
-    /// The Hello, then the Names and Symbols sent so far, again: for the UDP subscribers that started later, or lost
-    /// them
+    /// Starts an announcement, for the UDP subscribers that started later, or lost frames: the Hello and the Names
+    /// sent so far, now, then the Symbols sent so far, a part at each `announce_more`
     pub(crate) fn announce(
         &mut self,
         session: u64,
         publisher: &str,
         recovery_port: u16,
         messages: &[RingMessage],
-        table: Option<&SymbolStore>,
-        buffer: &mut Vec<u64>,
     ) {
         wire::append_hello(&mut self.out, session, publisher, recovery_port);
         for (kind, message) in messages.iter().enumerate() {
@@ -125,11 +138,29 @@ impl Stream {
                 wire::append_name(&mut self.out, kind as u32, &message.name, message.info);
             }
         }
-        if let Some(table) = table {
-            for &symbol in &self.sent_symbols {
-                append_symbol(&mut self.out, table, symbol, buffer);
+        self.announcing = 0..self.symbol_frames.as_ref().map_or(0, Vec::len);
+    }
+
+    /// The announcement goes on: its Symbols are not all sent yet
+    pub(crate) fn announcing(&self) -> bool {
+        !self.announcing.is_empty()
+    }
+
+    /// Appends the next Symbols of the announcement: whole frames, at most `bytes`, or one larger frame. Nothing once
+    /// the announcement ended.
+    pub(crate) fn announce_more(&mut self, bytes: usize) {
+        let Some(frames) = &self.symbol_frames else { return };
+        let Range { start, end: last } = self.announcing;
+        let mut end = start;
+        while end < last {
+            let size = wire::frame_size(&frames[end..]);
+            if end > start && end + size - start > bytes {
+                break;
             }
+            end += size;
         }
+        self.out.extend_from_slice(&frames[start..end]);
+        self.announcing.start = end;
     }
 
     /// The symbol of a message on the wire. With a table, its Symbol frame goes first, the first time: the symbol is
@@ -144,9 +175,12 @@ impl Stream {
             if self.symbols.len() <= at {
                 self.symbols.resize(at + 1, false);
             }
+            let start = self.out.len();
             append_symbol(&mut self.out, table, symbol, buffer);
+            if let Some(frames) = &mut self.symbol_frames {
+                frames.extend_from_slice(&self.out[start..]);
+            }
             self.symbols[at] = true;
-            self.sent_symbols.push(symbol);
         }
         symbol.0
     }

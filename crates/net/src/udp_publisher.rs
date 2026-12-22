@@ -25,6 +25,9 @@ use crate::wire;
 
 /// How often the announcement and the heartbeat are checked
 const CHECK: Duration = Duration::from_millis(1);
+/// An announcement sends a datagram of Symbol frames at most this often, between the messages: a subscriber reads
+/// each before the messages that follow, and doesn't fall behind
+const ANNOUNCE_GAP: Duration = Duration::from_micros(10);
 /// The largest UDP datagram over IPv4
 const MAX_DATAGRAM: usize = 65507;
 
@@ -70,7 +73,8 @@ fn default_capacity() -> usize {
 /// messages it lost as a gap in their sequence.
 ///
 /// Every `announce` it sends again its Hello, the Names and the Symbols it sent: a subscriber that starts later, or
-/// lost them, knows the messages that follow.
+/// lost them, knows the messages that follow. The Symbols go a datagram at a time, between the messages, and the next
+/// announcement starts `announce` after the start of the last one, once that one ended.
 ///
 /// With `latency`, it measures the stage `send`: from the publish of a message to its datagram.
 pub struct UdpPublisher {
@@ -98,6 +102,8 @@ struct Running {
     session: u64,
     last_send: Instant,
     last_announce: Instant,
+    /// Of the next part of the announcement
+    next_part: Instant,
     next_check: Instant,
 }
 
@@ -145,7 +151,7 @@ impl Node for UdpPublisher {
         let socket = udp_sender(self.address, self.interface, self.ttl, self.send_buffer)
             .map_err(|e| format!("can't send to {}: {e}", self.address))?;
         let session = random_session();
-        let stream = Stream::new(feed.messages.len(), session, &self.name, 0);
+        let stream = Stream::with_announcements(feed.messages.len(), session, &self.name, 0);
         let now = Instant::now();
         *self.running.borrow_mut() = Some(Running {
             feed,
@@ -154,6 +160,7 @@ impl Node for UdpPublisher {
             session,
             last_send: now,
             last_announce: now,
+            next_part: now,
             next_check: now,
         });
         info!("{self}");
@@ -184,8 +191,8 @@ impl UdpPublisher {
         self.send_error.get()
     }
 
-    /// One turn of its thread: the messages of the ring into frames, every millisecond the announcement and the
-    /// heartbeat when it is time, then the frames into datagrams
+    /// One turn of its thread: the messages of the ring into frames, every millisecond the start of an announcement
+    /// and the heartbeat when it is time, a part of the announcement, then the frames into datagrams
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
@@ -196,14 +203,17 @@ impl UdpPublisher {
         let now = Instant::now();
         if now >= running.next_check {
             running.next_check = now + CHECK;
-            if now.duration_since(running.last_announce) >= self.announce {
-                let Running { feed, stream, session, .. } = &mut *running;
-                stream.announce(*session, &self.name, 0, &feed.messages, symbols, &mut feed.symbol);
+            if !running.stream.announcing() && now.duration_since(running.last_announce) >= self.announce {
+                running.stream.announce(running.session, &self.name, 0, &running.feed.messages);
                 running.last_announce = now;
             }
             if now.duration_since(running.last_send) >= self.heartbeat {
                 wire::append_heartbeat(&mut running.stream.out, running.feed.sequence, 0);
             }
+        }
+        if running.stream.announcing() && now >= running.next_part {
+            running.stream.announce_more(self.max_datagram);
+            running.next_part = now + ANNOUNCE_GAP;
         }
         let sent = self.flush(running);
         if sent {
