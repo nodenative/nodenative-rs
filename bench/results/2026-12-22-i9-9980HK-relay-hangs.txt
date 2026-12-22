@@ -1,0 +1,91 @@
+Four runs of CASE=plain, 03:39 to 03:41, before TcpSubscriber::connected() waited for the publisher's first frame.
+Three hung: the C++ relay's log says its subscriber connected from message 2, so message 1 never came back.
+
+=== run 1
+relay	case	round	fastest	median	p99
+rust	plain	1	12.7	21.9	102.5
+cpp	plain	1	12.5	22.4	128.0
+rust	plain	2	12.9	22.7	92.3
+cpp	plain	2	12.5	21.3	117.1
+rust	plain	3	12.6	22.9	88.6
+
+thread 'main' (10581718) panicked at crates/net/benches/relay.rs:218:13:
+waited 20 s for the round trips; the log of the C++ relay:
+03:39:56.831475 INFO     engine       starting 2 nodes
+03:39:56.831477 INFO     engine       thread net (busy)
+03:39:56.831573 INFO     engine       thread out (busy)
+03:39:56.833778 INFO     engine       message Ping (sample.Status v1): published by in; subscribed by out
+03:39:56.834889 INFO     out          tcp publisher out (127.0.0.1:53425): messages Ping; symbols as they are; thread out (busy), 4096 slots of 16 bytes, as an SPSC ring
+03:39:56.834921 INFO     out          tcp publisher out (127.0.0.1:53425): messages Ping; symbols as they are; thread out (busy)
+03:39:56.837717 INFO     in           tcp subscriber in: connected to 127.0.0.1:53424
+03:39:56.837745 INFO     in           tcp subscriber in: publisher out, session ecf131a2a43b9e05
+03:39:56.837810 INFO     engine       started
+03:39:56.837810 INFO     main         running, stop with SIGINT or SIGTERM
+03:39:56.841913 INFO     out          subscriber 127.0.0.1:53431 connected, from message 2
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: bench failed, to rerun pass `-p nodenative-net --bench relay`
+
+=== run 2
+relay	case	round	fastest	median	p99
+rust	plain	1	13.1	22.6	73.9
+cpp	plain	1	12.6	23.1	87.3
+rust	plain	2	13.0	22.9	80.0
+cpp	plain	2	12.6	22.1	104.4
+rust	plain	3	13.2	23.5	71.4
+cpp	plain	3	12.6	21.7	78.6
+rust	plain	4	13.5	22.3	68.9
+cpp	plain	4	12.7	18.6	82.1
+rust	plain	5	13.7	23.2	74.7
+
+thread 'main' (10584331) panicked at crates/net/benches/relay.rs:218:13:
+waited 20 s for the round trips; the log of the C++ relay:
+03:40:22.274830 INFO     engine       starting 2 nodes
+03:40:22.274833 INFO     engine       thread net (busy)
+03:40:22.274928 INFO     engine       thread out (busy)
+03:40:22.277090 INFO     engine       message Ping (sample.Status v1): published by in; subscribed by out
+03:40:22.278195 INFO     out          tcp publisher out (127.0.0.1:53716): messages Ping; symbols as they are; thread out (busy), 4096 slots of 16 bytes, as an SPSC ring
+03:40:22.278229 INFO     out          tcp publisher out (127.0.0.1:53716): messages Ping; symbols as they are; thread out (busy)
+03:40:22.281083 INFO     in           tcp subscriber in: connected to 127.0.0.1:53715
+03:40:22.281094 INFO     in           tcp subscriber in: publisher out, session 1f6fed450e92ccd7
+03:40:22.281120 INFO     engine       started
+03:40:22.281120 INFO     main         running, stop with SIGINT or SIGTERM
+03:40:22.285080 INFO     out          subscriber 127.0.0.1:53722 connected, from message 2
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: bench failed, to rerun pass `-p nodenative-net --bench relay`
+
+=== run 3
+relay	case	round	fastest	median	p99
+rust	plain	1	14.5	23.7	72.0
+cpp	plain	1	14.3	22.9	73.0
+rust	plain	2	14.4	22.9	65.4
+cpp	plain	2	14.3	22.7	75.2
+rust	plain	3	14.5	23.9	69.0
+cpp	plain	3	14.2	22.8	72.4
+rust	plain	4	14.5	23.2	70.0
+cpp	plain	4	14.6	23.4	74.3
+rust	plain	5	15.3	24.8	69.6
+cpp	plain	5	15.7	25.0	77.5
+
+=== run 4
+relay	case	round	fastest	median	p99
+rust	plain	1	15.7	25.1	71.0
+
+thread 'main' (10587837) panicked at crates/net/benches/relay.rs:218:13:
+waited 20 s for the round trips; the log of the C++ relay:
+03:40:49.203512 INFO     engine       starting 2 nodes
+03:40:49.203514 INFO     engine       thread net (busy)
+03:40:49.203630 INFO     engine       thread out (busy)
+03:40:49.206735 INFO     engine       message Ping (sample.Status v1): published by in; subscribed by out
+03:40:49.207904 INFO     out          tcp publisher out (127.0.0.1:54022): messages Ping; symbols as they are; thread out (busy), 4096 slots of 16 bytes, as an SPSC ring
+03:40:49.207956 INFO     out          tcp publisher out (127.0.0.1:54022): messages Ping; symbols as they are; thread out (busy)
+03:40:49.211735 INFO     engine       started
+03:40:49.211736 INFO     main         running, stop with SIGINT or SIGTERM
+03:40:49.211789 INFO     in           tcp subscriber in: connected to 127.0.0.1:54021
+03:40:49.211802 INFO     in           tcp subscriber in: publisher out, session f600a563a67edd58
+03:40:49.217735 INFO     out          subscriber 127.0.0.1:54031 connected, from message 2
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: bench failed, to rerun pass `-p nodenative-net --bench relay`
+

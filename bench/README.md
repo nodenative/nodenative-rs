@@ -10,7 +10,8 @@ The code, the scripts and the results of the benchmarks. What they say is in
 | `lvc` | writes and reads of a last value cache | [lvc.rs](../crates/channel/benches/lvc.rs) | [lvc.cpp](cpp/lvc.cpp) | [2026-12-22](results/2026-12-22-i9-9980HK-lvc-read.tsv); [before nodenative PR 14](results/2026-12-21-i9-9980HK-lvc.tsv), [before the Rust read by index](results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv) |
 | `symbols` | finding and adding symbols | [symbols.rs](../crates/core/benches/symbols.rs) | [symbols.cpp](cpp/symbols.cpp) | [2026-12-21](results/2026-12-21-i9-9980HK-all.tsv), [SymbolKey](results/2026-12-22-i9-9980HK-symbols-key.tsv) |
 | `latency` | reading the clock, and recording a latency | [latency.rs](../crates/core/benches/latency.rs) | [latency.cpp](cpp/latency.cpp) | [2026-12-22](results/2026-12-22-i9-9980HK-latency.tsv), [the designs](results/2026-12-22-i9-9980HK-latency-designs.txt) |
-| `relay` | a round trip over TCP through a relay, Rust or C++ | [relay.rs](../crates/net/benches/relay.rs) | the C++ sample engine, configured by relay.rs | [2026-12-22](results/2026-12-22-i9-9980HK-relay.tsv), [symbols](results/2026-12-22-i9-9980HK-relay-symbols.tsv), [symbols and TLS](results/2026-12-22-i9-9980HK-relay-tls.tsv) |
+| `relay` | a round trip over TCP or UDP through a relay, Rust or C++ | [relay.rs](../crates/net/benches/relay.rs) | the C++ sample engine, configured by relay.rs | [2026-12-22](results/2026-12-22-i9-9980HK-relay.tsv), [symbols](results/2026-12-22-i9-9980HK-relay-symbols.tsv), [symbols and TLS](results/2026-12-22-i9-9980HK-relay-tls.tsv), [UDP](results/2026-12-22-i9-9980HK-relay-udp.tsv) |
+| `announce` | what an announcement of 10000 symbols costs a UdpSubscriber | [announce.rs](../crates/net/benches/announce.rs) | | [2026-12-22](results/2026-12-22-i9-9980HK-announce.tsv) |
 | `tokio` | the dispatcher and the ring against tokio | [tokio.rs](../crates/nodenative/benches/tokio.rs) | | [2026-12-21](results/2026-12-21-i9-9980HK-tokio.tsv) |
 
 Each C++ program has the same cases and the same harness as its Rust one: the same sizes, the same loops, the same
@@ -57,3 +58,32 @@ cargo bench -p nodenative --bench tokio
 program, the median of its rounds' medians. The first file, of the dispatcher alone, has no `bench` column.
 
 Numbers of a laptop are noisy: the doc says the load of the machine for each run, and which differences are noise.
+
+### Every run
+
+Every run is kept, also those that the tables of the doc don't use: a run on a loaded machine, a run that stopped. The
+relay prints `relay`, `case`, `round`, `fastest`, `median`, `p99`, in µs. All of them on the i9-9980HK laptop, macOS. An
+empty cell: the section of the doc says it.
+
+| File | When | nodenative (C++) | Load | What it is |
+|---|---|---|---|---|
+| [2026-12-21-i9-9980HK.tsv](results/2026-12-21-i9-9980HK.tsv) | 2026-12-21 | | | the dispatcher alone: [Dispatcher](../doc/benchmarks.md#dispatcher) |
+| [2026-12-21-i9-9980HK-all.tsv](results/2026-12-21-i9-9980HK-all.tsv) | 2026-12-21 | | | dispatcher, ring, symbols: the tables of the doc |
+| [2026-12-21-i9-9980HK-lvc.tsv](results/2026-12-21-i9-9980HK-lvc.tsv) | 2026-12-21 | `b7aaf9b`, before its PR 14 | 3 to 11 | [LVC, before nodenative PR 14](../doc/benchmarks.md#before-nodenative-pr-14) |
+| [2026-12-21-i9-9980HK-lvc-d8a27bb.tsv](results/2026-12-21-i9-9980HK-lvc-d8a27bb.tsv) | 2026-12-21 | `d8a27bb` | | [LVC](../doc/benchmarks.md#lvc) |
+| [2026-12-21-i9-9980HK-tokio.tsv](results/2026-12-21-i9-9980HK-tokio.tsv) | 2026-12-21 | | | [Tokio](../doc/benchmarks.md#tokio) |
+| [2026-12-22-i9-9980HK-lvc-read.tsv](results/2026-12-22-i9-9980HK-lvc-read.tsv) | 2026-12-22 | `d8a27bb` | 2.5 to 2.7 | [LVC](../doc/benchmarks.md#lvc), reading a cell |
+| [2026-12-22-i9-9980HK-symbols-key.tsv](results/2026-12-22-i9-9980HK-symbols-key.tsv) | 2026-12-22 01:45 | | 2.7 | [SymbolKey](../doc/benchmarks.md#symbolkey): `main` and the branch, in turns |
+| [2026-12-22-i9-9980HK-latency.tsv](results/2026-12-22-i9-9980HK-latency.tsv) | 2026-12-22 | `176e354` | 2.8 to 3.2 | [Latency](../doc/benchmarks.md#latency) |
+| [2026-12-22-i9-9980HK-latency-designs.txt](results/2026-12-22-i9-9980HK-latency-designs.txt) | 2026-12-22 | | 4 to 7 | [the designs of the record](../doc/benchmarks.md#the-design-of-the-record) |
+| [2026-12-22-i9-9980HK-relay.tsv](results/2026-12-22-i9-9980HK-relay.tsv) | 2026-12-22 00:47 | `ff9265d` | 2.6 to 3.2 | [TCP relay](../doc/benchmarks.md#tcp-relay), plain |
+| [2026-12-22-i9-9980HK-relay-symbols-loaded.tsv](results/2026-12-22-i9-9980HK-relay-symbols-loaded.tsv) | 2026-12-22 01:45 | `bd4265d` | 2.7 to 4.7, 8 to 11 over 5 minutes | plain and symbols, 5 rounds; its `engine_sample` was rebuilt at 01:45:28, during the run: rounds 3 and 4 take 29 µs. Not in the tables. |
+| [2026-12-22-i9-9980HK-relay-symbols.tsv](results/2026-12-22-i9-9980HK-relay-symbols.tsv) | 2026-12-22 01:47 | `bd4265d` | 2.4, then 104 | plain and symbols; a C++ build started in round 2, and the run stopped in round 3. Round 1 was in the doc until the run of 03:47 replaced it. |
+| [2026-12-22-i9-9980HK-relay-tls-loaded.tsv](results/2026-12-22-i9-9980HK-relay-tls-loaded.tsv) | 2026-12-22 03:33 | `7af767d` | 9.2 | TLS only, a first look: Rust 48 to 50 µs, C++ 56 to 61. Not in the tables. |
+| [2026-12-22-i9-9980HK-relay-hung.tsv](results/2026-12-22-i9-9980HK-relay-hung.tsv) | 2026-12-22 03:38 | `7af767d` | 2.9 to 3.9 | plain, symbols, TLS: hung in round 3, on the bug of `TcpSubscriber::connected()` |
+| [2026-12-22-i9-9980HK-relay-hangs.txt](results/2026-12-22-i9-9980HK-relay-hangs.txt) | 2026-12-22 03:39 to 03:41 | `7af767d` | not kept | four runs of plain to find that bug: three hung, and the C++ log says `connected, from message 2` |
+| [2026-12-22-i9-9980HK-relay-tls.tsv](results/2026-12-22-i9-9980HK-relay-tls.tsv) | 2026-12-22 03:47 | `7af767d` | 2.5 to 3.8 | [With symbols, and with TLS](../doc/benchmarks.md#with-symbols-and-with-tls), after the fix |
+| [2026-12-22-i9-9980HK-relay-udp-smoke.tsv](results/2026-12-22-i9-9980HK-relay-udp-smoke.tsv) | 2026-12-22 04:17 | `7af767d` | 3.3 to 3.8 | UDP only, before the full run: the same as it |
+| [2026-12-22-i9-9980HK-relay-udp.tsv](results/2026-12-22-i9-9980HK-relay-udp.tsv) | 2026-12-22 04:21 | `engine_sample` of 03:29 (`7af767d`) | 2.9 to 4.4 | [Over UDP](../doc/benchmarks.md#over-udp), with the four cases |
+| [2026-12-22-i9-9980HK-announce-smoke.tsv](results/2026-12-22-i9-9980HK-announce-smoke.tsv) | 2026-12-22 09:52 | | 5.7 | the announcement bench, a first run before the fix |
+| [2026-12-22-i9-9980HK-announce.tsv](results/2026-12-22-i9-9980HK-announce.tsv) | 2026-12-22 09:54 | | 2.9 | [An announcement of the symbols](../doc/benchmarks.md#an-announcement-of-the-symbols): before and after, in turns |

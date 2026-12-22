@@ -8,7 +8,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
-  symbols and with TLS
+  symbols, with TLS, and over UDP
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -285,9 +285,58 @@ trips each, 2026-12-22, nodenative at `7af767d`, load 2.5 before and 3.8 after: 
 - **The 99th percentile is lower in Rust** in 14 rounds of 15. In the other, C++ plain round 5, it has a median of
   15.2 µs, against 21.4 to 22.6 in its other rounds: the machine, not the relay.
 
-An earlier run of `symbols`, at `bd4265d`, stopped in round 3: the C++ relay logged `connected, from message 2`. The
+An earlier run of `symbols`, at `bd4265d`, stopped in round 3
+([2026-12-22-i9-9980HK-relay-symbols.tsv](../bench/results/2026-12-22-i9-9980HK-relay-symbols.tsv)), and so did runs
+after it ([2026-12-22-i9-9980HK-relay-hangs.txt](../bench/results/2026-12-22-i9-9980HK-relay-hangs.txt)): the C++
+relay logged `connected, from message 2`. The
 Rust subscriber said `connected()` at the TCP connect, before the publisher accepted, and the bench sent its first
 message into that gap. `connected()` now waits for the publisher's first frame ([network](network.md)).
+
+### Over UDP
+
+The same round trip with a UdpPublisher and a UdpSubscriber at each step (`CASE=udp`): the sender to the relay, the
+relay to the receiver, each subscriber started before the publisher that sends to it. All four cases in turns, the
+medians of 5 rounds of 20000 round trips each, 2026-12-22, the C++ `engine_sample` of 03:29 (`7af767d`), load 2.9
+before and 4.4 after: indicative. Raw results:
+[2026-12-22-i9-9980HK-relay-udp.tsv](../bench/results/2026-12-22-i9-9980HK-relay-udp.tsv).
+
+| Relay | Case | Fastest | Median | 99th percentile |
+|---|---|---:|---:|---:|
+| Rust | UDP | 16.9 | 20.2 | 68.2 |
+| C++ | UDP | 16.4 | 19.9 | 79.6 |
+| Rust | TCP plain | 12.8 | 22.4 | 74.7 |
+| C++ | TCP plain | 12.5 | 21.6 | 92.5 |
+| Rust | TCP symbols | 13.2 | 22.6 | 75.3 |
+| C++ | TCP symbols | 12.6 | 23.2 | 103.4 |
+| Rust | TCP TLS | 15.3 | 27.0 | 79.5 |
+| C++ | TCP TLS | 19.4 | 25.9 | 109.8 |
+
+- **UDP costs the same in both**, 20 µs: 2 µs under TCP for the median, 4 µs over it for the fastest trip. Each
+  datagram is one `send()` and one `recv()` in both; why the fastest trip is slower than with TCP isn't measured.
+- **The TCP nodes didn't change** with the code they now share with the UDP nodes (`Feed`, `Stream`, `Decoder`): the
+  Rust medians are those of the run above, 22.4 and 22.6 µs, and TLS 27.0 against 26.1, its round 5 at 29.2 while the
+  load rose (C++ too: 30.7).
+- The 99th percentile is lower in Rust in every case, as the median of the rounds; not in every round (UDP round 1:
+  72.0 against 59.4).
+
+### An announcement of the symbols
+
+Every `announce`, a UdpPublisher sends the Symbol frames of all its symbols again. What it costs a UdpSubscriber that
+knows them already, on its thread: 10000 symbols of `MainSymbol` (64 bytes) in 834 datagrams of 1400 bytes, from the
+first read of the socket to the publish of the message after them
+([announce.rs](../crates/net/benches/announce.rs): a gate node holds the thread while the datagrams go into the
+socket). Before, the subscriber looked each symbol up again by its identity (a hash); now an index that has its
+symbol keeps it, for the session. The two builds in turns, 5 rounds of 200 announcements, 2026-12-22, load 2.9:
+[2026-12-22-i9-9980HK-announce.tsv](../bench/results/2026-12-22-i9-9980HK-announce.tsv).
+
+| µs an announcement | Fastest | Median | 99th percentile | ns a symbol |
+|---|---:|---:|---:|---:|
+| Before: a lookup by identity | 1824 | 2143 | 4275 | 214 |
+| After: the index only | 1435 | 1730 | 2987 | 173 |
+
+19% less, in every round. The lookup was 40 ns of the 214 a symbol. The rest is reading the 834 datagrams: 2.1 µs a
+datagram, its `recv()` and its 12 frames together, not measured apart. Messages that come during an announcement wait
+for it: 1.7 ms once a second with 10000 symbols.
 
 ## Tokio
 

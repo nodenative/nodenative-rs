@@ -1,19 +1,19 @@
 //! A Rust TcpPublisher, a C++ engine that relays its messages (a TcpSubscriber, then a TcpPublisher), and a Rust
-//! TcpSubscriber: both directions between the two versions, with the symbols of their tables, in plain TCP and with
-//! TLS and client certificates. Needs the sample engine of the C++ nodenative:
+//! TcpSubscriber: both directions between the two versions, with the symbols of their tables, in plain TCP, with TLS
+//! and client certificates, and over UDP. Needs the sample engine of the C++ nodenative:
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$(cd ../nodenative && pwd)/out/cmake/engine_sample cargo test -p nodenative-net --test cpp -- --ignored
 //! ```
 
 use std::cell::Cell;
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
-use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes};
+use nodenative::net::{TcpPublisher, TcpSubscriber, UdpSubscriber, add_nodes};
 use nodenative::{
     Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolTable, message,
 };
@@ -34,12 +34,13 @@ fn venue(up: u32) -> MainSymbol {
     MainSymbol::new(&format!("V{}", up % 7)).unwrap()
 }
 
-/// Adds the venues V0 to V6 to its table, then publishes statuses 1..=COUNT for venue `up % 7` once the C++ engine is
-/// connected
+/// Adds the venues V0 to V6 to its table, then publishes statuses 1..=`limit` for venue `up % 7` once the C++ engine
+/// is connected
 struct FeedNode {
     venues: SymbolTable<MainSymbol>,
     sent: Cell<u32>,
     go: Cell<bool>,
+    limit: Cell<u32>,
     statuses: Publisher<StatusMsg>,
 }
 
@@ -54,6 +55,7 @@ impl Node for FeedNode {
             venues,
             sent: Cell::new(0),
             go: Cell::new(false),
+            limit: Cell::new(COUNT),
             statuses: ctx.publisher("VenueStatus", &[])?,
         })
     }
@@ -61,7 +63,7 @@ impl Node for FeedNode {
 
 impl FeedNode {
     fn poll(&self) -> bool {
-        if !self.go.get() || self.sent.get() == COUNT {
+        if !self.go.get() || self.sent.get() == self.limit.get() {
             return false;
         }
         let up = self.sent.get() + 1;
@@ -125,6 +127,24 @@ struct Cpp {
 }
 
 impl Cpp {
+    /// Starts the C++ engine with the config `relay`, in a folder of the test's `name`
+    fn start(name: &str, relay: &str) -> Self {
+        let program =
+            std::env::var("NODENATIVE_CPP_ENGINE").expect("NODENATIVE_CPP_ENGINE: the C++ engine_sample");
+        let folder = std::env::temp_dir().join(format!("nodenative-cpp-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let config = folder.join("relay.yaml");
+        std::fs::write(&config, relay).unwrap();
+        let log = std::fs::File::create(folder.join("cpp.log")).unwrap();
+        let child = Command::new(&program)
+            .args(["-c", config.to_str().unwrap(), "-i", "relay"])
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap();
+        Self { child, folder }
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(self.folder.join("cpp.log")).unwrap_or_default()
     }
@@ -164,8 +184,6 @@ fn through_a_cpp_engine_with_tls() {
 }
 
 fn relay(tls: bool) {
-    let program =
-        std::env::var("NODENATIVE_CPP_ENGINE").expect("NODENATIVE_CPP_ENGINE: the C++ engine_sample");
     let certs = common::certificates().display().to_string();
     let (server, client) = if tls {
         (
@@ -190,12 +208,9 @@ nodes:
     ));
     let rust_port = rust_out.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
     let cpp_port = free_port();
-    let folder = std::env::temp_dir().join(format!("nodenative-cpp-{}-{tls}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let config = folder.join("relay.yaml");
-    std::fs::write(
-        &config,
-        format!(
+    let mut cpp = Cpp::start(
+        if tls { "tls" } else { "tcp" },
+        &format!(
             "
 symbols: [{{ type: main, capacity: 16 }}]
 nodes:
@@ -205,16 +220,7 @@ nodes:
              [VenueStatus], symbols: main{server} }} }}
 "
         ),
-    )
-    .unwrap();
-    let log = std::fs::File::create(folder.join("cpp.log")).unwrap();
-    let child = Command::new(&program)
-        .args(["-c", config.to_str().unwrap(), "-i", "relay"])
-        .stdout(Stdio::from(log.try_clone().unwrap()))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .unwrap();
-    let mut cpp = Cpp { child, folder };
+    );
     let mut rust_in = engine(&format!(
         "
 symbols: [{{ type: main, capacity: 16 }}]
@@ -248,5 +254,75 @@ nodes:
         .unwrap();
     let log = cpp.stop();
     assert_eq!((wrong, counts), (0, (u64::from(COUNT), 0, 0)), "the C++ log:\n{log}");
+    println!("the C++ log:\n{log}");
+}
+
+/// Over UDP: the Rust subscriber first, then the C++ relay, then the Rust publisher once the relay receives. The feed
+/// sends 100 statuses at a time and waits for them: UDP doesn't wait for a full receive buffer.
+#[test]
+#[ignore = "needs the C++ engine: NODENATIVE_CPP_ENGINE"]
+fn through_a_cpp_engine_over_udp() {
+    let mut rust_in = engine(
+        "
+symbols: [{ type: main, capacity: 16 }]
+nodes:
+  - { type: UdpSubscriber, name: in, thread: net, params: { address: '127.0.0.1:0', messages: \
+         { VenueStatus: sample.Status }, symbols: main } }
+  - { type: Check, name: check, thread: net }
+",
+    );
+    let rust_port = rust_in.with_node("in", |node: &UdpSubscriber| node.port()).unwrap();
+    let cpp_port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut cpp = Cpp::start(
+        "udp",
+        &format!(
+            "
+symbols: [{{ type: main, capacity: 16 }}]
+nodes:
+  - {{ name: in, type: UdpSubscriber, thread: net, params: {{ address: '127.0.0.1:{cpp_port}', messages: \
+             {{ VenueStatus: sample.Status }}, symbols: main }} }}
+  - {{ name: out, type: UdpPublisher, thread: out, params: {{ address: '127.0.0.1:{rust_port}', messages: \
+             [VenueStatus], symbols: main }} }}
+"
+        ),
+    );
+    wait_for("the C++ engine to start", || cpp.log().contains("started")); // its sockets are open
+    let mut rust_out = engine(&format!(
+        "
+symbols: [{{ type: main, capacity: 16 }}]
+nodes:
+  - {{ type: Feed, name: feed, thread: feed }}
+  - {{ type: UdpPublisher, name: out, thread: out, params: {{ address: '127.0.0.1:{cpp_port}', messages: \
+           [VenueStatus], symbols: main }} }}
+"
+    ));
+    let count = |engine: &mut Engine| engine.with_node("check", |node: &CheckNode| node.count.get()).unwrap();
+    for round in 1..=COUNT / 100 {
+        rust_out
+            .with_node("feed", move |node: &FeedNode| {
+                node.limit.set(100 * round);
+                node.go.set(true);
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count(&mut rust_in) < 100 * round {
+            assert!(
+                Instant::now() < deadline,
+                "{} statuses of {}; the C++ log:\n{}",
+                count(&mut rust_in),
+                100 * round,
+                cpp.log()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let wrong = rust_in.with_node("check", |node: &CheckNode| node.wrong.get()).unwrap();
+    let counts = rust_in
+        .with_node("in", |node: &UdpSubscriber| {
+            (node.received(), node.dropped(), node.gaps(), node.invalid_datagrams())
+        })
+        .unwrap();
+    let log = cpp.stop();
+    assert_eq!((wrong, counts), (0, (u64::from(COUNT), 0, 0, 0)), "the C++ log:\n{log}");
     println!("the C++ log:\n{log}");
 }

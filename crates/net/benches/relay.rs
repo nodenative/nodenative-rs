@@ -1,4 +1,4 @@
-//! The round trip of a message through a relay over TCP, in microseconds: a Rust engine sends it (a node, then a
+//! The round trip of a message through a relay over TCP or UDP, in microseconds: a Rust engine sends it (a node, then a
 //! TcpPublisher), a relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust engine
 //! receives it (a TcpSubscriber, then a node), which lets the first send the next one. One message is on the way at a
 //! time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE` names
@@ -6,7 +6,7 @@
 //!
 //! The cases: `plain`, symbol IDs as they are; `symbols`, every node with `symbols: main`: each subscriber finds the
 //! symbol of the message in its own table; `tls`, every connection with TLS (a server certificate, checked by the
-//! subscriber). `CASE=symbols` runs one.
+//! subscriber); `udp`, a UdpPublisher and a UdpSubscriber instead, each to the next. `CASE=symbols` runs one.
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-net --bench relay
@@ -15,7 +15,7 @@
 //! Prints, for each relay, case and round: the fastest round trip, the median and the 99th percentile.
 
 use std::cell::Cell;
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
-use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes};
+use nodenative::net::{TcpPublisher, TcpSubscriber, UdpSubscriber, add_nodes};
 use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
 use serde::Deserialize;
 
@@ -163,9 +163,8 @@ fn case_of(case: &str) -> Case {
     }
 }
 
-/// The config of a relay, for both languages: Ping from `from`, to subscribers on `listen`
-fn relay_config(from: u16, listen: u16, rust: bool, case: &str) -> String {
-    let Case { table, publisher, subscriber } = case_of(case);
+/// The config of a relay, for both languages: its subscriber `input` and its publisher `output`
+fn relay_config(table: &str, rust: bool, input: &str, output: &str) -> String {
     let threads = if rust {
         "[{ name: net, wait: spin }, { name: out, wait: spin }]"
     } else {
@@ -176,12 +175,51 @@ fn relay_config(from: u16, listen: u16, rust: bool, case: &str) -> String {
 {table}
 threads: {threads}
 nodes:
-  - {{ name: in, type: TcpSubscriber, thread: net, params: {{ connect: '127.0.0.1:{from}', reconnect: 10ms, \
-         messages: {{ Ping: sample.Status }}{subscriber} }} }}
-  - {{ name: out, type: TcpPublisher, thread: out, params: {{ listen: '127.0.0.1:{listen}', messages: [Ping]{publisher} \
-         }} }}
+  - {{ name: in, thread: net, {input} }}
+  - {{ name: out, thread: out, {output} }}
 "
     )
+}
+
+/// The sender's engine, with its publisher `output`
+fn sender(table: &str, output: &str, symbols: bool) -> Engine {
+    engine(&format!(
+        "
+{table}
+threads: [{{ name: ping, wait: spin }}, {{ name: out, wait: spin }}]
+nodes:
+  - {{ type: Sender, name: sender, thread: ping, params: {{ symbols: {symbols} }} }}
+  - {{ name: out, thread: out, {output} }}
+"
+    ))
+}
+
+/// The receiver's engine, with its subscriber `input`
+fn receiver(table: &str, input: &str) -> Engine {
+    engine(&format!(
+        "
+{table}
+threads: [{{ name: back, wait: spin }}]
+nodes:
+  - {{ name: in, thread: back, {input} }}
+  - {{ type: Receiver, name: receiver, thread: back }}
+"
+    ))
+}
+
+/// Starts a relay: the C++ engine when `cpp` names it, else a Rust one
+fn start_relay(cpp: Option<&str>, config: &str) -> Relay {
+    let Some(program) = cpp else { return Relay::Rust { _engine: Box::new(engine(config)) } };
+    let file = std::env::temp_dir().join(format!("nodenative-relay-{}.yaml", std::process::id()));
+    std::fs::write(&file, config).unwrap();
+    let log = std::fs::File::create(file.with_extension("log")).unwrap();
+    let child = Command::new(program)
+        .args(["-c", file.to_str().unwrap(), "-i", "relay"])
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    Relay::Cpp(child, file)
 }
 
 /// A relay: a Rust engine, or the C++ one, stopped when dropped
@@ -227,55 +265,67 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     shared.back.store(0, Ordering::Release);
     shared.go.store(false, Ordering::Release);
     let Case { table, publisher, subscriber } = case_of(case);
-    let mut sender = engine(&format!(
-        "
-{table}
-threads: [{{ name: ping, wait: spin }}, {{ name: out, wait: spin }}]
-nodes:
-  - {{ type: Sender, name: sender, thread: ping, params: {{ symbols: {} }} }}
-  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Ping]{publisher} }} }}
-",
-        case == "symbols"
-    ));
-    let from = sender.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
-    let listen = free_port();
-    let config = relay_config(from, listen, cpp.is_none(), case);
-    let relay = match cpp {
-        None => Relay::Rust { _engine: Box::new(engine(&config)) },
-        Some(program) => {
-            let file = std::env::temp_dir().join(format!("nodenative-relay-{}.yaml", std::process::id()));
-            std::fs::write(&file, config).unwrap();
-            let log = std::fs::File::create(file.with_extension("log")).unwrap();
-            let child = Command::new(program)
-                .args(["-c", file.to_str().unwrap(), "-i", "relay"])
-                .stdout(Stdio::from(log.try_clone().unwrap()))
-                .stderr(Stdio::from(log))
-                .spawn()
-                .unwrap();
-            Relay::Cpp(child, file)
+    let symbols = case == "symbols";
+    let ping = "messages: { Ping: sample.Status }";
+    let (mut sender, relay, mut receiver) = if case == "udp" {
+        // Each subscriber before the publisher that sends to it: UDP doesn't wait
+        let mut receiver =
+            receiver(table, &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:0', {ping} }}"));
+        let back = receiver.with_node("in", |node: &UdpSubscriber| node.port()).unwrap();
+        let relay_in = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let config = relay_config(
+            table,
+            cpp.is_none(),
+            &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{relay_in}', {ping} }}"),
+            &format!("type: UdpPublisher, params: {{ address: '127.0.0.1:{back}', messages: [Ping] }}"),
+        );
+        let relay = start_relay(cpp, &config);
+        if let Relay::Cpp(_, file) = &relay {
+            let log = file.with_extension("log");
+            wait_for("the relay to start", &relay, || {
+                std::fs::read_to_string(&log).unwrap_or_default().contains("started") // its sockets are open
+            });
         }
+        let output =
+            format!("type: UdpPublisher, params: {{ address: '127.0.0.1:{relay_in}', messages: [Ping] }}");
+        (sender(table, &output, symbols), relay, receiver)
+    } else {
+        let output =
+            format!("type: TcpPublisher, params: {{ listen: '127.0.0.1:0', messages: [Ping]{publisher} }}");
+        let mut sender = sender(table, &output, symbols);
+        let from = sender.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
+        let listen = free_port();
+        let config = relay_config(
+            table,
+            cpp.is_none(),
+            &format!(
+                "type: TcpSubscriber, params: {{ connect: '127.0.0.1:{from}', reconnect: 10ms, {ping}{subscriber} }}"
+            ),
+            &format!(
+                "type: TcpPublisher, params: {{ listen: '127.0.0.1:{listen}', messages: [Ping]{publisher} }}"
+            ),
+        );
+        let relay = start_relay(cpp, &config);
+        let mut receiver = receiver(
+            table,
+            &format!(
+                "type: TcpSubscriber, params: {{ connect: '127.0.0.1:{listen}', reconnect: 10ms, {ping}{subscriber} }}"
+            ),
+        );
+        wait_for("the relay", &relay, || {
+            sender.with_node("out", |node: &TcpPublisher| node.clients()).unwrap() == 1
+        });
+        wait_for("the receiver", &relay, || {
+            receiver.with_node("in", |node: &TcpSubscriber| node.connected()).unwrap()
+        });
+        (sender, relay, receiver)
     };
-    let mut receiver = engine(&format!(
-        "
-{table}
-threads: [{{ name: back, wait: spin }}]
-nodes:
-  - {{ type: TcpSubscriber, name: in, thread: back, params: {{ connect: '127.0.0.1:{listen}', reconnect: 10ms, \
-         messages: {{ Ping: sample.Status }}{subscriber} }} }}
-  - {{ type: Receiver, name: receiver, thread: back }}
-"
-    ));
-    wait_for("the relay", &relay, || {
-        sender.with_node("out", |node: &TcpPublisher| node.clients()).unwrap() == 1
-    });
-    wait_for("the receiver", &relay, || {
-        receiver.with_node("in", |node: &TcpSubscriber| node.connected()).unwrap()
-    });
     // The sender starts when the receiver is there: the first message waits for nobody
     shared.go.store(true, Ordering::Release);
     wait_for("the round trips", &relay, || shared.back.load(Ordering::Acquire) == WARMUP + TRIPS);
     receiver.stop().unwrap();
     sender.stop().unwrap();
+    drop(relay);
     let mut trips: Vec<u64> =
         shared.trips[WARMUP as usize..].iter().map(|trip| trip.load(Ordering::Relaxed)).collect();
     trips.sort_unstable();
@@ -298,7 +348,7 @@ fn main() {
         None => vec![("rust", None)],
     };
     let only = std::env::var("CASE").ok();
-    let cases: Vec<&str> = ["plain", "symbols", "tls"]
+    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp"]
         .into_iter()
         .filter(|case| only.as_deref().is_none_or(|only| only == *case))
         .collect();

@@ -1,0 +1,11 @@
+build	round	case	fastest	median	p99	ns per symbol
+before	1	an announcement of 10000 known symbols	1824.1	2142.9	4298.7	214.3
+after	1	an announcement of 10000 known symbols	1422.2	1729.6	2902.8	173.0
+before	2	an announcement of 10000 known symbols	1816.2	2007.9	3373.9	200.8
+after	2	an announcement of 10000 known symbols	1453.2	1739.4	3003.7	173.9
+before	3	an announcement of 10000 known symbols	1807.6	2245.8	4275.1	224.6
+after	3	an announcement of 10000 known symbols	1394.2	1614.6	2748.3	161.5
+before	4	an announcement of 10000 known symbols	1843.5	2063.8	3895.0	206.4
+after	4	an announcement of 10000 known symbols	1434.7	1594.0	2986.7	159.4
+before	5	an announcement of 10000 known symbols	1868.5	2269.7	4328.3	227.0
+after	5	an announcement of 10000 known symbols	1488.1	2043.3	3130.7	204.3

@@ -32,3 +32,7 @@ workspace = true
 [[bench]]
 name = "relay"
 harness = false
+
+[[bench]]
+name = "announce"
+harness = false

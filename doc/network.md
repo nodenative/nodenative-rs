@@ -1,6 +1,6 @@
 # Network
 
-Two nodes send messages to other processes and receive them, over TCP. They are in the crate `nodenative-net`
+Four nodes send messages to other processes and receive them, over TCP or UDP. They are in the crate `nodenative-net`
 (the feature `net` of `nodenative`, on by default), and speak the frames of the C++ nodenative: a Rust process and a C++
 one exchange messages.
 
@@ -8,6 +8,8 @@ one exchange messages.
 |---|---|
 | **TcpPublisher** | listens; each subscriber that connects gets every message from then on |
 | **TcpSubscriber** | connects to a TcpPublisher, again after a loss, and publishes what it receives |
+| **UdpPublisher** | sends to a multicast group, or to one address: no connection, no wait for a slow subscriber |
+| **UdpSubscriber** | joins the group, or receives on an address of the host, and publishes what it receives; counts the messages lost |
 
 ```text
 process A                                                process B
@@ -90,13 +92,74 @@ It counts as connected at the first frame of the publisher, its Hello, which the
 connection: from then on, every message it publishes comes. The system makes the TCP connection before the publisher
 accepts it, and messages published in between don't come.
 
+## UdpPublisher
+
+```yaml
+nodes:
+  - type: UdpPublisher
+    name: quotesMulticast
+    thread: out                      # required: a thread that publishes none of its messages
+    params:
+      address: 239.1.1.1:9001        # a multicast group, or one address
+      messages: [Quotes]             # message names, or regular expressions, as for a Disruptor
+      interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
+      ttl: 1                         # optional: hops of multicast datagrams (1)
+      maxDatagram: 1400              # optional: bytes of a datagram, at most 65507 (1400: no fragments on Ethernet)
+      sendBuffer: 4194304            # optional: SO_SNDBUF in bytes (macOS: also the largest datagram, 9216 bytes)
+      announce: 1s                   # optional: how often the names and symbols are sent again (1s)
+      capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
+      heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
+      symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
+      latency: true                  # optional: measures the stage send (see Latency)
+```
+
+It has a ring as the TcpPublisher has. Its thread puts the frames of the messages it takes from the ring into
+datagrams of at most `maxDatagram` bytes, whole frames in each (a larger frame goes alone), and sends them without
+waiting. A datagram the system refuses is lost, and counted by `lost_datagrams()`: a full send buffer, or a datagram
+too large. For another reason than a full buffer, `send_error()` keeps the error (`EMSGSIZE`: lower `maxDatagram`, or
+on macOS raise `sendBuffer`), and the publisher logs it once as a warning. `sent()` counts the messages taken from the
+ring.
+
+A subscriber that starts later knows nothing of the names and symbols sent before: every `announce`, the publisher
+sends its Hello again, then the Name of every name it sent, and the Symbol of every symbol. Until then, the subscriber
+drops the messages it can't read. A subscriber reads a Symbol frame once per session of its publisher: within a
+session, an index of the publisher keeps its symbol, and the frames that come again cost only their reading.
+
+## UdpSubscriber
+
+```yaml
+nodes:
+  - type: UdpSubscriber
+    name: quotesMulticastIn
+    thread: net                        # required: it publishes on this thread
+    params:
+      address: 239.1.1.1:9001          # the group it joins, or an address of the host, and the port (0: any free one)
+      messages: { Quotes: md.Quote }   # as for a TcpSubscriber
+      interface: 10.0.0.5              # optional: the interface that joins the group (any)
+      receiveBuffer: 8388608           # optional: SO_RCVBUF in bytes (the system's default)
+      symbols: equity.Stock            # optional: the symbols it receives go into this table
+      latency: true                    # optional: measures the stage publish (see Latency)
+```
+
+It checks what a TcpSubscriber checks, for each publisher that sends to it: a publisher is the address its datagrams
+come from, with its own session, names, symbols and sequence. A message whose Name or Symbol didn't come yet is
+dropped, and the sequence goes on from it: the subscriber starts at the first message it can read, without a gap.
+`gaps()` counts the messages lost, as the holes in the sequence (or a heartbeat) show them; a lost message doesn't come
+again. A datagram that doesn't hold whole and valid frames is counted by `invalid_datagrams()`. `port()` gives the port
+it receives on, also when the system chose it.
+
+Several subscribers of a host can join the same group and port. A group joined through `interface` gets the datagrams
+of that interface; the publisher sends to the group through its own `interface`, and its host's subscribers receive
+them too (`IP_MULTICAST_LOOP`).
+
 ## Symbols
 
 A symbol ID is an index in the table of one process: another process has the same symbol at another index, or not at
 all. With `symbols` on both sides, the symbols go with the messages, and each process finds them by their identity:
 
 - The TcpPublisher sends a subscriber the record of a symbol (a Symbol frame) before the first message about it, once
-  per connection. A message for an ID that is not in its table goes without symbol.
+  per connection; the UdpPublisher once, then with each announcement. A message for an ID that is not in its table
+  goes without symbol.
 - The TcpSubscriber adds each symbol to its table, or finds it there by its identity, as `get_index` does
   (`SymbolStore::intern_received`). A symbol already there stays as it is. One of another version is converted: fields
   that its version doesn't have are 0, those that it has in addition are dropped, arrays are cut to the capacities of
@@ -156,8 +219,8 @@ trip: [benchmarks](benchmarks.md#tcp-relay).
 
 ## Latency
 
-`latency` measures a stage of each node: `send` of the TcpPublisher, from the publish of a message to its write into
-the sockets, and `publish` of the TcpSubscriber, from the read of the socket to the end of the publish. The
+`latency` measures a stage of each node: `send` of the publishers, from the publish of a message to its write into
+the sockets, and `publish` of the subscribers, from the read of the socket to the end of the publish. The
 LatencyMonitor logs or publishes them: see [Latency](latency.md).
 
 ## Threads
@@ -165,7 +228,7 @@ LatencyMonitor logs or publishes them: see [Latency](latency.md).
 The sockets are not blocking, and the node's thread reads and writes them in its loop: the publisher in
 `NodeContext::poll_input` (from `start_receive`, as the thread takes the messages of other threads), the subscriber in
 `NodeContext::poll`. New and closed connections are checked every millisecond, so the loop calls the system for the data
-only. The `wait` of the thread (`spin`, `yield`, `sleep`) applies: a sleeping thread reads its socket every 50 µs.
+only. A UdpSubscriber reads at most 64 datagrams in a turn, one call each, before the other nodes of its thread. The `wait` of the thread (`spin`, `yield`, `sleep`) applies: a sleeping thread reads its socket every 50 µs.
 
 ## Wire
 
@@ -175,7 +238,7 @@ engine and back (`crates/net/tests/cpp.rs`).
 
 | Frame | Content |
 |---|---|
-| Hello | the session (random, new at each start) and the publisher's name: first on a connection |
+| Hello | the session (random, new at each start) and the publisher's name: first on a connection, and in each UDP announcement |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
 | Symbol | a symbol: the publisher's index, its type, version and record, before the first message about it |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
@@ -183,7 +246,8 @@ engine and back (`crates/net/tests/cpp.rs`).
 
 Records are as they are in memory (little endian), each frame with a header of 16 bytes, padded to 8 bytes so the
 records stay aligned. A reader refuses a frame with a size that isn't a multiple of 8, under 16 bytes or above 64 MiB,
-or an unknown kind: the subscriber then disconnects.
+or an unknown kind: the TcpSubscriber then disconnects, the UdpSubscriber counts the datagram as invalid. A datagram
+holds whole frames, and the sequence of the messages is the same as on TCP.
 
 ## Different from the C++ version
 
@@ -195,6 +259,9 @@ or an unknown kind: the subscriber then disconnects.
 | OpenSSL | rustls | No C library to link and find; the same certificates, files and checks |
 | A self-signed certificate is its own `ca` | A certificate signed by the `ca` | webpki, the checker of rustls, refuses a self-signed leaf: make an authority, then the certificate |
 | The log of a handshake names the peer's certificate (`CN=...`) | It says whether there is one | rustls doesn't parse the names of certificates |
+| Linux: a batch of datagrams in one `sendmmsg()` or `recvmmsg()` | One call per datagram, as C++ on macOS | Later, with a measure on Linux |
+| `sendError()`: an `errno`, 0 for none | `send_error()`: `Option<i32>` | |
 
-Not there yet, refused by the config: `conflate` and `conflateAfter`, `fullDisruptorReport`; UdpPublisher and
-UdpSubscriber.
+Not there yet, refused by the config: `conflate` and `conflateAfter`, `fullDisruptorReport`; `recovery` of the
+UdpPublisher and `recover` of the UdpSubscriber; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and
+`receiveBuffer` of the TCP nodes.
