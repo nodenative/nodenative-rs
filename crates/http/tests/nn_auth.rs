@@ -1,6 +1,6 @@
 //! The `nn-auth` tool
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::process::{Command, Output, Stdio};
 
 use nodenative::http::{token_hash, verify_password};
@@ -14,7 +14,10 @@ fn nn_auth(args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // It may exit without reading it, e.g. on a wrong command
+    if let Err(e) = child.stdin.take().unwrap().write_all(input) {
+        assert_eq!(e.kind(), ErrorKind::BrokenPipe);
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -64,7 +67,8 @@ fn usage() {
     assert!(help.status.success());
     assert!(text(&help.stdout).starts_with("usage: nn-auth COMMAND\n"));
     for args in [&[][..], &["hash"], &["hash-password", "pw"], &["new-token", "x"], &["-x"]] {
-        let wrong = nn_auth(args, b"pw\n");
+        // More than a pipe holds: it exits without reading it
+        let wrong = nn_auth(args, &[b'x'; 1 << 20]);
         assert_eq!((wrong.status.code(), text(&wrong.stdout)), (Some(2), ""), "{args:?}");
         assert_eq!(text(&wrong.stderr), text(&help.stdout));
     }
