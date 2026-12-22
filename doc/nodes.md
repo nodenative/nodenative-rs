@@ -63,6 +63,9 @@ nodes:
 | `subscribe(name, Self::method)` | calls the method for each message; a closure works too |
 | `symbol_table::<S>()` | a [symbol table](symbols.md) of the config |
 | `poll(Self::method)` | calls the method in each turn of the thread, see [Pollers](#pollers) |
+| `poll_input(Self::method)` | the same, from `start_receive` on, to read the node's ring |
+| `ring(messages, capacity)` | a ring that brings the node the messages of these names from every thread, see [Rings of nodes](#rings-of-nodes) |
+| `raw_publisher(name, info, capacities)` | a publisher of a type that the node finds in `registry()` when it runs |
 
 It only exists in `new()`, `init()` and `on_message_name()`, so nothing can be added once the engine runs.
 
@@ -87,6 +90,19 @@ fn read(&self) -> bool {
 
 A poller must not block: the messages of the other nodes of its thread wait meanwhile. What a thread does when nothing
 had anything to do is in [Threads](threads.md#waiting).
+
+## Rings of nodes
+
+A node that takes messages of any type off the hot path, such as the [TcpPublisher](network.md), asks for a ring of its
+own with `ctx.ring(messages, capacity)`: `messages` are names or regular expressions between slashes, as for a
+Disruptor. At the start, each thread that publishes one of these names gets a publisher of the ring, which writes the
+message into it before the other subscribers of the thread get it. The node takes the reading end with
+`ring.take()` in `pre_start_receive`, and reads it in a `poll_input` poller, which runs from `start_receive` on: other
+nodes may publish in their `start_publish`, and a ring that nobody reads would make them wait.
+
+A frame of the ring has the index of its name in `RingStart::messages` as its kind, then the symbol (8 bytes) and the
+record, with its arrays compacted. The start fails if no name with a publisher matches, or if the node's thread publishes
+one of them: when the ring is full, it would wait for itself.
 
 ## Shared state
 

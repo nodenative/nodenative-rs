@@ -1,0 +1,576 @@
+//! TcpPublisher and TcpSubscriber: two engines in one process, or one of them and a fake peer that writes or reads frames
+
+use std::cell::{Cell, RefCell};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use nodenative::config::parse_yaml;
+use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes, wire};
+use nodenative::{
+    Engine, Flex, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element, message,
+};
+use serde::Deserialize;
+
+#[message("md.Quote", version = 1)]
+struct QuoteMsg {
+    seq: u64,
+    bid: i64,
+}
+
+#[message("md.Quote", version = 2)]
+struct QuoteV2Msg {
+    seq: u64,
+    bid: i64,
+    ask: i64,
+}
+
+#[element]
+struct Level {
+    price: i64,
+}
+
+#[message("md.Book", version = 1, arrays(levels: Level))]
+struct BookMsg {
+    seq: u64,
+}
+
+#[message("other.Thing", version = 1)]
+struct ThingMsg {
+    x: u64,
+}
+
+/// The tests share GO, and ports
+static SERIAL: Mutex<()> = Mutex::new(());
+/// The feeds publish once it is set
+static GO: AtomicBool = AtomicBool::new(false);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedParams {
+    count: u64,
+}
+
+/// Publishes quotes 1..=count of version 2 for symbol `seq % 5`, bid `10 * seq`, ask `bid + 1`, and a book with
+/// `seq % 4` levels for every tenth, once GO is set
+struct FeedNode {
+    count: u64,
+    sent: Cell<u64>,
+    quotes: Publisher<QuoteV2Msg>,
+    books: Publisher<Flex<BookMsg>>,
+    book: RefCell<Box<Flex<BookMsg>>>,
+}
+
+impl Node for FeedNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.poll(Self::poll);
+        let FeedParams { count } = ctx.params()?;
+        Ok(Self {
+            count,
+            sent: Cell::new(0),
+            quotes: ctx.publisher("Quotes", &[])?,
+            books: ctx.publisher("Books", &[4])?,
+            book: RefCell::new(BookMsg::boxed(4)),
+        })
+    }
+}
+
+impl FeedNode {
+    fn poll(&self) -> bool {
+        if !GO.load(Ordering::Acquire) || self.sent.get() == self.count {
+            return false;
+        }
+        let seq = self.sent.get() + 1;
+        self.sent.set(seq);
+        let bid = 10 * seq as i64;
+        self.quotes.publish(SymbolId(seq % 5), &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
+        if seq.is_multiple_of(10) {
+            let mut book = self.book.borrow_mut();
+            book.clear();
+            book.seq = seq;
+            for price in 0..seq % 4 {
+                book.array_mut(BookMsg::LEVELS).push(Level { price: price as i64 }).unwrap();
+            }
+            self.books.publish(SymbolId(seq % 5), &book).unwrap();
+        }
+        true
+    }
+}
+
+/// The same with quotes of version 1
+struct FeedV1Node {
+    count: u64,
+    sent: Cell<u64>,
+    quotes: Publisher<QuoteMsg>,
+}
+
+impl Node for FeedV1Node {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.poll(Self::poll);
+        let FeedParams { count } = ctx.params()?;
+        Ok(Self { count, sent: Cell::new(0), quotes: ctx.publisher("Quotes", &[])? })
+    }
+}
+
+impl FeedV1Node {
+    fn poll(&self) -> bool {
+        if !GO.load(Ordering::Acquire) || self.sent.get() == self.count {
+            return false;
+        }
+        let seq = self.sent.get() + 1;
+        self.sent.set(seq);
+        self.quotes.publish(SymbolId(seq % 5), &QuoteMsg { seq, bid: 10 * seq as i64 }).unwrap();
+        true
+    }
+}
+
+/// What a tally got
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Tally {
+    quotes: u64,
+    /// Sum of seq
+    seqs: u64,
+    /// Sum of the asks, of the version 2 tallies
+    asks: i64,
+    books: u64,
+    levels: u64,
+    /// Quotes out of order, a wrong symbol or bid, a wrong book
+    wrong: u64,
+}
+
+impl Tally {
+    fn quote(&mut self, symbol: SymbolId, seq: u64, bid: i64) {
+        if seq != self.quotes + 1 || symbol != SymbolId(seq % 5) || bid != 10 * seq as i64 {
+            self.wrong += 1;
+        }
+        self.quotes += 1;
+        self.seqs += seq;
+    }
+}
+
+/// Counts the quotes it gets as version 1, and the books
+#[derive(Default)]
+struct TallyNode {
+    tally: RefCell<Tally>,
+}
+
+impl Node for TallyNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+            node.tally.borrow_mut().quote(symbol, quote.seq, quote.bid);
+        })?;
+        ctx.subscribe("Books", |node: &Self, _, book: &Flex<BookMsg>| {
+            let mut tally = node.tally.borrow_mut();
+            let levels = book.array(BookMsg::LEVELS);
+            let right = levels.len() as u64 == book.seq % 4
+                && levels.iter().enumerate().all(|(at, level)| level.price == at as i64);
+            tally.wrong += u64::from(!right);
+            tally.books += 1;
+            tally.levels += levels.len() as u64;
+        })?;
+        Ok(Self::default())
+    }
+}
+
+/// Counts the quotes it gets as version 2
+#[derive(Default)]
+struct TallyV2Node {
+    tally: RefCell<Tally>,
+}
+
+impl Node for TallyV2Node {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteV2Msg| {
+            let mut tally = node.tally.borrow_mut();
+            tally.quote(symbol, quote.seq, quote.bid);
+            tally.asks += quote.ask;
+        })?;
+        Ok(Self::default())
+    }
+}
+
+/// The nodes, and the newest version of a quote
+fn registry(quote_version: u32) -> Registry {
+    let mut registry = Registry::new();
+    match quote_version {
+        1 => registry.add_message::<QuoteMsg>().unwrap(),
+        _ => registry.add_message::<QuoteV2Msg>().unwrap(),
+    };
+    registry.add_message::<Flex<BookMsg>>().unwrap().add_message::<ThingMsg>().unwrap();
+    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<FeedV1Node>("FeedV1").unwrap();
+    registry.add_node::<TallyNode>("Tally").unwrap().add_node::<TallyV2Node>("TallyV2").unwrap();
+    add_nodes(&mut registry).unwrap();
+    registry
+}
+
+fn engine(quote_version: u32, config: &str) -> Engine {
+    let mut engine = Engine::new(registry(quote_version));
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    engine
+}
+
+fn config_error(config: &str) -> String {
+    let mut engine = Engine::new(registry(2));
+    match engine.configure(&parse_yaml(config, "a.yaml").unwrap()) {
+        Ok(()) => engine.start().unwrap_err().to_string(),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Waits until `done` is true, at most 20 s
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "waited 20 s for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn publisher<R: Send + 'static>(engine: &mut Engine, get: fn(&TcpPublisher) -> R) -> R {
+    engine.with_node("out", get).unwrap()
+}
+
+fn subscriber<R: Send + 'static>(engine: &mut Engine, get: fn(&TcpSubscriber) -> R) -> R {
+    engine.with_node("in", get).unwrap()
+}
+
+/// received, dropped, gaps, conflated, connections
+fn counts(engine: &mut Engine) -> (u64, u64, u64, u64, u64) {
+    subscriber(engine, |node| {
+        (node.received(), node.dropped(), node.gaps(), node.conflated(), node.connections())
+    })
+}
+
+fn tally(engine: &mut Engine) -> Tally {
+    engine.with_node("tally", |node: &TallyNode| node.tally.borrow().clone()).unwrap()
+}
+
+/// A publishing engine: a feed, and a TcpPublisher of its quotes and books
+fn publishing(feed: &str, count: u64, listen: &str) -> String {
+    format!(
+        "
+nodes:
+  - {{ type: {feed}, name: feed, thread: feed, params: {{ count: {count} }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '{listen}', messages: [Quotes, '/Bo.*/'] }} }}
+"
+    )
+}
+
+/// A subscribing engine: a TcpSubscriber, and a tally on its thread
+fn subscribing(port: u16, tally: &str, messages: &str) -> String {
+    format!(
+        "
+nodes:
+  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{port}', reconnect: 10ms, messages: \
+         {messages} }} }}
+  - {{ type: {tally}, name: tally, thread: net }}
+"
+    )
+}
+
+const QUOTES_AND_BOOKS: &str = "{ Quotes: md.Quote, Books: { type: md.Book, capacities: [4] } }";
+
+/// Connects a subscribing engine to a publishing one, then lets the feed publish
+fn connected(publishing: &mut Engine, config: &str) -> Engine {
+    let mut subscribing = engine(1, config);
+    wait_for("the connection", || {
+        publisher(publishing, |node| node.clients()) == 1
+            && subscriber(&mut subscribing, |node| node.connected())
+    });
+    GO.store(true, Ordering::Release);
+    subscribing
+}
+
+#[test]
+fn messages_of_a_newer_version() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let mut a = engine(2, &publishing("Feed", 10_000, "127.0.0.1:0"));
+    let port = publisher(&mut a, |node| node.port());
+    assert_ne!(port, 0);
+    let mut b = connected(&mut a, &subscribing(port, "Tally", QUOTES_AND_BOOKS));
+    wait_for("the quotes", || tally(&mut b).quotes == 10_000 && tally(&mut b).books == 1000);
+    let levels = (1..=10_000u64).filter(|seq| seq.is_multiple_of(10)).map(|seq| seq % 4).sum();
+    assert_eq!(
+        tally(&mut b),
+        Tally { quotes: 10_000, seqs: 10_000 * 10_001 / 2, books: 1000, levels, ..Tally::default() }
+    );
+    assert_eq!(counts(&mut b), (11_000, 0, 0, 0, 1));
+    assert_eq!(publisher(&mut a, |node| node.sent()), 11_000);
+    b.stop().unwrap();
+    wait_for("the disconnection", || publisher(&mut a, |node| node.clients()) == 0);
+    a.stop().unwrap();
+}
+
+#[test]
+fn messages_of_an_older_version() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let mut a = engine(1, &publishing("FeedV1", 1000, "127.0.0.1:0"));
+    let port = publisher(&mut a, |node| node.port());
+    let mut b = Engine::new(registry(2));
+    b.configure(&parse_yaml(&subscribing(port, "TallyV2", "{ Quotes: md.Quote }"), "a.yaml").unwrap())
+        .unwrap();
+    b.start().unwrap();
+    wait_for("the connection", || subscriber(&mut b, |node| node.connected()));
+    GO.store(true, Ordering::Release);
+    let got =
+        |b: &mut Engine| b.with_node("tally", |node: &TallyV2Node| node.tally.borrow().clone()).unwrap();
+    wait_for("the quotes", || got(&mut b).quotes == 1000);
+    assert_eq!(got(&mut b), Tally { quotes: 1000, seqs: 1000 * 1001 / 2, ..Tally::default() }, "asks of 0");
+    assert_eq!(counts(&mut b), (1000, 0, 0, 0, 1));
+}
+
+#[test]
+fn reconnects_to_a_publisher_that_starts_again() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let mut a = engine(2, &publishing("Feed", 100, "127.0.0.1:0"));
+    let port = publisher(&mut a, |node| node.port());
+    let mut b = connected(&mut a, &subscribing(port, "Tally", QUOTES_AND_BOOKS));
+    wait_for("the quotes", || tally(&mut b).quotes == 100);
+    a.stop().unwrap();
+    drop(a);
+    wait_for("the disconnection", || !subscriber(&mut b, |node| node.connected()));
+
+    // Another session on the same port: its sequence starts again at 1, and isn't taken for late messages
+    GO.store(false, Ordering::Release);
+    let mut a = engine(2, &publishing("Feed", 100, &format!("127.0.0.1:{port}")));
+    wait_for("the new connection", || publisher(&mut a, |node| node.clients()) == 1);
+    GO.store(true, Ordering::Release);
+    wait_for("the quotes", || subscriber(&mut b, |node| node.received()) == 220);
+    assert_eq!(counts(&mut b), (220, 0, 0, 0, 2));
+    assert_eq!(tally(&mut b).wrong, 100, "the second feed starts again at 1");
+}
+
+#[test]
+fn a_subscriber_that_doesnt_read() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let config = "
+nodes:
+  - { type: Feed, name: feed, thread: feed, params: { count: 300000 } }
+  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [Quotes], \
+               maxClientBuffer: 65536 } }
+";
+    let mut a = engine(2, config);
+    let port = publisher(&mut a, |node| node.port());
+    let stuck = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    wait_for("the connection", || publisher(&mut a, |node| node.clients()) == 1);
+    GO.store(true, Ordering::Release);
+    wait_for("the disconnection", || publisher(&mut a, |node| node.slow_clients()) == 1);
+    assert_eq!(publisher(&mut a, |node| node.clients()), 0);
+    drop(stuck);
+}
+
+#[test]
+fn heartbeats_keep_an_idle_connection() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let config = "
+nodes:
+  - { type: Feed, name: feed, thread: feed, params: { count: 0 } }
+  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [Quotes], heartbeat: \
+               10ms } }
+";
+    let mut a = engine(2, config);
+    let port = publisher(&mut a, |node| node.port());
+    let config = format!(
+        "
+nodes:
+  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{port}', timeout: 100ms, \
+         messages: {{ Quotes: md.Quote }} }} }}
+"
+    );
+    let mut b = engine(1, &config);
+    wait_for("the connection", || subscriber(&mut b, |node| node.connected()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(subscriber(&mut b, |node| node.connected()));
+    assert_eq!(counts(&mut b), (0, 0, 0, 0, 1), "still the first connection");
+}
+
+/// A fake publisher: the frames that a test writes, to one subscriber
+struct FakePublisher {
+    listener: TcpListener,
+    stream: Option<TcpStream>,
+}
+
+impl FakePublisher {
+    fn new() -> Self {
+        Self { listener: TcpListener::bind("127.0.0.1:0").unwrap(), stream: None }
+    }
+
+    fn port(&self) -> u16 {
+        self.listener.local_addr().unwrap().port()
+    }
+
+    fn accept(&mut self) {
+        self.stream = Some(self.listener.accept().unwrap().0);
+    }
+
+    fn send(&mut self, frames: &[u8]) {
+        self.stream.as_mut().unwrap().write_all(frames).unwrap();
+    }
+
+    /// Waits until the subscriber closes the connection
+    fn closed(&mut self) {
+        let stream = self.stream.as_mut().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        assert_eq!(stream.read(&mut [0; 16]).unwrap(), 0, "closed by the subscriber");
+    }
+}
+
+fn quote(out: &mut Vec<u8>, sequence: u64, seq: u64) {
+    let record = QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 0 };
+    wire::append_message(out, sequence, 0, seq % 5, bytemuck::bytes_of(&record), 0);
+}
+
+#[test]
+fn gaps_late_and_wrong_messages() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
+    fake.accept();
+    let mut out = Vec::new();
+    wire::append_hello(&mut out, 7, "fake", 0);
+    quote(&mut out, 1, 1); // before its Name frame
+    wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
+    wire::append_name(&mut out, 1, "Things", ThingMsg::INFO); // not a name of the subscriber
+    wire::append_name(&mut out, 2, "Books", <Flex<BookMsg>>::INFO);
+    quote(&mut out, 2, 1);
+    quote(&mut out, 6, 2); // 3, 4 and 5 lost
+    quote(&mut out, 4, 3); // late
+    wire::append_message(&mut out, 7, 1, 0, bytemuck::bytes_of(&ThingMsg { x: 1 }), 0); // ignored
+    wire::append_heartbeat(&mut out, 9, 0); // 8 and 9 lost
+    let mut book = BookMsg::boxed(5);
+    for price in 0..5 {
+        book.array_mut(BookMsg::LEVELS).push(Level { price }).unwrap();
+    }
+    wire::append_message(&mut out, 10, 2, 0, book.raw().bytes(), 0); // 5 levels, the capacity is 4
+    quote(&mut out, 11, 3);
+    // The latest value of symbol 4, then the end of a run of them: not checked for gaps
+    let latest = QuoteV2Msg { seq: 4, bid: 40, ask: 0 };
+    wire::append_message(&mut out, 3, 0, 4, bytemuck::bytes_of(&latest), wire::CONFLATED);
+    wire::append_heartbeat(&mut out, 20, wire::CONFLATED);
+    quote(&mut out, 21, 5);
+    fake.send(&out);
+    wait_for("the messages", || counts(&mut b).0 == 5);
+    assert_eq!(counts(&mut b), (5, 3, 5, 1, 1), "dropped: the quote before its name, the late one, the book");
+    assert_eq!(tally(&mut b).seqs, 1 + 2 + 3 + 4 + 5);
+}
+
+#[test]
+fn wrong_data_closes_the_connection() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
+    fake.accept();
+    let mut out = Vec::new();
+    wire::append_hello(&mut out, 7, "fake", 0);
+    out.extend_from_slice(&[12, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // a frame of 12 bytes
+    fake.send(&out);
+    fake.closed();
+    // It connects again
+    fake.accept();
+    wait_for("the second connection", || counts(&mut b).4 == 2);
+}
+
+#[test]
+fn a_silent_publisher_times_out() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let config = format!(
+        "
+nodes:
+  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{}', timeout: 50ms, messages: \
+         {{ Quotes: md.Quote }} }} }}
+",
+        fake.port()
+    );
+    let _b = engine(1, &config);
+    fake.accept();
+    let started = Instant::now();
+    fake.closed();
+    assert!(started.elapsed() >= Duration::from_millis(50));
+}
+
+#[test]
+fn a_message_of_another_type() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
+    fake.accept();
+    let mut out = Vec::new();
+    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_name(&mut out, 0, "Quotes", ThingMsg::INFO);
+    wire::append_message(&mut out, 1, 0, 0, bytemuck::bytes_of(&ThingMsg { x: 1 }), 0);
+    quote(&mut out, 2, 1); // the name 0 is still a Thing
+    wire::append_name(&mut out, 1, "Quotes", QuoteV2Msg::INFO);
+    let record = QuoteV2Msg { seq: 1, bid: 10, ask: 0 };
+    wire::append_message(&mut out, 3, 1, 1, bytemuck::bytes_of(&record), 0);
+    fake.send(&out);
+    wait_for("the quote", || counts(&mut b).0 == 1);
+    assert_eq!(counts(&mut b), (1, 0, 0, 0, 1), "the Things are not published, nor dropped");
+}
+
+#[test]
+fn config_errors() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let node = |node_type: &str, thread: &str, params: &str| {
+        format!(
+            "nodes:\n  - {{ type: Feed, name: feed, thread: feed, params: {{ count: 1 }} }}\n  - {{ type: {node_type}, \
+             name: n{thread}, params: {{ {params} }} }}"
+        )
+    };
+    let column = |config: &str, text: &str| config.lines().nth(2).unwrap().find(text).unwrap() + 1;
+    let publisher = node("TcpPublisher", "", "listen: 'localhost:0', messages: [Quotes]");
+    assert_eq!(
+        config_error(&publisher),
+        "node n, new: a.yaml:3:5: a TcpPublisher sends from a thread of its own, not one that publishes its \
+         messages: give the node a thread"
+    );
+    let later =
+        node("TcpPublisher", ", thread: out", "listen: 'localhost:0', messages: [Quotes], conflate: true");
+    assert_eq!(
+        config_error(&later),
+        format!("node n, new: a.yaml:3:{}: conflate is not there yet", column(&later, "true"))
+    );
+    let address = node("TcpPublisher", ", thread: out", "listen: 'nowhere', messages: [Quotes]");
+    assert!(
+        config_error(&address).starts_with(&format!(
+            "node n, new: a.yaml:3:{}: listen: nowhere is not host:port",
+            column(&address, "'nowhere'")
+        )),
+        "{}",
+        config_error(&address)
+    );
+    let unknown =
+        node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: { Quotes: md.Nope }");
+    assert_eq!(
+        config_error(&unknown),
+        format!("node n, new: a.yaml:3:{}: unknown message type md.Nope", column(&unknown, "md.Nope"))
+    );
+    let typo = node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: {}, reconect: 1s");
+    assert!(config_error(&typo).contains("unknown field `reconect`"), "{}", config_error(&typo));
+    let list = node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: [Quotes]");
+    assert_eq!(
+        config_error(&list),
+        format!(
+            "node n, new: a.yaml:3:{}: messages: a map from message names to their types",
+            column(&list, "[Quotes]")
+        )
+    );
+    let in_use = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = in_use.local_addr().unwrap().port();
+    let taken =
+        node("TcpPublisher", ", thread: out", &format!("listen: '127.0.0.1:{port}', messages: [Quotes]"));
+    assert!(
+        config_error(&taken)
+            .starts_with(&format!("node n, pre_start_receive: can't listen on 127.0.0.1:{port}")),
+        "{}",
+        config_error(&taken)
+    );
+}

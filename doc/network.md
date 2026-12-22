@@ -1,0 +1,116 @@
+# Network
+
+Two nodes send messages to other processes and receive them, over TCP. They are in the crate `nodenative-net`
+(the feature `net` of `nodenative`, on by default), and speak the frames of the C++ nodenative: a Rust process and a C++
+one exchange messages.
+
+| Node | Does |
+|---|---|
+| **TcpPublisher** | listens; each subscriber that connects gets every message from then on |
+| **TcpSubscriber** | connects to a TcpPublisher, again after a loss, and publishes what it receives |
+
+```text
+process A                                                process B
+feed ──> Quotes ──> TcpPublisher ══════ TCP ══════> TcpSubscriber ──> Quotes ──> strategy
+       (dispatcher)  (ring, thread out)              (thread net)     (dispatcher, thread net)
+```
+
+A program gets the node types with `Registry::collect()` if it names the crate (`use nodenative::net as _;`), or adds
+them with `nodenative::net::add_nodes(&mut registry)`.
+
+## TcpPublisher
+
+```yaml
+nodes:
+  - type: TcpPublisher
+    name: quotesOut
+    thread: out                      # required: a thread that publishes none of its messages
+    params:
+      listen: 0.0.0.0:9000           # host:port, port 0 for any free one
+      messages: [Quotes, "/Book.*/"] # message names, or regular expressions, as for a Disruptor
+      capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
+      heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
+      maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
+```
+
+The node has a ring of its own (`NodeContext::ring`): each thread that publishes one of its names writes the message
+into it, and the node's thread takes it out and sends it to every subscriber. A publishing thread never waits for a
+socket or a slow subscriber, only for a full ring. The node's thread can't publish its names: a full ring would wait for
+itself, and the start fails.
+
+A subscriber gets the messages published after it connected. Bytes that it doesn't take wait in its buffer; past
+`maxClientBuffer` it is disconnected and `slow_clients()` counts it, so that a slow subscriber never slows the others.
+`port()` gives the port it listens on, also when the system chose it; `clients()` and `sent()` the subscribers connected
+and the messages sent.
+
+## TcpSubscriber
+
+```yaml
+nodes:
+  - type: TcpSubscriber
+    name: quotesIn
+    thread: net                        # required: it publishes on this thread
+    params:
+      connect: feedhost:9000
+      messages:
+        Quotes: md.Quote               # the message names it publishes, and their types
+        Book: { type: md.Book, capacities: [64] }   # a version, and the capacities of a type with arrays
+      reconnect: 1s                    # optional: wait before connecting again (1s)
+      timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+  - type: Strategy
+    name: strategy
+    thread: net                        # on the thread that publishes Quotes, or behind a Disruptor node
+```
+
+It publishes its `messages` as any node does, so the nodes on its thread get them without a copy, and nodes on other
+threads through a Disruptor node. It reads the records in place, in a buffer aligned to 8, and publishes them as they are
+when the versions allow it.
+
+What it checks:
+
+- **Types**: a name whose type or arrays differ from the local one is logged once as an error, and not published. An
+  older or newer version of the same type is converted, as for any subscriber of another version.
+- **Records**: each record (`RecordInfo::check_received`): aligned, its arrays inside it, after the struct. Arrays
+  larger than the capacities of the name are dropped too: the dispatchers and rings are sized for them.
+- **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()`, also at the end with a
+  heartbeat; a message older than the last one is dropped.
+- **Sessions**: a publisher that starts again has a new session, so its numbers and names start again.
+
+`received()`, `dropped()` and `gaps()` count the messages published, those dropped (a record that is wrong or too large,
+a name without its Name frame, a late one) and those lost; `connected()` and `connections()` give its state.
+
+## Threads
+
+The sockets are not blocking, and the node's thread reads and writes them in its loop: the publisher in
+`NodeContext::poll_input` (from `start_receive`, as the thread takes the messages of other threads), the subscriber in
+`NodeContext::poll`. New and closed connections are checked every millisecond, so the loop calls the system for the data
+only. The `wait` of the thread (`spin`, `yield`, `sleep`) applies: a sleeping thread reads its socket every 50 µs.
+
+## Wire
+
+`nodenative_net::wire` has the frames, the same bytes as `include/native/engine/Wire.hpp` of the C++ nodenative: a test
+compares them with the bytes that the C++ code writes, and another one sends messages from a Rust engine through a C++
+engine and back (`crates/net/tests/cpp.rs`).
+
+| Frame | Content |
+|---|---|
+| Hello | the session (random, new at each start) and the publisher's name: first on a connection |
+| Name | a message name and its type, version and sizes, with the publisher's number for it |
+| Symbol | a symbol: the publisher's index and its record (sent by the C++ publisher with `symbols`) |
+| Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
+| Heartbeat | the number of the last message |
+
+Records are as they are in memory (little endian), each frame with a header of 16 bytes, padded to 8 bytes so the
+records stay aligned. A reader refuses a frame with a size that isn't a multiple of 8, under 16 bytes or above 64 MiB,
+or an unknown kind: the subscriber then disconnects.
+
+## Different from the C++ version
+
+| C++ | Rust | Why |
+|---|---|---|
+| Atomic counters, read on any thread | `engine.with_node("in", \|node: &TcpSubscriber\| node.gaps())` | The node stays on its thread |
+| `io: libuv`: the thread waits for its sockets | The thread polls them, and waits as its `wait` says | A thread that waits for sockets is next |
+
+Not there yet, refused by the config: `symbols` (symbols sent with their records, and mapped to the local table: the
+indexes go as they are), `conflate` and `conflateAfter`, `latency`, `fullDisruptorReport`; UdpPublisher and
+UdpSubscriber.

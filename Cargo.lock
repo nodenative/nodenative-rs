@@ -221,6 +221,7 @@ dependencies = [
  "nodenative-config",
  "nodenative-core",
  "nodenative-engine",
+ "nodenative-net",
  "serde",
  "tokio",
  "tracing",
@@ -282,6 +283,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "nodenative-net"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "libc",
+ "nodenative",
+ "nodenative-channel",
+ "nodenative-config",
+ "nodenative-core",
+ "nodenative-engine",
+ "serde",
+ "socket2",
+ "tracing",
 ]
 
 [[package]]
@@ -452,6 +469,16 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+
+[[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "strsim"

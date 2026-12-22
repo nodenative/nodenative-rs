@@ -147,11 +147,50 @@ impl RecordInfo {
         convert(self.size as usize, self, record, out);
     }
 
-    /// The descriptor of an array of a record. They are at the same place in all versions.
+    /// The descriptor of an array of a record. They are at the same place in all versions. Panics for a record too
+    /// small to have them: see [`check_received`](Self::check_received).
     #[inline(always)]
-    pub(crate) fn dim(&self, record: &[u8], array: usize) -> Dim {
+    pub fn dim(&self, record: &[u8], array: usize) -> Dim {
         let at = self.dims_offset as usize + array * size_of::<Dim>();
         bytemuck::pod_read_unaligned(&record[at..at + size_of::<Dim>()])
+    }
+
+    /// Whether bytes from outside the process (the network, shared memory) are a record of this type that a struct of
+    /// `from_size` bytes wrote, in any version: aligned to 8, at least `from_size` bytes, and each array descriptor
+    /// inside the bytes, after the struct. Then [`read_as_is`](Self::read_as_is) or
+    /// [`convert_from`](Self::convert_from) can read it. As `validRecord` of the C++ nodenative.
+    pub fn check_received(&self, from_size: u32, record: &[u8]) -> bool {
+        let from_size = u64::from(from_size);
+        let descriptors = u64::from(self.dims_offset) + (self.arrays.len() * size_of::<Dim>()) as u64;
+        if !record.as_ptr().cast::<u64>().is_aligned()
+            || (record.len() as u64) < from_size
+            || (!self.arrays.is_empty() && from_size < descriptors)
+        {
+            return false;
+        }
+        (0..self.arrays.len()).all(|k| {
+            let dim = self.dim(record, k);
+            dim.count <= dim.capacity
+                && dim.elem_size != 0
+                && dim.offset.is_multiple_of(8)
+                && u64::from(dim.offset) >= from_size
+                && u64::from(dim.offset) + u64::from(dim.count) * u64::from(dim.elem_size)
+                    <= record.len() as u64
+        })
+    }
+
+    /// Whether a reader of this version can read a record that [`check_received`](Self::check_received) accepted as it
+    /// is: a struct of the same or a newer version, and elements at least as large
+    pub fn read_as_is(&self, from_size: u32, record: &[u8]) -> bool {
+        from_size >= self.size
+            && (0..self.arrays.len()).all(|k| self.dim(record, k).elem_size >= self.arrays[k].elem_size)
+    }
+
+    /// Copies a record that [`check_received`](Self::check_received) accepted, written by a struct of `from_size`
+    /// bytes, in this layout: fields it doesn't have are 0, those it has in addition are dropped, arrays are compacted.
+    /// `out` has at least [`required_size`](Self::required_size) with the counts of its arrays. Returns the size.
+    pub fn convert_from(&self, from_size: u32, record: &[u8], out: &mut [u8]) -> usize {
+        convert(from_size as usize, self, record, out)
     }
 
     /// Whether a reader of `to` can read a record written as `self` as it is: `self` is the same or a newer version
