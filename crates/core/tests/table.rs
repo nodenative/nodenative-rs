@@ -159,12 +159,13 @@ fn conversions() {
         ["-9223372036854775808", "0", "7"]
     );
     assert_eq!(
-        converted(Float, &[Cell::Float(-(2f64.powi(63))), Cell::Float(3.0)], Int),
+        // Powers of 2 by casts, not powi: Miri makes powi inexact on purpose
+        converted(Float, &[Cell::Float(i64::MIN as f64), Cell::Float(3.0)], Int),
         ["-9223372036854775808", "3"]
     );
     assert_eq!(converted(String, &text(&["18446744073709551615"]), UInt), ["18446744073709551615"]);
     assert_eq!(
-        converted(Float, &[Cell::Float(2f64.powi(64) - 2048.0), Cell::Float(0.0)], UInt),
+        converted(Float, &[Cell::Float(u64::MAX as f64 - 2048.0), Cell::Float(0.0)], UInt),
         ["18446744073709549568", "0"]
     );
     assert_eq!(converted(Int, &[Cell::Int(5)], UInt), ["5"]);
@@ -208,7 +209,7 @@ fn cells_that_dont_convert() {
     fails(String, Cell::Text("9223372036854775808"), Int, "9223372036854775808");
     fails(UInt, Cell::UInt(u64::MAX), Int, "18446744073709551615");
     fails(Float, Cell::Float(1.5), Int, "1.5");
-    fails(Float, Cell::Float(2f64.powi(63)), Int, "9223372036854775808");
+    fails(Float, Cell::Float(-(i64::MIN as f64)), Int, "9223372036854775808");
     fails(Float, Cell::Float(f64::NAN), Int, "nan");
     fails(String, Cell::Text("1.0"), Int, "1.0");
     fails(String, Cell::Text("-1"), UInt, "-1");
