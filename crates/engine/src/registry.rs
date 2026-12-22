@@ -50,7 +50,8 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg` and the [`LatencyMonitor`] node
+    /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg`, the [`LatencyMonitor`] and the
+    /// [`MsgPrinter`](crate::MsgPrinter) nodes
     pub fn new() -> Self {
         let mut registry = Self {
             messages: vec![LatencyMsg::INFO],
@@ -58,6 +59,7 @@ impl Registry {
             nodes: BTreeMap::new(),
         };
         registry.add_node::<LatencyMonitor>(latency::TYPE).expect("the first node type");
+        registry.add_node::<crate::MsgPrinter>(crate::printer::TYPE).expect("a node type of its own");
         registry
     }
 
