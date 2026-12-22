@@ -24,6 +24,8 @@ struct Sections {
     _vars: Option<IgnoredAny>,
     #[serde(rename = "logging")]
     _logging: Option<IgnoredAny>,
+    #[serde(rename = "tables")]
+    _tables: Option<IgnoredAny>,
     #[serde(rename = "symbols")]
     _symbols: Option<IgnoredAny>,
     #[serde(rename = "messages")]
@@ -120,6 +122,9 @@ fn section<'a>(config: &'a Value, key: &str) -> Result<&'a [Value], ConfigError>
 
 pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), EngineError> {
     config.to::<Sections>()?;
+    for value in section(config, "tables")? {
+        engine.load_table(value)?;
+    }
     for value in section(config, "symbols")? {
         let entry: SymbolEntry = value.to()?;
         let info = engine.registry().symbol(&entry.type_name, entry.version);

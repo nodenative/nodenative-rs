@@ -26,6 +26,13 @@ pub enum EngineError {
     NoTable(&'static str),
     #[error("symbol type {parent} is the parent of two tables, {first} and {second}: use their types")]
     ManyTables { parent: &'static str, first: &'static str, second: &'static str },
+    #[error("a table without a name")]
+    TableWithoutName,
+    #[error("two tables {0}")]
+    TwoTableNames(String),
+    /// The name, and the names of the tables there are
+    #[error("no table {0}")]
+    NoTableNamed(String),
     #[error("unknown message {0}")]
     UnknownMessage(String),
     /// An error of a node, and the phase it happened in

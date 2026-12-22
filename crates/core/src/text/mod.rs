@@ -4,7 +4,7 @@
 //! threads and processes. The fields are those that the macros describe ([`Field`]); a field whose name starts with
 //! `_` has no text form.
 
-mod json;
+pub(crate) mod json;
 mod time;
 
 use std::fmt::{self, Write};

@@ -11,6 +11,7 @@ use crate::error::EngineError;
 use crate::latency::{self, LatencyMonitor};
 use crate::local::Local;
 use crate::node::{AnyNode, Node, NodeContext, NodeInfo, NodeResult, create};
+use crate::tables::{self, TableFormat, TableReader};
 use crate::{disruptor, lvc};
 
 /// Registrations that don't fit together, e.g. two types with one ID
@@ -41,6 +42,8 @@ pub struct Registry {
     messages: Vec<&'static RecordInfo>,
     symbols: Vec<&'static RecordInfo>,
     nodes: BTreeMap<String, NodeType>,
+    /// By name: an entry names one, and errors list them in this order
+    pub(crate) table_formats: BTreeMap<String, TableFormat>,
 }
 
 impl Default for Registry {
@@ -51,15 +54,19 @@ impl Default for Registry {
 
 impl Registry {
     /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg`, the [`LatencyMonitor`] and the
-    /// [`MsgPrinter`](crate::MsgPrinter) nodes
+    /// [`MsgPrinter`](crate::MsgPrinter) nodes, and the table formats `csv`, `json` and `rows`
     pub fn new() -> Self {
         let mut registry = Self {
             messages: vec![LatencyMsg::INFO],
             symbols: vec![MainSymbol::INFO],
             nodes: BTreeMap::new(),
+            table_formats: BTreeMap::new(),
         };
         registry.add_node::<LatencyMonitor>(latency::TYPE).expect("the first node type");
         registry.add_node::<crate::MsgPrinter>(crate::printer::TYPE).expect("a node type of its own");
+        registry.add_table_format("csv", tables::read_csv, &["delimiter"]).expect("the first table format");
+        registry.add_table_format("json", tables::read_json, &[]).expect("a table format of its own");
+        registry.add_table_format("rows", tables::read_rows, &[]).expect("a table format of its own");
         registry
     }
 
@@ -123,6 +130,26 @@ impl Registry {
         Ok(self)
     }
 
+    /// A format of the tables of the config, under the key that names it in an entry (`csv: ref/venues.csv`), with the
+    /// keys of its options. The reader gets the entry: see [`TableSource`](crate::TableSource).
+    pub fn add_table_format(
+        &mut self,
+        name: &str,
+        reader: TableReader,
+        options: &[&str],
+    ) -> Result<&mut Self, RegistryError> {
+        let every = ["name", "columns", "types"];
+        if let Some(key) = std::iter::once(&name).chain(options).find(|key| every.contains(key)) {
+            return Err(RegistryError(format!("table format {name}: {key} is a key of every table")));
+        }
+        if self.table_formats.contains_key(name) {
+            return Err(RegistryError(format!("table format {name} is registered twice")));
+        }
+        let options = options.iter().map(|&option| option.to_owned()).collect();
+        self.table_formats.insert(name.into(), TableFormat { name: name.into(), reader, options });
+        Ok(self)
+    }
+
     /// A version of a message type, the newest for `None`
     pub fn message(&self, name: &str, version: Option<u32>) -> Result<&'static RecordInfo, EngineError> {
         find(&self.messages, "message", name, version)
@@ -178,6 +205,7 @@ impl fmt::Debug for Registry {
             .field("messages", &names(&self.messages))
             .field("symbols", &names(&self.symbols))
             .field("nodes", &self.nodes.keys())
+            .field("table_formats", &self.table_formats.keys())
             .finish()
     }
 }
@@ -203,6 +231,19 @@ macro_rules! register_symbol {
             $crate::__private::Registration(|registry| registry.add_symbol::<$symbol>().map(drop))
         }
     )+};
+}
+
+/// Registers a table format, with the keys of its options: `register_table_format!("xml", read_xml, ["root"]);`. See
+/// [`Registry::add_table_format`].
+#[macro_export]
+macro_rules! register_table_format {
+    ($name:literal, $reader:path $(, [$($option:literal),* $(,)?])? $(,)?) => {
+        $crate::__private::inventory::submit! {
+            $crate::__private::Registration(|registry| {
+                registry.add_table_format($name, $reader, &[$($($option),*)?]).map(drop)
+            })
+        }
+    };
 }
 
 /// Registers node types, under the names of the Rust types: `register_node!(BookNode);`

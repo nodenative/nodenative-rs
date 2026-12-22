@@ -4,6 +4,7 @@
 //! - [`Message`], [`Dispatcher`], [`Publisher`]: records sent between nodes, by name
 //! - [`Symbol`], [`SymbolTable`]: records kept for the whole run, found by their identity
 //! - [`text`]: records as text, in a pretty print, JSON and CSV
+//! - [`table`]: tables of reference data, read from CSV and JSON
 //! - [`latency`]: the clock of the CPU, and latencies that one thread records and another collects
 //!
 //! This crate knows nothing of configs, nodes or logs: see `nodenative-engine`.
@@ -16,6 +17,7 @@ pub mod latency;
 mod message;
 mod record;
 mod symbol;
+pub mod table;
 pub mod text;
 
 pub use dispatcher::{DispatchError, Dispatcher, Endpoint, PublishError, Publisher, RawPublisher};

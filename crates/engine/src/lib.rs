@@ -7,6 +7,7 @@
 //! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
 //! - [`LvcNode`], [`LvcReader`], [`RawLvcReader`]: the latest message of each symbol, for nodes of any thread
 //! - [`NodeRing`]: the messages of any names, from all threads, for one node
+//! - [`Engine::table`], [`TableSource`]: tables of reference data from the config, in the formats of the registry
 //! - [`LatencyMonitor`], [`NodeContext::latency`]: latencies that nodes measure, logged or published every interval
 //! - [`MsgPrinter`]: logs messages in their text form
 //! - [`run`]: the `main()` of an application (feature `runner`)
@@ -25,6 +26,7 @@ mod registry;
 mod ring;
 #[cfg(feature = "runner")]
 mod runner;
+mod tables;
 mod thread;
 mod wiring;
 
@@ -39,6 +41,7 @@ pub use registry::{Registry, RegistryError};
 pub use ring::{NodeRing, RingMessage, RingStart};
 #[cfg(feature = "runner")]
 pub use runner::{Args, load_config, run, run_with};
+pub use tables::{TableReader, TableSource, table_from_config};
 pub use thread::Wait;
 
 /// For the code the macros generate
