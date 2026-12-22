@@ -1,0 +1,9 @@
+building
+round 1 of 1, load 14.42
+awk: syntax error at source line 11
+ context is
+	          table >>>  == <<<  "latency" ? "p50" : "ns/pub", table == "latency" ? "p99" : "ns/msg",
+awk: illegal statement at source line 11
+awk: illegal statement at source line 11
+exit 2
+23:17  up 6 days,  1:46, 2 users, load averages: 14.42 22.98 16.24

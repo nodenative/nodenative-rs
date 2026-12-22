@@ -1,0 +1,16 @@
+2026-12-22 23:18
+23:18  up 6 days,  1:47, 2 users, load averages: 8.31 19.82 15.48
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       47       47
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.1      5.1    197.7    100.0%
+exit 0
+usage: engine [MESSAGES]
+error: bench failed, to rerun pass `-p nodenative --bench engine`
+
+Caused by:
+  process didn't exit successfully: `/private/tmp/claude-501/-Users-ion-data-src-nodenative-rs/9756f9d9-b302-4cfe-8eaa-51cb70a6f316/scratchpad/target-bench/release/build/nodenative/49026f2533d7c9af/out/engine-49026f2533d7c9af 0 --bench` (exit status: 2)
+exit 2
