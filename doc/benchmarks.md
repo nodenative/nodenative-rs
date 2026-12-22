@@ -501,8 +501,33 @@ ngtcp2 and nghttp3. In µs, the medians of 5 rounds of 20000 requests, 2026-12-2
 | `h3`: HTTP/3, a file of 1 KiB | 89.0 | 103.5 | 261.1 | 92.6 | 112.9 | 274.0 |
 
 **The Rust server answers a little faster**: its median is lower in every round (96.7 to 105.8, against 104.9 to
-114.9). The machine was loaded, so these numbers don't compare with those of the table above, taken at 2.3: a run of
-every case at a low load will put HTTP/3 next to HTTP/2.
+114.9). The machine was loaded, so these numbers don't compare with those of the table above, taken at 2.3: the run
+below puts HTTP/3 next to HTTP/2.
+
+### Every version at a low load
+
+Every case in one run, 2026-12-22 21:31, load 2.5 then 2.3. The Rust server is at `a613791`, with MsgSubscriber,
+which this bench doesn't use. The C++ server is an `engine_sample` built at 20:36, between the nodenative commits
+`4b0023d` and `ad05d32`, copied before the run so that a build of the other session couldn't change it. In µs, the
+medians of 5 rounds of 20000 requests: [2026-12-22-i9-9980HK-round-trip-h3.tsv](../bench/results/2026-12-22-i9-9980HK-round-trip-h3.tsv).
+
+| Case | Rust fastest | Rust median | Rust p99 | C++ fastest | C++ median | C++ p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| `h1`: HTTP/1.1, a file of 1 KiB | 46.0 | 52.6 | 156.4 | 44.0 | 48.1 | 144.1 |
+| `h1-100k`: a file of 100 KiB | 59.9 | 68.2 | 188.2 | 69.6 | 73.2 | 202.2 |
+| `h1-304`: `If-None-Match` with its tag | 43.5 | 46.1 | 142.7 | 42.4 | 49.0 | 126.4 |
+| `h2c`: HTTP/2 with prior knowledge | 60.1 | 67.1 | 192.1 | 57.0 | 67.9 | 193.6 |
+| `https-h2`: HTTP/2 over TLS | 66.9 | 70.9 | 212.5 | 67.5 | 75.1 | 210.8 |
+| `h3`: HTTP/3 | 87.0 | 99.2 | 268.8 | 89.0 | 101.9 | 276.8 |
+
+**HTTP/3 takes about 30 µs more than HTTP/2 over TLS, in both servers**: 99.2 against 70.9 in Rust, 101.9 against
+75.1 in C++. Over HTTP/3 the two servers are close: Rust's median is lower in 4 of 5 rounds (96.0 to 99.9, against
+96.9 to 108.6).
+
+The other cases agree with the run of 12:28 above. Rust is slower with a small file over HTTP/1.1: `h1` 52.6
+against 48.1, every round between 51.8 and 54.0, against 47.6 to 52.8. Rust is faster with 100 KiB (68.2 against
+73.2) and over TLS (70.9 against 75.1). Here `h1-304` is faster in Rust too, 46.1 against 49.0, where the earlier run
+had them equal: 48.2 against 48.5.
 
 ### The CPU of a request
 
