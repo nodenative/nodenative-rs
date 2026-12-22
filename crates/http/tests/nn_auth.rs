@@ -1,0 +1,59 @@
+//! The `nn-auth` tool
+
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+use nodenative::http::verify_password;
+
+/// Runs `nn-auth` with these arguments and this input
+fn nn_auth(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nn-auth"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn text(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn hash_password() {
+    for (input, password) in [
+        (&b"s3cret pass\nnext line\n"[..], &b"s3cret pass"[..]),
+        (b"s3cret pass\r\n", b"s3cret pass"),
+        (b"no line break", b"no line break"),
+        (b"\xff \r\r\n", b"\xff \r"),
+    ] {
+        let output = nn_auth(&["hash-password"], input);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let hash = text(&output.stdout).strip_suffix('\n').unwrap();
+        assert!(hash.starts_with("$pbkdf2-sha256$600000$"), "{hash}");
+        assert!(verify_password(hash, password));
+    }
+    for input in [&b""[..], b"\n", b"\r\n"] {
+        let output = nn_auth(&["hash-password"], input);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            (text(&output.stdout), text(&output.stderr)),
+            ("", "nn-auth: hash-password reads the password from the input: no password\n")
+        );
+    }
+}
+
+#[test]
+fn usage() {
+    let help = nn_auth(&["--help"], b"");
+    assert!(help.status.success());
+    assert!(text(&help.stdout).starts_with("usage: nn-auth COMMAND\n"));
+    for args in [&[][..], &["hash"], &["hash-password", "pw"], &["-x"]] {
+        let wrong = nn_auth(args, b"pw\n");
+        assert_eq!((wrong.status.code(), text(&wrong.stdout)), (Some(2), ""), "{args:?}");
+        assert_eq!(text(&wrong.stderr), text(&help.stdout));
+    }
+}

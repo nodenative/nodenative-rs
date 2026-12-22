@@ -5,6 +5,7 @@
 //! (`use nodenative_http as _;`). The plugin types are nodenative's own ([`StaticFile`], [`MsgPublisher`],
 //! [`MsgSubscriber`], [`Lvc`], [`Symbols`]) and those of [`register_http_plugin!`], or those of [`add_server`].
 
+mod auth;
 mod json;
 mod messages;
 mod plugin;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 use nodenative_engine::Registry;
 
+pub use auth::{BasicAuth, PASSWORD_ITERATIONS, User, Users, hash_password, split_roles, verify_password};
 /// The types of the `http` crate that routes use, so that a plugin needs no version of its own
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
 pub use messages::{Lvc, MsgPublisher};

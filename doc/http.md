@@ -286,6 +286,56 @@ Every symbol of a body is read before any is added. When the table has no room f
 and adds none. A symbol given twice is added once. The server logs each symbol it adds, with the user of the request.
 The tables are read and written from any thread: every thread of the server answers at once.
 
+## Users and roles
+
+The plugins that authenticate find the user of a request and set it as its `Request::principal()`: a name, roles, and
+the scheme that authenticated it. They don't refuse a request without credentials: the next plugins run, and the
+`roles` of an entry decide. Credentials that are wrong get 401 at once.
+
+The users are a [table](tables.md) of the engine, named `users` by default, with the columns `name`, `roles` (names
+separated by `,` or spaces) and `password`: a CSV file, or rows in the config. A row without a name is skipped.
+
+```yaml
+tables:
+  - name: users
+    rows:
+      - { name: ann, roles: "admin, trader", password: "$pbkdf2-sha256$600000$OL+IuSPY2YNlIC/ZmdgpiQ$iNfaB..." }
+      - { name: bob, roles: trader }        # no password: only another scheme authenticates bob
+nodes:
+  - type: HttpServer
+    params:
+      listeners: [{ https: ':8443', cert: cert.pem, key: key.pem }]
+      plugins:
+        - { type: BasicAuth }                                 # finds the user of a request, if it has credentials
+        - { type: Hello, path: /api, roles: [admin, trader] } # only for these roles
+```
+
+A password is kept as a hash. `nn-auth hash-password` reads it from the first line of its input, not from the command
+line, which `ps` shows and the shell keeps, and writes `$pbkdf2-sha256$ITERATIONS$SALT$HASH`: PBKDF2-HMAC-SHA256, with
+600,000 iterations and a random salt (`hash_password()`). The format is the C++ version's: a table works with both.
+
+```text
+$ echo 's3cret pass' | nn-auth hash-password
+$pbkdf2-sha256$600000$OL+IuSPY2YNlIC/ZmdgpiQ$iNfaBOmP84OOh7Tbm8zcjW1XIm3m8Fvy9AKU4qj7e+k
+```
+
+Checking a password takes about 0.3 s, on purpose: a stolen table is slow to attack. BasicAuth checks it on tokio's
+blocking threads, not on those that serve requests. Then it remembers the user and the password, as a keyed hash of
+them, up to 10,000, so the next requests of the user cost a SHA-256.
+
+## BasicAuth
+
+`Authorization: Basic` with the name and the password of a user. Use it over https: the password is in every request.
+
+| Key | Default | |
+|---|---|---|
+| `users` | `users` | The table of users |
+| `realm` | the node's name | Of the challenge: `Basic realm="web", charset="UTF-8"` |
+
+An unknown user, or one without a password, takes as long as a wrong password: the time of an answer doesn't tell
+which users exist. Credentials that are not base64, or have no `:`, get 401. The configuration fails when the table is
+not there, has no column `name`, has a user twice, or has no user with a password.
+
 ## Writing a plugin
 
 A plugin type implements `HttpPlugin`, and is registered with `register_http_plugin!`. Its `new` reads the entry, and its
@@ -507,4 +557,8 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | MsgPublisher and MsgSubscriber on one server, through a ConflatedDisruptor | On two servers, on two threads | A thread may not publish into a ring it reads, and there is no conflation yet |
 | Each thread of the server keeps a history, and writes to its clients | One history, which the task of each client reads | tokio moves the tasks between its threads |
 | A client that reads nothing is disconnected once `maxClientBuffer` bytes wait for it | Once the plugin no longer keeps the messages it hasn't got | What waits for it is the plugin's history, not a buffer of its own |
-| BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, Table | None yet | They come in the next PRs |
+| `engine --hash-password` | `nn-auth hash-password` | The runner of the engine doesn't know the HTTP crate |
+| Each thread of the server remembers checked passwords | One cache of the plugin, behind a lock | tokio moves the tasks between its threads; the lock is held for a lookup, not for PBKDF2 |
+| BasicAuth checks passwords on libuv's thread pool | On tokio's blocking threads | The same: not on the threads that serve requests |
+| A realm with a control character goes into the header | An error at the configuration | `HeaderValue` refuses it: the header would break |
+| TokenAuth, SslAuth, OAuth, KerberosAuth, Table | None yet | They come in the next PRs |
