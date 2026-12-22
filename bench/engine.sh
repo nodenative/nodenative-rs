@@ -76,13 +76,13 @@ awk -F'\t' '
       table = pass == 1 ? "latency" : "throughput"
       if (pass == 1) split("p50 p99 p99.9 max", head, " ")
       else split("ns/pub ns/msg M_msg/s handled%", head, " ")
-      printf "\n%-10s %-6s %-40s %9s %9s %9s %9s\n", table, "", "median of the rounds", head[1], head[2], head[3],
+      printf "\n%-10s %-11s %-40s %9s %9s %9s %9s\n", table, "", "median of the rounds", head[1], head[2], head[3],
         head[4]
       for (k = 1; k <= keys; k++) {
         key = order[k]
         split(key, part, "\t")
         if (part[1] != table) continue
-      line = sprintf("%-10s %-6s %-40s", "", part[2], part[3])
+      line = sprintf("%-10s %-11s %-40s", "", part[2], part[3])
       for (v = 1; v <= 4; v++) {
         count = n[key]
         for (i = 1; i <= count; i++) sorted[i] = value[key, v, i] + 0

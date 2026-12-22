@@ -11,6 +11,7 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
   symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
+- [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor node
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 
 The code, the scripts and all results are in [bench](../bench/README.md).
@@ -588,6 +589,56 @@ Medians in µs; C++ in the turns of each.
 is left is system time: 1.4 µs more a request, in how tokio and hyper use the sockets and kqueue. The fastest
 round trip of a small file is still about 1 µs behind, 2.5 in `h2c`. The first try, only the allocations, measured
 with `ps`, showed nothing: its steps are below what `ps` can see ([2026-12-22-i9-9980HK-http-cpu-lighter.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu-lighter.tsv)).
+
+## Engine
+
+A message of 32 bytes in a whole engine: from before `publish()` to the handler of a node on the same thread, or of a
+node on another thread through a Disruptor node. One message at a time for the latency: the next one once the reader
+got the last. As fast as possible for the throughput. [engine.rs](../crates/nodenative/benches/engine.rs) is the
+mirror of `samples/engine_benchmark.cpp` of nodenative, and [engine.sh](../bench/engine.sh) runs both in turns.
+
+| Latency, ns | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| same thread, C++ | 37 | 42 | 49 |
+| same thread, Rust | 39 | 43 | 45 |
+| Disruptor, reader thread spins, C++ (`busy`) | 225 | 273 | 471 |
+| Disruptor, reader thread spins, Rust (`spin`) | 119 | 193 | 214 |
+| Disruptor, reader thread yields, Rust (`yield`) | 116 | 296 | 815 |
+| Disruptor, reader thread sleeps when idle, C++ (`libuv`) | 13032 | 39368 | 78893 |
+| Disruptor, reader thread sleeps when idle, Rust (`sleep`) | 111 | 281 | 1035 |
+
+| Throughput | ns/message | million/s |
+|---|---:|---:|
+| same thread, C++ | 6.0 | 166 |
+| same thread, Rust | 5.7 | 176 |
+| Disruptor, reader thread spins, C++ | 54.0 | 18.5 |
+| Disruptor, reader thread spins, Rust | 41.4 | 24.2 |
+| Disruptor, reader thread sleeps when idle, C++ | 25.9 | 38.6 |
+| Disruptor, reader thread sleeps when idle, Rust | 37.9 | 26.4 |
+
+Median of 5 rounds, 100000 messages for the latency and 1 million for the throughput, 2026-12-22, the i9-9980HK laptop
+at a load of 2.9 to 3.3: [results](../bench/results/2026-12-22-i9-9980HK-engine.tsv). The p50 of the rounds agree
+within 15%, but for one round of each: C++ had 146 ns once through the Disruptor, Rust 167 once with `sleep`. The
+throughput varies more, 20 to 40% between rounds (75% once): read its differences under that as noise. A clock read costs 38 ns in both, and is in each latency. C++ is
+an `engine_benchmark` of nodenative of 20:36, between `4b0023d` and `ad05d32`. The maximums are tens of microseconds
+in both: the laptop's interrupts. C++ also has ConflatedDisruptor cases, which come with that node.
+
+### What it says
+
+**On one thread, both engines are a function call.** 38 ns is mostly the clock read in the handler: the dispatcher of
+each language takes 5 to 6 ns a message, as the throughput shows, and as the [dispatcher](#dispatcher) bench measured.
+
+**Between threads, Rust takes half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node uses
+its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in both languages.
+The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in Rust.
+
+**A thread that sleeps when idle: two designs.** The C++ reader runs a libuv loop: when its ring is empty, it waits in
+the kernel, and the publisher wakes it up, about 13 µs a message here. A Rust thread with `wait: sleep` spins first,
+and sleeps only after a millisecond without messages: one message at a time never leaves it that long, so it answers as
+fast as `spin`. Its cost is elsewhere: a message after a pause waits up to 50 µs, see [threads](threads.md#waiting). In
+the throughput, the sleeping C++ reader is the fastest, in every round. Probably it takes the messages in large
+batches when it wakes up, while a spinning reader takes the cache line of each slot as the publisher writes it: not
+measured.
 
 ## Tokio
 
