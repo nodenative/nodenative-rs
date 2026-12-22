@@ -132,6 +132,7 @@ nodes:
 - Nodes on the publisher's thread get every message; only those of other threads get one in an interval.
 - When several threads publish a name, each passes a message with a compare-and-swap: a time passes once.
 - A message name whose type has no field `time` that is a timestamp can't go through it: the start fails.
+- It costs nothing that the engine bench can see: [benchmarks](benchmarks.md#throttledisruptor).
 
 `engine.disruptor(name)` also gives `dropped(message)`, the messages of a name it dropped, and `interval(message)`. Its
 log line: `throttle disruptor slow (main, 4 symbols): messages Ticks every 100ns, Trades every 1us; from io; to engine;
