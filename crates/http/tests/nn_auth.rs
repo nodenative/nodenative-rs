@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-use nodenative::http::verify_password;
+use nodenative::http::{token_hash, verify_password};
 
 /// Runs `nn-auth` with these arguments and this input
 fn nn_auth(args: &[&str], input: &[u8]) -> Output {
@@ -47,11 +47,23 @@ fn hash_password() {
 }
 
 #[test]
+fn new_token() {
+    let output = nn_auth(&["new-token"], b"");
+    assert!(output.status.success());
+    let lines: Vec<&str> = text(&output.stdout).lines().collect();
+    let [token, hash] = lines[..] else { panic!("{lines:?}") };
+    let token = token.strip_prefix("token ").unwrap();
+    assert_eq!(token.len(), 43);
+    assert_eq!(hash, format!("hash  {}", token_hash(token)));
+    assert_ne!(text(&nn_auth(&["new-token"], b"").stdout), text(&output.stdout));
+}
+
+#[test]
 fn usage() {
     let help = nn_auth(&["--help"], b"");
     assert!(help.status.success());
     assert!(text(&help.stdout).starts_with("usage: nn-auth COMMAND\n"));
-    for args in [&[][..], &["hash"], &["hash-password", "pw"], &["-x"]] {
+    for args in [&[][..], &["hash"], &["hash-password", "pw"], &["new-token", "x"], &["-x"]] {
         let wrong = nn_auth(args, b"pw\n");
         assert_eq!((wrong.status.code(), text(&wrong.stdout)), (Some(2), ""), "{args:?}");
         assert_eq!(text(&wrong.stderr), text(&help.stdout));

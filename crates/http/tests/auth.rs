@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
 use nodenative::config::parse_yaml;
 use nodenative::http::{
-    HttpPlugin, PASSWORD_ITERATIONS, PluginContext, Routes, add_nodes, hash_password, text,
+    HttpPlugin, PASSWORD_ITERATIONS, PluginContext, Routes, add_nodes, hash_password, text, token_hash,
 };
 use nodenative::{Engine, NodeResult, Registry};
 
@@ -64,7 +64,7 @@ fn start(config: &str) -> Engine {
     engine
 }
 
-/// The error of a config, and where it says `at` is: `a.yaml:line:column`
+/// The error of a config, and where it says `at` is: `a.yaml:line:column` of its last line with `at`
 fn error(config: &str, at: &str) -> (String, String) {
     let mut registry = Registry::new();
     add_nodes(&mut registry).unwrap();
@@ -72,7 +72,8 @@ fn error(config: &str, at: &str) -> (String, String) {
         .configure(&parse_yaml(config, "a.yaml").unwrap())
         .expect_err(config)
         .to_string();
-    let (line, text) = config.lines().enumerate().find(|(_, line)| line.contains(at)).unwrap();
+    // The last line: the node's, after the tables
+    let (line, text) = config.lines().enumerate().filter(|(_, line)| line.contains(at)).last().unwrap();
     (error, format!("node web, new: a.yaml:{}:{}: ", line + 1, text.find(at).unwrap() + 1))
 }
 
@@ -224,5 +225,154 @@ fn config_errors() {
         &config(&users(&hash, &hash), "{ type: BasicAuth, realms: x }"),
         "realms",
         "unknown field `realms`, expected `users` or `realm`",
+    );
+}
+
+/// A table `apiKeys` of these rows, after the users
+fn tokens(rows: &str) -> String {
+    format!("  - name: apiKeys\n    rows: [{rows}]\n")
+}
+
+const TOKEN_PLUGINS: &str = "{ type: WhoAmI, path: /admin, roles: [trader] }, { type: WhoAmI }";
+
+#[test]
+fn tokens_of_a_table() {
+    let rows = format!(
+        "{{ hash: {}, name: pricer, roles: 'trader, desk' }}, {{ hash: {}, name: robot }}",
+        token_hash("t1"),
+        token_hash("t2").to_uppercase()
+    );
+    let tables = format!("tables:\n{}", tokens(&rows));
+    let mut engine =
+        start(&config(&tables, &format!("{{ type: TokenAuth, tokens: apiKeys }}, {TOKEN_PLUGINS}")));
+    let web = address(&mut engine, 0);
+    let ask = |path: &str, headers: &[(&str, &str)]| send(web, false, "GET", path, headers, "");
+    // Without a token: to the next plugins, and 401 where a role is needed
+    assert_eq!(ask("/who", &[]).body, "nobody");
+    let anonymous = ask("/admin/who", &[]);
+    assert_eq!(
+        (anonymous.status, anonymous.headers["www-authenticate"].to_str().unwrap()),
+        (StatusCode::UNAUTHORIZED, "Bearer")
+    );
+    // The user of the token and its roles
+    assert_eq!(ask("/admin/who", &[("authorization", "Bearer t1")]).body, "pricer trader,desk by Bearer");
+    assert_eq!(ask("/who", &[("authorization", "bearer   t2")]).body, "robot  by Bearer");
+    assert_eq!(ask("/admin/who", &[("authorization", "Bearer t2")]).status, StatusCode::FORBIDDEN);
+    // Another scheme, or no token: not for TokenAuth
+    assert_eq!(ask("/who", &[("authorization", "Basic dDE=")]).body, "nobody");
+    assert_eq!(ask("/who", &[("authorization", "Bearer ")]).body, "nobody");
+    // A wrong token: 401 at once
+    for token in ["Bearer t3", "Bearer T1", "Bearer t1x"] {
+        let wrong = ask("/who", &[("authorization", token)]);
+        assert_eq!(wrong.status, StatusCode::UNAUTHORIZED, "{token}");
+        assert_eq!(wrong.headers["www-authenticate"], "Bearer error=\"invalid_token\"");
+    }
+    // Bytes that are not ASCII: a wrong token too
+    let answer = raw(
+        web,
+        "GET /who HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\u{e9}\r\nConnection: close\r\n\r\n",
+    );
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    engine.stop().unwrap();
+}
+
+#[test]
+fn tokens_in_a_header_of_their_own() {
+    let hash = hash_password(b"pw", 1000);
+    let rows = format!(
+        "{{ hash: {}, name: bob }}, {{ hash: {}, name: alice, roles: ops }}",
+        token_hash("t1"),
+        token_hash("t2")
+    );
+    let tables = users(&hash, &hash) + &tokens(&rows);
+    let plugins =
+        format!("{{ type: TokenAuth, tokens: apiKeys, users: users, header: X-API-Key }}, {TOKEN_PLUGINS}");
+    let mut engine = start(&config(&tables, &plugins));
+    let web = address(&mut engine, 0);
+    let ask = |path: &str, headers: &[(&str, &str)]| send(web, false, "GET", path, headers, "");
+    // The roles of the users table, not of the tokens
+    assert_eq!(ask("/who", &[("x-api-key", "t1")]).body, "bob sales by Bearer");
+    assert_eq!(ask("/admin/who", &[("x-api-key", "t2")]).body, "alice admin,trader by Bearer");
+    // Not in Authorization, and no challenge: Bearer is not a scheme of Authorization here
+    assert_eq!(ask("/who", &[("authorization", "Bearer t1")]).body, "nobody");
+    let anonymous = ask("/admin/who", &[]);
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert!(!anonymous.headers.contains_key("www-authenticate"));
+    // The whole value is the token
+    for token in ["Bearer t1", "t3"] {
+        let wrong = ask("/who", &[("x-api-key", token)]);
+        assert_eq!(
+            (wrong.status, wrong.headers["www-authenticate"].to_str().unwrap()),
+            (StatusCode::UNAUTHORIZED, "Bearer")
+        );
+    }
+    engine.stop().unwrap();
+    // `header: authorization` is the default
+    let tables = format!("tables:\n{}", tokens(&rows));
+    let plugins = format!("{{ type: TokenAuth, tokens: apiKeys, header: authorization }}, {TOKEN_PLUGINS}");
+    let mut engine = start(&config(&tables, &plugins));
+    let web = address(&mut engine, 0);
+    assert_eq!(send(web, false, "GET", "/admin/who", &[], "").headers["www-authenticate"], "Bearer");
+    assert_eq!(send(web, false, "GET", "/who", &[("authorization", "Bearer t1")], "").body, "bob  by Bearer");
+    engine.stop().unwrap();
+}
+
+#[test]
+fn token_config_errors() {
+    let check = |config: &str, at: &str, message: &str| {
+        let (error, place) = error(config, at);
+        assert_eq!(error, format!("{place}{message}"), "{config}");
+    };
+    let good = format!("{{ hash: {}, name: pricer }}", token_hash("t1"));
+    let table = |rows: &str| format!("tables:\n{}", tokens(rows));
+    check(
+        &config(&table(&good), "{ type: TokenAuth }"),
+        "{ type: Token",
+        "TokenAuth needs tokens: a table with the columns hash, name and roles",
+    );
+    check(
+        &config(&table(&good), "{ type: TokenAuth, tokens: keys }"),
+        "keys }",
+        "no table keys: add it to tables",
+    );
+    let entry = "{ type: TokenAuth, tokens: apiKeys }";
+    check(
+        &config(&table("{ sha: x, name: a }"), entry),
+        "apiKeys",
+        "the table apiKeys needs the columns hash and name",
+    );
+    check(
+        &config(&table("{ hash: x }"), entry),
+        "apiKeys",
+        "the table apiKeys needs the columns hash and name",
+    );
+    let not_hex = "the token of pricer in apiKeys is not a SHA-256 in hexadecimal: ";
+    check(&config(&table("{ hash: abc, name: pricer }"), entry), "apiKeys", &format!("{not_hex}abc"));
+    check(&config(&table(&format!("{good}, {{ name: pricer }}")), entry), "apiKeys", not_hex);
+    let twice = format!("{good}, {{ hash: {}, name: other }}", token_hash("t1").to_uppercase());
+    check(&config(&table(&twice), entry), "apiKeys", "the table apiKeys has a token twice");
+    let hash = hash_password(b"pw", 1000);
+    check(
+        &config(
+            &(users(&hash, &hash) + &tokens(&good)),
+            "{ type: TokenAuth, tokens: apiKeys, users: users }",
+        ),
+        "users }",
+        "the token of pricer has no user in users",
+    );
+    check(
+        &config(&table(&good), "{ type: TokenAuth, tokens: apiKeys, users: staff }"),
+        "staff",
+        "no table staff of users: add it to tables",
+    );
+    check(
+        &config(&table(&good), "{ type: TokenAuth, tokens: apiKeys, header: 'X Key' }"),
+        "'X Key'",
+        "header: the name of a header",
+    );
+    check(
+        &config(&table(&good), "{ type: TokenAuth, token: apiKeys }"),
+        "token:",
+        "unknown field `token`, expected one of `tokens`, `users`, `header`",
     );
 }

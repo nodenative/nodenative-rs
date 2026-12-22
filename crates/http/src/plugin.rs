@@ -8,7 +8,7 @@ use nodenative_config::{Kind, Value};
 use nodenative_engine::{NodeContext, NodeResult};
 use serde::de::DeserializeOwned;
 
-use crate::auth::BasicAuth;
+use crate::auth::{BasicAuth, TokenAuth};
 use crate::messages::{Lvc, MsgPublisher};
 use crate::routes::Routes;
 use crate::server::HttpServer;
@@ -199,7 +199,7 @@ impl Default for HttpPlugins {
 
 impl HttpPlugins {
     /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`MsgSubscriber`], [`Lvc`],
-    /// [`Symbols`], [`BasicAuth`]
+    /// [`Symbols`], [`BasicAuth`], [`TokenAuth`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
         plugins
@@ -209,6 +209,7 @@ impl HttpPlugins {
             .and_then(|plugins| plugins.add_plugin::<Lvc>("Lvc"))
             .and_then(|plugins| plugins.add_plugin::<Symbols>("Symbols"))
             .and_then(|plugins| plugins.add_plugin::<BasicAuth>("BasicAuth"))
+            .and_then(|plugins| plugins.add_plugin::<TokenAuth>("TokenAuth"))
             .expect("names of their own");
         plugins
     }
