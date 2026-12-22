@@ -8,9 +8,11 @@ use nodenative_config::{Kind, Value};
 use nodenative_engine::{NodeContext, NodeResult};
 use serde::de::DeserializeOwned;
 
+use crate::messages::{Lvc, MsgPublisher};
 use crate::routes::Routes;
 use crate::server::HttpServer;
 use crate::static_file::StaticFile;
+use crate::symbols::Symbols;
 use crate::uri_template::{UriFormats, UriTemplateError};
 
 /// A plugin of an [`HttpServer`], created from an entry of its `plugins` by the type the entry names. It adds its
@@ -70,9 +72,13 @@ pub trait HttpPlugin: Send + Sync + 'static {
     }
 }
 
+/// A function a plugin runs on the node's thread
+pub(crate) type Poller = Box<dyn Fn() -> bool>;
+
 /// What a plugin gets when it is created: its entry, and the node's context
 pub struct PluginContext<'a, 'b> {
     node: &'a mut NodeContext<'b, HttpServer>,
+    pollers: &'a mut Vec<Poller>,
     entry: &'a Value,
     /// The entry without `type`, `path` and `roles`
     params: Value,
@@ -87,6 +93,7 @@ pub(crate) const NODE_KEYS: [&str; 3] = ["type", "path", "roles"];
 impl<'a, 'b> PluginContext<'a, 'b> {
     pub(crate) fn new(
         node: &'a mut NodeContext<'b, HttpServer>,
+        pollers: &'a mut Vec<Poller>,
         entry: &'a Value,
         formats: &'a Arc<UriFormats>,
     ) -> Self {
@@ -94,7 +101,7 @@ impl<'a, 'b> PluginContext<'a, 'b> {
         if let (Kind::Map(entries), Kind::Map(own)) = (&entry.kind, &mut params.kind) {
             own.extend(entries.iter().filter(|e| !NODE_KEYS.contains(&e.key.as_str())).cloned());
         }
-        Self { node, entry, params, formats, read: false }
+        Self { node, pollers, entry, params, formats, read: false }
     }
 
     /// The keys of the entry besides `type`, `path` and `roles`. Errors have the place of the wrong value; add
@@ -119,6 +126,14 @@ impl<'a, 'b> PluginContext<'a, 'b> {
     /// The context of the node: its name, publishers, subscribers, tables
     pub fn node(&mut self) -> &mut NodeContext<'b, HttpServer> {
         self.node
+    }
+
+    /// Calls `poll` again and again on the node's thread, from the end of the start until the server closed, also
+    /// while it waits for the requests that run: for what only that thread may do, e.g. publish what the requests
+    /// bring. The routes run on the threads of the server, and send it the work. It returns whether it did something,
+    /// and must not block.
+    pub fn poll(&mut self, poll: impl Fn() -> bool + 'static) {
+        self.pollers.push(Box::new(poll));
     }
 
     /// A key the plugin didn't read, if any
@@ -181,10 +196,15 @@ impl Default for HttpPlugins {
 }
 
 impl HttpPlugins {
-    /// With the plugin types of nodenative: [`StaticFile`]
+    /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`Lvc`], [`Symbols`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
-        plugins.add_plugin::<StaticFile>("StaticFile").expect("the first plugin type");
+        plugins
+            .add_plugin::<StaticFile>("StaticFile")
+            .and_then(|plugins| plugins.add_plugin::<MsgPublisher>("MsgPublisher"))
+            .and_then(|plugins| plugins.add_plugin::<Lvc>("Lvc"))
+            .and_then(|plugins| plugins.add_plugin::<Symbols>("Symbols"))
+            .expect("names of their own");
         plugins
     }
 

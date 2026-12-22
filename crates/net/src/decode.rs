@@ -5,11 +5,10 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nodenative_config::{Kind, Value};
+use nodenative_config::Value;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
-use nodenative_core::{Dispatcher, PublishError, RawPublisher, RawRecord, RecordInfo, SymbolId, SymbolStore};
-use nodenative_engine::{Node, NodeContext, NodeResult};
-use serde::Deserialize;
+use nodenative_core::{PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
+use nodenative_engine::{NamedPublisher, Node, NodeContext, NodeResult};
 use tracing::{error, info, warn};
 
 use crate::params::symbol_store;
@@ -20,17 +19,6 @@ const MAX_NAMES: u32 = 1 << 16;
 /// Symbol indexes of a publisher: a vector maps them to ours
 const MAX_SYMBOLS: u64 = 1 << 24;
 
-/// A message name of `messages`: `Quotes: md.Quote`, or `Book: { type: md.Book, version: 2, capacities: [64] }`
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TypeSpec {
-    #[serde(rename = "type")]
-    type_name: String,
-    version: Option<u32>,
-    #[serde(default)]
-    capacities: Vec<u32>,
-}
-
 /// Publishes the messages of the frames it is given, for a subscriber node: checks the type of each name, each record
 /// and the sequence of the messages, and counts what it does
 pub(crate) struct Decoder {
@@ -38,7 +26,7 @@ pub(crate) struct Decoder {
     kind: &'static str,
     name: String,
     symbols: Option<Arc<SymbolStore>>,
-    names: Vec<LocalName>,
+    names: Vec<NamedPublisher>,
     latency: Option<Rc<LatencyRecorder>>,
     /// With `latency`: the `cpu_ticks` of the last read of the socket
     read_ticks: Cell<u64>,
@@ -48,13 +36,6 @@ pub(crate) struct Decoder {
     pub(crate) dropped: Cell<u64>,
     pub(crate) gaps: Cell<u64>,
     pub(crate) conflated: Cell<u64>,
-}
-
-/// A name the node publishes
-struct LocalName {
-    name: String,
-    dispatcher: Rc<Dispatcher>,
-    publisher: RawPublisher,
 }
 
 struct Started {
@@ -101,24 +82,7 @@ impl Decoder {
         let symbols = symbol_store(ctx, params)?;
         let messages =
             params.get("messages").ok_or_else(|| params.error("messages: the names to publish"))?;
-        let Kind::Map(entries) = &messages.kind else {
-            return Err(messages.error("messages: a map from message names to their types").into());
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let spec = match &entry.value.kind {
-                Kind::String(type_name) => {
-                    TypeSpec { type_name: type_name.clone(), version: None, capacities: Vec::new() }
-                }
-                _ => entry.value.to()?,
-            };
-            let type_info = ctx
-                .registry()
-                .message(&spec.type_name, spec.version)
-                .map_err(|e| entry.value.error(e.to_string()))?;
-            let (dispatcher, publisher) = ctx.raw_publisher(&entry.key, type_info, &spec.capacities)?;
-            names.push(LocalName { name: entry.key.clone(), dispatcher, publisher });
-        }
+        let names = ctx.raw_publishers(messages)?;
         let latency = ctx.latency_param("publish")?;
         Ok(Self {
             kind,

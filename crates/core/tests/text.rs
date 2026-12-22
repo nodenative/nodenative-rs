@@ -382,6 +382,77 @@ fn elements_too_small() {
     let _ = book.to_json();
 }
 
+/// A buffer for a record of a type that the code knows only when it runs: as the record of the type
+#[test]
+fn init_record() {
+    let info = <Flex<BookMsg> as Record>::INFO;
+    let size = info.required_size(&[4, 2]).unwrap();
+    let mut buffer = vec![u64::MAX; size / 8 + 1];
+    let record: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+    info.init_record(record, &[4, 2]);
+    assert_eq!(&record[..size], book(&[]).raw().bytes());
+    assert!(record[size..].iter().all(|&byte| byte == 0), "the whole buffer");
+}
+
+#[test]
+#[should_panic(expected = "a capacity for each array")]
+fn init_record_without_capacities() {
+    <Flex<BookMsg> as Record>::INFO.init_record(&mut [0; 1024], &[4]);
+}
+
+#[test]
+#[should_panic(expected = "64 bytes, a record md.Book version 1 (48 bytes) needs 144")]
+fn init_record_too_small() {
+    <Flex<BookMsg> as Record>::INFO.init_record(&mut [0; 64], &[4, 2]);
+}
+
+/// A body of one record, or of an array of them
+#[test]
+fn json_records() {
+    let info = <OrderMsg as Record>::INFO;
+    let mut order = [0u64; 3];
+    let one = text::JsonRecords::parse(r#"{"order_id": 7, "qty": 3}"#).unwrap();
+    assert_eq!((one.len(), one.is_array(), one.is_empty()), (1, false, false));
+    one.read(0, info, bytemuck::cast_slice_mut(&mut order)).unwrap();
+    assert_eq!(text::to_json(info, bytemuck::cast_slice(&order)), r#"{"order_id":7,"price":0,"qty":3}"#);
+
+    let two = text::JsonRecords::parse(r#" [{"price": 1}, {"qty": 2}] "#).unwrap();
+    assert_eq!((two.len(), two.is_array()), (2, true));
+    two.read(1, info, bytemuck::cast_slice_mut(&mut order)).unwrap();
+    assert_eq!(
+        text::to_json(info, bytemuck::cast_slice(&order)),
+        r#"{"order_id":0,"price":0,"qty":2}"#,
+        "cleared"
+    );
+    let none = text::JsonRecords::parse("[]").unwrap();
+    assert_eq!((none.len(), none.is_array(), none.is_empty()), (0, true, true));
+
+    let refused = |json: &str| text::JsonRecords::parse(json).unwrap_err().to_string();
+    assert_eq!(refused("7"), "7 is neither an object nor an array");
+    assert_eq!(refused(r#""x""#), r#"the text "x" is neither an object nor an array"#);
+    assert_eq!(refused("[{}, [], {}]"), "[1]: an array is not an object");
+    assert_eq!(refused("[{}"), "wrong JSON at 3: expected , or ]");
+    let wrong = text::JsonRecords::parse(r#"[{"qty": 1}, {"qty": 1.5}]"#).unwrap();
+    wrong.read(0, info, bytemuck::cast_slice_mut(&mut order)).unwrap();
+    assert_eq!(
+        error(wrong.read(1, info, bytemuck::cast_slice_mut(&mut order))),
+        "qty: 1.5 is not an unsigned integer"
+    );
+}
+
+#[test]
+#[should_panic(expected = "8 bytes are not a record trading.Order version 1 (24 bytes)")]
+fn json_records_into_too_few_bytes() {
+    let _ = text::JsonRecords::parse("{}").unwrap().read(0, <OrderMsg as Record>::INFO, &mut [0; 8]);
+}
+
+#[test]
+fn json_strings() {
+    let mut out = String::from("x");
+    text::write_json_string(&mut out, "a\"b\\c\n\r\t\u{1}\u{1f}é ");
+    assert_eq!(out, r#"x"a\"b\\c\n\r\t\u0001\u001fé ""#);
+}
+
 #[test]
 #[should_panic(expected = "8 bytes are not a record test.AllTypes version 1 (128 bytes)")]
 fn too_few_bytes() {

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 nodenative-config.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
+nodenative-core.workspace = true
+bytemuck.workspace = true
 inventory.workspace = true
 # The regular expressions of URI templates: RE2 in C++, a DFA here too
 regex = "1"

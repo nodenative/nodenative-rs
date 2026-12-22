@@ -4,8 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
 use nodenative::config::parse_yaml;
+use nodenative::text::to_json;
 use nodenative::{
-    Engine, Flex, LvcReader, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, element, message,
+    Engine, Flex, LvcReader, Node, NodeContext, NodeResult, Publisher, RawLvcReader, Registry, SymbolId,
+    element, message,
 };
 use serde::Deserialize;
 
@@ -152,12 +154,24 @@ impl Node for CountNode {
     }
 }
 
+/// Reads the LVC without knowing the types of the names
+struct RawReaderNode {
+    quotes: RawLvcReader,
+    books: RawLvcReader,
+}
+
+impl Node for RawReaderNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        Ok(Self { quotes: ctx.raw_lvc("Quotes"), books: ctx.raw_lvc("Books") })
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry.add_message::<QuoteMsg>().unwrap().add_message::<QuoteV2Msg>().unwrap();
     registry.add_message::<Flex<BookMsg>>().unwrap().add_message::<ThingMsg>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<ReaderNode>("Reader").unwrap();
-    registry.add_node::<CountNode>("Count").unwrap();
+    registry.add_node::<CountNode>("Count").unwrap().add_node::<RawReaderNode>("RawReader").unwrap();
     registry
 }
 
@@ -250,6 +264,59 @@ fn readers_on_other_threads() {
     assert!(outside.get(SymbolId(7)).is_none(), "never published");
     assert!(outside.get(SymbolId(100)).is_none(), "beyond the table");
     engine.stop().unwrap();
+}
+
+/// A reader of any type gets the version of the dispatchers, and the bytes of their records
+#[test]
+fn a_raw_reader() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let config = "
+symbols: [{ type: main, capacity: 8 }]
+nodes:
+  - { type: Feed, name: feed, thread: io, params: { quotes: 20 } }
+  - { type: RawReader, name: raw }
+  - { type: LVC, name: prices, params: { symbols: main, messages: [Quotes, Books] } }
+";
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    while engine.with_node("feed", |feed: &FeedNode| feed.sent.get()).unwrap() < 20 {
+        engine.poll();
+    }
+    let read = |reader: &RawLvcReader, symbol| {
+        let mut buffer = Vec::new();
+        let read = reader.read(SymbolId(symbol), &mut buffer);
+        read.map(|(version, record)| (version, record.bytes().len(), to_json(reader.info(), record.bytes())))
+    };
+    let (quotes, books) = engine
+        .with_node("raw", move |raw: &RawReaderNode| {
+            assert_eq!(
+                (raw.quotes.message(), raw.quotes.info().name, raw.quotes.info().version),
+                ("Quotes", "md.Quote", 2)
+            );
+            assert_eq!((raw.quotes.version(SymbolId(4)), raw.quotes.version(SymbolId(100))), (4, 0));
+            let quotes = [4, 7, 100].map(|symbol| read(&raw.quotes, symbol));
+            (quotes, read(&raw.books, 0))
+        })
+        .unwrap();
+    assert_eq!(quotes, [Some((4, 24, r#"{"seq":19,"bid":190,"ask":191}"#.into())), None, None]);
+    // A book every 10 quotes, with seq % 8 levels: compacted
+    let book = r#"{"seq":10,"levels":[{"price":0},{"price":1}]}"#;
+    assert_eq!(books, Some((2, 8 + 16 + 2 * 8, book.into())));
+    engine.stop().unwrap();
+}
+
+#[test]
+#[should_panic(expected = "node raw reads Quotes from an LVC before the engine started")]
+fn a_raw_read_before_the_start() {
+    let config = "
+symbols: [{ type: main, capacity: 8 }]
+nodes:
+  - { type: RawReader, name: raw }
+";
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    engine.with_node("raw", |raw: &RawReaderNode| raw.quotes.info()).unwrap();
 }
 
 /// Two threads publish the quotes: each writes them into the cells, with the lock of the cell, and a thread that gets

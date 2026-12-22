@@ -5,7 +5,7 @@
 //! - [`Node`], [`NodeContext`]: a part of an application, and how it gets its params, publishers and subscriptions
 //! - [`Engine`]: symbol tables, message names and nodes, and the phases of their start and stop
 //! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
-//! - [`LvcNode`], [`LvcReader`]: the latest message of each symbol, for nodes of any thread
+//! - [`LvcNode`], [`LvcReader`], [`RawLvcReader`]: the latest message of each symbol, for nodes of any thread
 //! - [`NodeRing`]: the messages of any names, from all threads, for one node
 //! - [`LatencyMonitor`], [`NodeContext::latency`]: latencies that nodes measure, logged or published every interval
 //! - [`MsgPrinter`]: logs messages in their text form
@@ -32,8 +32,8 @@ pub use disruptor::DisruptorNode;
 pub use engine::Engine;
 pub use error::EngineError;
 pub use latency::{LatencyConfig, LatencyMonitor, LatencyOptions};
-pub use lvc::{LvcNode, LvcReader};
-pub use node::{Node, NodeContext, NodeInfo, NodeResult};
+pub use lvc::{LvcNode, LvcReader, RawLvcReader};
+pub use node::{NamedPublisher, Node, NodeContext, NodeInfo, NodeResult};
 pub use printer::MsgPrinter;
 pub use registry::{Registry, RegistryError};
 pub use ring::{NodeRing, RingMessage, RingStart};

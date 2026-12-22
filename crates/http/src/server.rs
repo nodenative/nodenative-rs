@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
-use crate::plugin::{HttpPlugin, HttpPlugins, NODE_KEYS, PluginContext};
+use crate::plugin::{HttpPlugin, HttpPlugins, NODE_KEYS, PluginContext, Poller};
 use crate::request::{BoxError, Connection, Outcome, Request, Response, empty};
 use crate::routes::Routes;
 use crate::tls::{TlsFiles, server_config};
@@ -97,6 +97,8 @@ pub struct HttpServer {
     threads: usize,
     shared: Arc<Shared>,
     running: RefCell<Option<Running>>,
+    /// Of the plugins, on the node's thread
+    pollers: RefCell<Vec<Poller>>,
 }
 
 impl fmt::Debug for HttpServer {
@@ -149,6 +151,7 @@ impl HttpServer {
             }
         };
         let mut mounts = Vec::new();
+        let mut pollers = Vec::new();
         let mut challenges: Vec<String> = Vec::new();
         let entries = match params.get("plugins") {
             Some(Value { kind: Kind::List(items), .. }) => items.clone(),
@@ -156,7 +159,7 @@ impl HttpServer {
             None => Vec::new(),
         };
         for entry in &entries {
-            let (mount, plugin) = mount(ctx, plugins, entry)?;
+            let (mount, plugin) = mount(ctx, &mut pollers, plugins, entry)?;
             if let Some(challenge) = plugin.challenge().filter(|c| !c.is_empty() && !challenges.contains(c)) {
                 challenges.push(challenge);
             }
@@ -172,7 +175,16 @@ impl HttpServer {
             })?),
         };
         let shared = Shared { mounts, challenges, idle_timeout, response_timeout, max_body_size };
-        Ok(Self { listeners, threads, shared: Arc::new(shared), running: RefCell::new(None) })
+        if !pollers.is_empty() {
+            ctx.poll(Self::poll_plugins);
+        }
+        Ok(Self {
+            listeners,
+            threads,
+            shared: Arc::new(shared),
+            running: RefCell::new(None),
+            pollers: RefCell::new(pollers),
+        })
     }
 
     /// The addresses it listens on, in the order of `listeners`: a port 0 of the config is the port it got. Empty
@@ -226,12 +238,29 @@ impl HttpServer {
         Ok(())
     }
 
-    /// Stops accepting, lets the requests that run end (for [`STOP_GRACE`] at most), and stops the threads
+    /// What the plugins do on the node's thread
+    fn poll_plugins(&self) -> bool {
+        let mut any = false;
+        for poll in self.pollers.borrow().iter() {
+            any |= poll();
+        }
+        any
+    }
+
+    /// Stops accepting, lets the requests that run end (for [`STOP_GRACE`] at most), and stops the threads. The
+    /// plugins poll meanwhile: the requests may wait for them.
     fn close(&self) {
         let Some(Running { runtime, stop, done, .. }) = self.running.borrow_mut().take() else { return };
         let _ = stop.send(true);
+        let deadline = std::time::Instant::now() + STOP_GRACE;
+        let turn = if self.pollers.borrow().is_empty() { STOP_GRACE } else { Duration::from_millis(1) };
         // Every task has a sender: disconnected when they all ended
-        let _ = done.recv_timeout(STOP_GRACE);
+        while let Err(mpsc::RecvTimeoutError::Timeout) = done.recv_timeout(turn) {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            self.poll_plugins();
+        }
         // Doesn't wait, so it can't panic on a thread of another runtime
         runtime.shutdown_background();
     }
@@ -255,6 +284,8 @@ impl Node for HttpServer {
 
 impl Drop for HttpServer {
     fn drop(&mut self) {
+        // Without the engine, the plugins can't do their work: the requests that wait for them get their errors
+        self.pollers.get_mut().clear();
         self.close();
     }
 }
@@ -338,6 +369,7 @@ fn listener(entry: &Value) -> Result<Listener, ConfigError> {
 /// An entry of `plugins`: the plugin, created, at its path
 fn mount(
     ctx: &mut NodeContext<'_, HttpServer>,
+    pollers: &mut Vec<Poller>,
     plugins: &HttpPlugins,
     entry: &Value,
 ) -> NodeResult<(Mount, Arc<dyn HttpPlugin>)> {
@@ -380,7 +412,7 @@ fn mount(
             Err(error) => Box::new(entry.error(format!("plugin {plugin_type}: {error}"))),
         }
     };
-    let mut plugin_ctx = PluginContext::new(ctx, entry, plugins.formats());
+    let mut plugin_ctx = PluginContext::new(ctx, pollers, entry, plugins.formats());
     let plugin = match plugins.create(&plugin_type, &mut plugin_ctx) {
         Some(plugin) => plugin.map_err(failed)?,
         None => {

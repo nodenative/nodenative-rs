@@ -1,0 +1,333 @@
+//! The HTTP plugins of the engine's messages: MsgPublisher (JSON to messages) and Lvc (the latest messages as JSON)
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::fmt::{self, Write};
+use std::sync::{Arc, mpsc};
+
+use bytes::Bytes;
+use http::StatusCode;
+use nodenative_config::Kind;
+use nodenative_core::text::{JsonRecords, to_json, write_json_string};
+use nodenative_core::{PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
+use nodenative_engine::{NamedPublisher, NodeResult, RawLvcReader};
+use tokio::sync::oneshot;
+
+use crate::json::{entry, error, path_value, symbol_store};
+use crate::plugin::{HttpPlugin, PluginContext};
+use crate::request::{Request, Response, json};
+use crate::routes::Routes;
+
+/// The requests the node's thread takes in one turn, so that its other nodes get their turn
+const BATCH: usize = 64;
+
+/// What the node's thread answers: the number of messages published, or the status and the error
+type Published = Result<usize, (StatusCode, String)>;
+
+/// A request for the node's thread
+struct Job {
+    /// Index in the names of the node's thread
+    name: usize,
+    symbol: SymbolId,
+    body: Bytes,
+    answer: oneshot::Sender<Published>,
+}
+
+/// Publishes messages that requests bring as JSON.
+///
+/// ```yaml
+/// - type: MsgPublisher
+///   path: /publish
+///   symbols: main                  # optional: the symbol type of the paths
+///   messages:                      # the names it publishes, and their types
+///     Orders: trading.Order
+///     Book: { type: md.Book, capacities: [64, 256] }
+/// ```
+///
+/// `POST {path}/{message}`, or `{path}/{message}/{symbol}` with `symbols`: the body is the JSON of a message (its
+/// fields; those missing are 0), or an array of them. Every message is read before any is published. It answers 200
+/// `{"published":n}`; 400 for a body that isn't one, with the error; 404 for a name it doesn't publish, or an unknown
+/// symbol: it never adds one. The symbol is the name of a `MainSymbol` (`BRK%20B`), else the ID.
+///
+/// The messages are published on the node's thread: the threads of the server send it the requests, and the node's
+/// thread publishes them in the order they came. The nodes of other threads subscribe through a `Disruptor` node.
+pub struct MsgPublisher {
+    /// Index of each name on the node's thread
+    names: BTreeMap<String, usize>,
+    symbols: Option<Arc<SymbolStore>>,
+    jobs: mpsc::Sender<Job>,
+}
+
+impl fmt::Debug for MsgPublisher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MsgPublisher")
+            .field("names", &self.names.keys())
+            .field("symbols", &self.symbols)
+            .finish()
+    }
+}
+
+impl HttpPlugin for MsgPublisher {
+    fn new(ctx: &mut PluginContext<'_, '_>) -> NodeResult<Self> {
+        let entry = entry(ctx, "MsgPublisher", &["messages", "symbols"])?;
+        let Some(messages) = entry.get("messages") else {
+            let error = "MsgPublisher needs messages: the names it publishes and their types";
+            return Err(entry.error(error).into());
+        };
+        if matches!(&messages.kind, Kind::Map(entries) if entries.is_empty()) {
+            return Err(messages
+                .error("messages: give the names it publishes, e.g. Orders: trading.Order")
+                .into());
+        }
+        let symbols = entry.get("symbols").map(|value| symbol_store(ctx, value)).transpose()?;
+        let publishers = ctx.node().raw_publishers(messages)?;
+        let names = publishers.iter().enumerate().map(|(at, named)| (named.name.clone(), at)).collect();
+        let (jobs, receiver) = mpsc::channel();
+        let publishing = Publishing {
+            names: publishers,
+            jobs: receiver,
+            started: OnceCell::new(),
+            buffer: RefCell::default(),
+        };
+        ctx.poll(move || publishing.poll());
+        Ok(Self { names, symbols, jobs })
+    }
+
+    fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
+        let publish = {
+            let plugin = self.clone();
+            move |request: Request| {
+                let plugin = plugin.clone();
+                async move { plugin.publish(request).await }
+            }
+        };
+        routes.post("/:message", publish.clone())?;
+        if self.symbols.is_some() {
+            routes.post("/:message/:symbol", publish)?;
+        }
+        routes.get("/", |_| async { error(StatusCode::NOT_FOUND, "POST a message to its name") })?;
+        Ok(())
+    }
+}
+
+impl MsgPublisher {
+    /// Finds the name and the symbol here, and has the node's thread publish
+    async fn publish(&self, request: Request) -> Response {
+        let message = path_value(&request, "message");
+        let Some(&name) = self.names.get(&message) else {
+            return error(StatusCode::NOT_FOUND, &format!("no message {message} here"));
+        };
+        let symbol = match (&self.symbols, request.values().get("symbol")) {
+            (Some(store), Some(_)) => {
+                let text = path_value(&request, "symbol");
+                match store.find_text(&text) {
+                    Some(symbol) => symbol,
+                    None => return error(StatusCode::NOT_FOUND, &format!("unknown symbol {text}")),
+                }
+            }
+            _ => SymbolId::UNDEFINED,
+        };
+        let (answer, answered) = oneshot::channel();
+        let stops = || error(StatusCode::SERVICE_UNAVAILABLE, "the server stops");
+        if self.jobs.send(Job { name, symbol, body: request.body().clone(), answer }).is_err() {
+            return stops();
+        }
+        match answered.await {
+            Ok(Ok(count)) => json(StatusCode::OK, format!("{{\"published\":{count}}}\n")),
+            Ok(Err((status, message))) => error(status, &message),
+            Err(_) => stops(),
+        }
+    }
+}
+
+/// What publishes on the node's thread
+struct Publishing {
+    names: Vec<NamedPublisher>,
+    jobs: mpsc::Receiver<Job>,
+    /// The version and capacities of each name, from the start
+    started: OnceCell<Vec<(&'static RecordInfo, Vec<u32>, usize)>>,
+    /// The records of a request
+    buffer: RefCell<Vec<u64>>,
+}
+
+impl Publishing {
+    fn poll(&self) -> bool {
+        let mut any = false;
+        for _ in 0..BATCH {
+            let Ok(job) = self.jobs.try_recv() else { break };
+            // The client may be gone
+            let _ = job.answer.send(self.publish(job.name, job.symbol, &job.body));
+            any = true;
+        }
+        any
+    }
+
+    fn publish(&self, name: usize, symbol: SymbolId, body: &[u8]) -> Published {
+        let not_json = |why: &dyn fmt::Display| {
+            let message = format!("the body is the JSON of a message, or an array of them: {why}");
+            (StatusCode::BAD_REQUEST, message)
+        };
+        let text = std::str::from_utf8(body).map_err(|e| not_json(&e))?;
+        let records = JsonRecords::parse(text).map_err(|e| not_json(&e))?;
+        let started = self.started.get_or_init(|| {
+            let started = self.names.iter().map(|named| {
+                let (info, capacities) = (named.dispatcher.info(), named.dispatcher.capacities());
+                let size = info.required_size(&capacities).expect("the dispatcher checked the capacities");
+                (info, capacities, size)
+            });
+            started.collect()
+        });
+        let (info, capacities, size) = &started[name];
+        let mut buffer = self.buffer.borrow_mut();
+        buffer.clear();
+        buffer.resize(size / 8 * records.len(), 0);
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(buffer.as_mut_slice());
+        // Every message is read before any is published
+        for (i, record) in bytes.chunks_exact_mut(*size).enumerate() {
+            info.init_record(record, capacities);
+            records.read(i, info, record).map_err(|e| match records.is_array() {
+                true => (StatusCode::BAD_REQUEST, format!("[{i}] {e}")),
+                false => (StatusCode::BAD_REQUEST, e.to_string()),
+            })?;
+        }
+        let publisher = &self.names[name].publisher;
+        for (i, record) in bytes.chunks_exact(*size).enumerate() {
+            // SAFETY: a record of the dispatcher's version with its capacities (init_record), aligned to 8: the
+            // buffer is of u64, and size is a multiple of 8
+            let published = unsafe { publisher.publish(symbol, RawRecord::from(record)) };
+            match published {
+                Ok(()) => {}
+                Err(e @ PublishError::Invalid) => {
+                    return Err((StatusCode::BAD_REQUEST, format!("message {i}: {e}")));
+                }
+                Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("message {i}: {e}"))),
+            }
+        }
+        Ok(records.len())
+    }
+}
+
+/// The latest messages of `LVC` nodes as JSON.
+///
+/// ```yaml
+/// - { type: Lvc, path: /latest, messages: [Quotes], symbols: main }
+/// ```
+///
+/// `GET {path}/{message}/{symbol}`: `{"symbol":"AAPL","version":12,"message":{...}}`, the latest message of the
+/// symbol, 404 if none. `GET {path}/{message}`: an array of them, of every symbol with a message. The symbol is the name
+/// of a `MainSymbol`, else the ID. Every thread of the server reads the LVC.
+pub struct Lvc {
+    store: Arc<SymbolStore>,
+    readers: BTreeMap<String, RawLvcReader>,
+}
+
+impl fmt::Debug for Lvc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lvc").field("store", &self.store).field("messages", &self.readers.keys()).finish()
+    }
+}
+
+impl HttpPlugin for Lvc {
+    fn new(ctx: &mut PluginContext<'_, '_>) -> NodeResult<Self> {
+        let entry = entry(ctx, "Lvc", &["messages", "symbols"])?;
+        let names = match entry.get("messages").map(|value| &value.kind) {
+            Some(Kind::List(items)) if !items.is_empty() => items,
+            found => {
+                let at = entry.get("messages").filter(|_| found.is_some()).unwrap_or(&entry);
+                return Err(at.error("Lvc needs messages: a list of the names that LVC nodes keep").into());
+            }
+        };
+        let Some(symbols) = entry.get("symbols") else {
+            return Err(entry.error("Lvc needs symbols: the symbol type of the LVC nodes").into());
+        };
+        let store = symbol_store(ctx, symbols)?;
+        let mut readers = BTreeMap::new();
+        for value in names {
+            let name: String = value.to()?;
+            if readers.contains_key(&name) {
+                return Err(value.error(format!("the message {name} is there twice")).into());
+            }
+            let reader = ctx.node().raw_lvc(&name);
+            readers.insert(name, reader);
+        }
+        Ok(Self { store, readers })
+    }
+
+    fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
+        let plugin = self.clone();
+        routes.get("/:message/:symbol", move |request| {
+            let response = plugin.one(&request);
+            async move { response }
+        })?;
+        routes.get("/:message", move |request| {
+            let response = self.all(&request);
+            async move { response }
+        })?;
+        Ok(())
+    }
+}
+
+impl Lvc {
+    fn reader(&self, request: &Request) -> Result<&RawLvcReader, Response> {
+        let message = path_value(request, "message");
+        self.readers
+            .get(&message)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, &format!("no message {message} here")))
+    }
+
+    /// The latest message of a symbol
+    fn one(&self, request: &Request) -> Response {
+        let reader = match self.reader(request) {
+            Ok(reader) => reader,
+            Err(response) => return response,
+        };
+        let text = path_value(request, "symbol");
+        let mut body = String::new();
+        let mut buffer = Vec::new();
+        match self.store.find_text(&text) {
+            Some(symbol) if self.append(&mut body, reader, symbol, &mut buffer) => {
+                body.push('\n');
+                json(StatusCode::OK, body)
+            }
+            _ => error(StatusCode::NOT_FOUND, &format!("no message {} of {text}", reader.message())),
+        }
+    }
+
+    /// The latest message of every symbol that has one
+    fn all(&self, request: &Request) -> Response {
+        let reader = match self.reader(request) {
+            Ok(reader) => reader,
+            Err(response) => return response,
+        };
+        let mut body = String::from("[");
+        let mut buffer = Vec::new();
+        for id in 0..self.store.len() {
+            let before = body.len();
+            if before > 1 {
+                body.push(',');
+            }
+            if !self.append(&mut body, reader, SymbolId(id), &mut buffer) {
+                body.truncate(before);
+            }
+        }
+        body.push_str("]\n");
+        json(StatusCode::OK, body)
+    }
+
+    /// `{"symbol":...,"version":...,"message":...}`, false if the symbol has no message
+    fn append(
+        &self,
+        out: &mut String,
+        reader: &RawLvcReader,
+        symbol: SymbolId,
+        buffer: &mut Vec<u64>,
+    ) -> bool {
+        let Some((version, record)) = reader.read(symbol, buffer) else { return false };
+        out.push_str("{\"symbol\":");
+        write_json_string(out, &self.store.text(symbol));
+        let _ = write!(out, ",\"version\":{version},\"message\":");
+        out.push_str(&to_json(reader.info(), record.bytes()));
+        out.push('}');
+        true
+    }
+}

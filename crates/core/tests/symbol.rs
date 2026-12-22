@@ -114,6 +114,61 @@ fn main_symbol() {
     assert_eq!(MainSymbol::INFO.id, RecordId::of("main"));
 }
 
+/// The text of a symbol, e.g. in a URL: its name where MainSymbol tells symbols apart, else its ID
+#[test]
+fn symbols_by_text() {
+    let main = table::<MainSymbol>(4, &[]);
+    for text in ["AAPL", "BRK B"] {
+        main.get_index(&name(text)).unwrap();
+    }
+    let store = main.store();
+    assert_eq!(store.find_text("BRK B"), Some(SymbolId(1)));
+    assert_eq!(
+        (store.find_text("IBM"), store.find_text("0"), store.find_text(&"x".repeat(65))),
+        (None, None, None)
+    );
+    assert_eq!((store.text(SymbolId(1)).as_str(), store.text(SymbolId(2)).as_str()), ("BRK B", "2"));
+
+    // A derived type: by the name of its MainSymbol, whatever its other fields
+    let stocks = table::<Flex<StockSym>>(4, &[2]);
+    stocks.get_index(&stock("AAPL", 840)).unwrap();
+    let msft = stocks.get_index(&stock("MSFT", 840)).unwrap();
+    assert_eq!((stocks.store().find_text("MSFT"), stocks.store().text(msft).as_str()), (Some(msft), "MSFT"));
+    let mut key = vec![0u64; stocks.store().slot_size() / 8];
+    let other = stock("MSFT", 1);
+    bytemuck::cast_slice_mut::<u64, u8>(&mut key)[..size_of::<StockSym>()]
+        .copy_from_slice(bytemuck::bytes_of(&other));
+    assert_eq!(stocks.store().find_record(bytemuck::cast_slice(&key)), Some(msft));
+    let ibm = stock("IBM", 840);
+    bytemuck::cast_slice_mut::<u64, u8>(&mut key)[..size_of::<StockSym>()]
+        .copy_from_slice(bytemuck::bytes_of(&ibm));
+    assert_eq!(stocks.store().find_record(bytemuck::cast_slice(&key)), None);
+
+    // Its own identity, or no MainSymbol: the ID
+    let tickers = table::<TickerSym>(4, &[]);
+    tickers.get_index(&TickerSym { h: name("AAPL"), exchange: 1 }).unwrap();
+    let store = tickers.store();
+    assert_eq!(
+        (store.find_text("0"), store.find_text("1"), store.find_text("AAPL")),
+        (Some(SymbolId(0)), None, None)
+    );
+    assert_eq!(
+        (store.find_text(""), store.find_text("+0"), store.find_text("00")),
+        (None, None, Some(SymbolId(0)))
+    );
+    assert_eq!(store.text(SymbolId(0)), "0");
+    let venues = table::<VenueSym>(4, &[]);
+    venues.get_index(&VenueSym { mic: *b"XNYS\0\0\0\0" }).unwrap();
+    assert_eq!(
+        (venues.store().find_text("0"), venues.store().text(SymbolId(0)).as_str()),
+        (Some(SymbolId(0)), "0")
+    );
+    assert_eq!(
+        venues.store().find_record(bytemuck::bytes_of(&VenueSym { mic: *b"XNYS\0\0\0\0" })),
+        Some(SymbolId(0))
+    );
+}
+
 #[test]
 fn arrays() {
     let stocks = table::<Flex<StockSym>>(10, &[100]);

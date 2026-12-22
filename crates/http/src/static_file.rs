@@ -13,6 +13,7 @@ use nodenative_config::{ConfigError, Value, duration};
 use nodenative_engine::NodeResult;
 use serde::Deserialize;
 
+use crate::json::percent_decode;
 use crate::plugin::{HttpPlugin, PluginContext};
 use crate::request::{Body, Outcome, Request, Response, body};
 use crate::routes::Routes;
@@ -330,24 +331,6 @@ fn accepts(accept_encoding: &str, coding: &str) -> bool {
     })
 }
 
-/// A path with its `%XX` decoded, `None` if an escape is wrong or the bytes are not UTF-8
-fn percent_decode(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            decoded.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            decoded.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,15 +362,5 @@ mod tests {
         assert!(!accepts("gzip", "br"));
         assert!(!accepts("", "br"));
         assert!(!accepts("brotli", "br"));
-    }
-
-    #[test]
-    fn decoded_paths() {
-        assert_eq!(percent_decode("/a%20b.txt").as_deref(), Some("/a b.txt"));
-        assert_eq!(percent_decode("/%2e%2E/x").as_deref(), Some("/../x"));
-        assert_eq!(percent_decode("/%C3%A9").as_deref(), Some("/é"));
-        assert_eq!(percent_decode("/%zz"), None);
-        assert_eq!(percent_decode("/%2"), None);
-        assert_eq!(percent_decode("/%ff"), None);
     }
 }
