@@ -64,8 +64,8 @@ the threads.
   definition, e.g. `detail::alignedBytes` is in `src/util/SpscRing.cpp`.
 - Same cases, sizes and harness in both languages. Never a `%` in the loop of a harness: a division costs more than
   what is measured. Find the next index with a compare.
-- The C++ Disruptor uses its `SpscRing` for one publisher and one subscriber, not its slots: build `bench/cpp/ring.cpp`
-  with `-DNN_RING_SLOTS` to compare the same design (`bench/README.md`). Check what C++ really runs in each case.
+- Since nodenative PR 40 the C++ Disruptor uses its slots for one publisher and one subscriber, as Rust;
+  `-DNNATIVE_DISRUPTOR_SPSC=1` builds its `SpscRing` (`bench/README.md`). Check what C++ really runs in each case.
 - When Rust is slower, look at the code first: `#[unsafe(no_mangle)] #[inline(never)]` probe in the bench, then
   `cargo rustc --release -p <crate> --bench <b> -- --emit asm` into a scratch `CARGO_TARGET_DIR`. Found so far: a
   `%` by a runtime value, bounds checks of slices in a hot loop, a function that didn't inline, a copy loop over

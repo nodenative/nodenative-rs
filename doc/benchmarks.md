@@ -15,7 +15,8 @@ here:
   symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
-- [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor node
+- [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
+  ConflatedDisruptor node
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 - [Run them](#run-them)
 
@@ -127,12 +128,16 @@ out. The other rounds differ by about 10%. Raw results:
 
 ### What it says
 
-**One publisher and one subscriber: the C++ engine doesn't use its Disruptor.** For one publisher and one subscriber,
-C++ `Disruptor::start()` picks its `SpscRing`, a ring of bytes with a head and a tail, and that ring is what the table
-measures there. Forced to use its slots (`start(memory)`, in a copy of the benchmark), the C++ Disruptor takes about 18
+**One publisher and one subscriber: the C++ engine of this run didn't use its Disruptor.** For one publisher and one
+subscriber, C++ `Disruptor::start()` picked its `SpscRing`, a ring of bytes with a head and a tail, and that ring is what
+the table measures there. Forced to use its slots (`start(memory)`, in a copy of the benchmark), the C++ Disruptor takes about 18
 ns for 1→1 and 140 ns for the round trip: the slots are faster than the SpscRing, in C++ too. The ring of bytes moves
 two counters between the cores, which share the cache line of each; a slot carries its own sequence, so the subscriber
-reads the frame and the proof that it is there in one line. That is why this crate has no SpscRing.
+reads the frame and the proof that it is there in one line. That is why this crate has no SpscRing. nodenative PR 40
+made C++ take its slots in that case too; built with `-DNNATIVE_DISRUPTOR_SPSC=ON`, it takes the `SpscRing`, to measure
+it. Both builds after it, in turns, 2 rounds at load 5 (indicative): 16 ns for 1→1 and 139 to 153 ns for the round trip
+with the slots, 42 to 43 and 231 to 244 with the `SpscRing`
+([2026-12-23-i9-9980HK-ring-cpp-spsc.txt](../bench/results/2026-12-23-i9-9980HK-ring-cpp-spsc.txt)).
 
 **Several threads: the same design, close times.** Rust is 10 to 25% faster with 3 subscribers or 3 publishers. Both
 cache the position of the slowest subscriber, and publishers of several threads claim with a compare-and-swap.
@@ -645,11 +650,11 @@ in both: the laptop's interrupts. The ConflatedDisruptor cases came later: [Conf
 **On one thread, both engines are a function call.** 38 ns is mostly the clock read in the handler: the dispatcher of
 each language takes 5 to 6 ns a message, as the throughput shows, and as the [dispatcher](#dispatcher) bench measured.
 
-**Between threads, Rust takes half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node uses
-its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in both languages.
-The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in Rust. A change of
-nodenative in progress on 2026-12-23 takes the slots in that case too: its Disruptor then took 114 ns, Rust 121, in
-the run of [ConflatedDisruptor](#conflateddisruptor). This table gets the new C++ once it is merged.
+**Between threads, Rust took half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node of
+this run used its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in
+both languages. The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in
+Rust. nodenative PR 40 takes the slots in that case too: its Disruptor then took 114 ns, Rust 121, in the run of
+[ConflatedDisruptor](#conflateddisruptor). This table gets it at its next run.
 
 **A thread that sleeps when idle: two designs.** The C++ reader runs a libuv loop: when its ring is empty, it waits in
 the kernel, and the publisher wakes it up, about 13 µs a message here. A Rust thread with `wait: sleep` spins first,
@@ -701,8 +706,8 @@ latency, the reader gets every message; in the throughput, it skips those that a
 
 Median of 5 rounds, as above, 2026-12-23 11:14, at a load of 2.5 to 2.9:
 [results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-2.tsv). C++ is an `engine_benchmark` of 10:42, built
-from changes of nodenative in progress on `e045aad`: its Disruptor takes the ring of slots for one publisher and one
-subscriber, and its bench waits for the highest seq received (below). The p50 of the spinning readers move by up to 20%
+from changes of nodenative on `e045aad` that became its PR 40: its Disruptor takes the ring of slots for one publisher
+and one subscriber, and its bench waits for the highest seq received (below). The p50 of the spinning readers move by up to 20%
 from a round to the next (172 to 208 ns in Rust, 240 to 275 in C++); the throughput twice as much in a round of each
 (130 and 142 ns once): noise.
 
@@ -722,7 +727,7 @@ some runs. Not measured.
 Through a ConflatedDisruptor, an older message of another symbol may come after it: a key queued before that of the
 last message's cell, whose cell got the last message later. The bench then spun forever, once in about eight runs
 ([the run that stopped](../bench/results/2026-12-23-i9-9980HK-engine-conflated-sleep.txt)). It now waits for the
-highest seq received, as the C++ bench in progress does; 15 runs since, none stopped. The node is right: it promises
+highest seq received, as the C++ bench does since nodenative PR 40; 15 runs since, none stopped. The node is right: it promises
 the order of the messages of a symbol, not across symbols ([threads](threads.md#conflateddisruptor-node)).
 
 ## Tokio

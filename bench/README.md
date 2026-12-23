@@ -41,15 +41,18 @@ prints the median of the rounds. It needs the sources of nodenative in `../noden
 headers of OpenSSL (`OPENSSL_ROOT_DIR=folder` if it doesn't find them). It refuses to run when the load of the machine
 is above 3; `FORCE=1` runs anyway.
 
-The C++ Disruptor uses its `SpscRing` for one publisher and one subscriber. `-DNN_RING_SLOTS` makes it use its ring of
-slots, as Rust always does:
+Since nodenative PR 40, the C++ Disruptor uses its ring of slots for one publisher and one subscriber too, as Rust
+always does. `-DNNATIVE_DISRUPTOR_SPSC=1` makes it take its `SpscRing` there, the design that the
+[Rings](../doc/benchmarks.md#rings) table measured:
 
 ```bash
 cpp=../nodenative
-c++ -std=c++23 -O2 -DNDEBUG -DNN_RING_SLOTS -DQUILL_DISABLE_NON_PREFIXED_MACROS -I$cpp/include \
-  -I$cpp/deps/quill/include bench/cpp/ring.cpp $cpp/src/util/{Disruptor,Endpoints,SpscRing}.cpp -o /tmp/ring-slots
-/tmp/ring-slots
+c++ -std=c++23 -O2 -DNDEBUG -DNNATIVE_DISRUPTOR_SPSC=1 -DQUILL_DISABLE_NON_PREFIXED_MACROS -I$cpp/include \
+  -I$cpp/deps/quill/include bench/cpp/ring.cpp $cpp/src/util/{Disruptor,Endpoints,SpscRing}.cpp -o /tmp/ring-spsc
+/tmp/ring-spsc
 ```
+
+With a nodenative before PR 40, `-DNN_RING_SLOTS` makes `ring.cpp` take the slots instead.
 
 The relay and the HTTP round trip run a server in turns: a Rust engine, and the C++ sample engine of a build of
 nodenative when `NODENATIVE_CPP_ENGINE` names it (Rust only without it):
@@ -146,3 +149,4 @@ empty cell: the section of the doc says it.
 | [2026-12-23-i9-9980HK-engine-conflated-repeat.txt](results/2026-12-23-i9-9980HK-engine-conflated-repeat.txt) | 2026-12-23 11:14 | | 2.9 | `CASE=ConflatedDisruptor`, 15 times, after the fix: none stopped, and the two speeds of the sleeping reader. |
 | [2026-12-23-i9-9980HK-engine-conflated-2.tsv](results/2026-12-23-i9-9980HK-engine-conflated-2.tsv) | 2026-12-23 11:14 | an `engine_benchmark` of 10:42, built from changes in progress on `e045aad`, copied before the run | 2.9, then 2.5 ([log](results/2026-12-23-i9-9980HK-engine-conflated-2.log)) | [ConflatedDisruptor](../doc/benchmarks.md#conflateddisruptor): `engine.sh 5` after the fix, the numbers of the tables. |
 | [2026-12-23-i9-9980HK-run-them.txt](results/2026-12-23-i9-9980HK-run-them.txt) | 2026-12-23 11:59 to 12:16 | `40177ff`; copies of its `engine_sample` of 2026-12-22 20:36 and `engine_benchmark` of 11:40 | 9.6, then 1.8 to 6: indicative | each command of [Run them](../doc/benchmarks.md#run-them) once, with 1 round or 10000 messages where a script takes a count, to check that it runs: all did |
+| [2026-12-23-i9-9980HK-ring-cpp-spsc.txt](results/2026-12-23-i9-9980HK-ring-cpp-spsc.txt) | 2026-12-23 13:19 | `40177ff`, after its PR 40 | 5.2 to 5.4: indicative | the C++ ring with `-DNNATIVE_DISRUPTOR_SPSC=1` and without, in turns, to check the command of [Run them](#run-them): 1→1 42 to 43 ns with the `SpscRing`, 16 with the slots |

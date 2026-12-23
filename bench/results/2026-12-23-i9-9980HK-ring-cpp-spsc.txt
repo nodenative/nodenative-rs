@@ -1,0 +1,33 @@
+# bench/cpp/ring.cpp against nodenative 40177ff (after its PR 40), -O2: built with -DNNATIVE_DISRUPTOR_SPSC=1 (spsc) and
+# without (default, the slots), in turns, 2 rounds, to check the command of bench/README.md. Columns: case, fastest,
+# median, p99, ns. Load about 5: indicative.
+# load before: 5.18 3.59 2.55 at 13:19
+## spsc, round 1
+publish and poll on 1 thread, 1 by 1	9.51	10.23	14.81
+publish and poll on 1 thread, 100 by 100	8.38	9.21	14.08
+round trip between 2 threads	205.29	243.53	309.86
+1 publisher, 1 subscriber	34.56	42.35	50.71
+1 publisher, 3 subscribers	25.72	29.00	41.46
+3 publishers, 1 subscriber	68.08	75.72	82.11
+## default, round 1
+publish and poll on 1 thread, 1 by 1	10.36	11.80	18.49
+publish and poll on 1 thread, 100 by 100	9.01	10.20	13.24
+round trip between 2 threads	129.88	153.04	207.82
+1 publisher, 1 subscriber	12.11	16.29	28.52
+1 publisher, 3 subscribers	24.18	30.37	41.49
+3 publishers, 1 subscriber	59.39	67.05	79.24
+## spsc, round 2
+publish and poll on 1 thread, 1 by 1	9.77	10.73	12.66
+publish and poll on 1 thread, 100 by 100	8.17	9.17	10.84
+round trip between 2 threads	211.14	231.06	338.70
+1 publisher, 1 subscriber	33.20	43.37	56.13
+1 publisher, 3 subscribers	21.98	29.92	39.86
+3 publishers, 1 subscriber	60.11	66.01	75.17
+## default, round 2
+publish and poll on 1 thread, 1 by 1	9.77	11.98	12.84
+publish and poll on 1 thread, 100 by 100	8.55	9.84	10.49
+round trip between 2 threads	122.16	139.02	227.10
+1 publisher, 1 subscriber	11.95	16.08	24.58
+1 publisher, 3 subscribers	23.72	30.06	37.02
+3 publishers, 1 subscriber	65.24	71.67	77.93
+# load after: 5.41 3.85 2.70 at 13:20
