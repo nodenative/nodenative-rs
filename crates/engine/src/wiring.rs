@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 use nodenative_channel as channel;
 use nodenative_core::{RecordInfo, SymbolId};
 use tracing::{info, warn};
 
+use crate::conflated;
 use crate::engine::Engine;
 use crate::error::EngineError;
 use crate::local::Output;
@@ -148,6 +150,9 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
     let from = unique(carried.iter().flat_map(|graph| senders(graph, at)).collect());
     let to = carried.iter().flat_map(|graph| &graph.through);
     let to = unique(to.filter(|(_, through)| **through == at).map(|(to, _)| *to).collect());
+    if let Some((keys_per_name, copies)) = engine.disruptors[at].conflation() {
+        return connect_conflated(engine, at, &carried, &from, &to, keys_per_name, copies);
+    }
     if let Some(both) = from.iter().find(|thread| to.contains(thread)) {
         let reason = format!(
             "the thread {} publishes into it and receives from it: when the ring is full, it would wait for itself. \
@@ -204,6 +209,109 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
         let name = engine.disruptors[at].name().to_string();
         engine.call(thread, move |local| local.add_input(&name, subscriber, messages, batch))??;
     }
+    Ok(())
+}
+
+/// Creates the cells and the rings of keys of a ConflatedDisruptor, and gives their ends to the threads. A thread may
+/// publish into it and receive from it: a ring of keys never fills, so it never waits for itself.
+fn connect_conflated(
+    engine: &mut Engine,
+    at: usize,
+    carried: &[&Graph],
+    from: &[usize],
+    to: &[usize],
+    keys_per_name: u64,
+    copies: usize,
+) -> Result<(), EngineError> {
+    let error = |engine: &Engine, reason: String| EngineError::Disruptor {
+        disruptor: engine.disruptors[at].name().into(),
+        reason,
+    };
+    let keys = keys_per_name * carried.len() as u64;
+    let slots = conflated::ring_slots(keys).map_err(|reason| error(engine, reason))?;
+    // The cells of each name, with a writer for each thread that publishes it
+    let mut caches = Vec::new();
+    let mut writers = Vec::new();
+    for graph in carried {
+        let largest = graph.info.required_size(&graph.capacities);
+        let largest = largest.expect("Local::message() checked the capacities, and the sizes are below 4 GB");
+        let publishing: Vec<usize> = senders(graph, at).collect();
+        let made = channel::LastValueCache::new(
+            keys_per_name as usize,
+            size_of::<SymbolId>() + largest,
+            copies,
+            publishing.len(),
+        );
+        let (cache, made) = match made {
+            Ok(made) => made,
+            Err(e) => return Err(error(engine, format!("message {}: {e}", graph.name))),
+        };
+        caches.push(cache);
+        writers.push(publishing.into_iter().zip(made).collect::<Vec<_>>());
+    }
+    // A ring of keys for each thread that receives, with a publisher for each thread that publishes a name it gets
+    let gets = |graph: &Graph, thread: usize| graph.through.get(&thread) == Some(&at);
+    let mut rings: BTreeMap<usize, Vec<channel::Publisher>> = BTreeMap::new();
+    let mut targets: BTreeMap<(usize, usize), Vec<conflated::Target>> = BTreeMap::new();
+    for &thread in to {
+        let queued: Arc<[AtomicU8]> = (0..keys).map(|_| AtomicU8::new(0)).collect();
+        let names = carried.iter().enumerate().filter(|(_, graph)| gets(graph, thread));
+        let publishing =
+            names.clone().flat_map(|(_, graph)| senders(graph, at)).filter(|&from| from != thread);
+        let publishing = unique(publishing.collect());
+        let builder = channel::Disruptor::builder(slots, size_of::<u64>());
+        let builder =
+            publishing.iter().fold(builder, |builder, &from| builder.publisher(engine.thread_name(from)));
+        let built = builder.subscriber(engine.thread_name(thread)).build();
+        let (_, publishers, mut subscribers) = match built {
+            Ok(built) => built,
+            Err(e) => return Err(error(engine, e.to_string())),
+        };
+        for (&from, publisher) in publishing.iter().zip(publishers) {
+            let ring = rings.entry(from).or_default();
+            ring.push(publisher);
+            let sent = names.clone().filter(|(_, graph)| senders(graph, at).any(|known| known == from));
+            for (index, _) in sent {
+                let target = conflated::Target { queued: queued.clone(), ring: ring.len() - 1 };
+                targets.entry((index, from)).or_default().push(target);
+            }
+        }
+        let sources = carried
+            .iter()
+            .zip(&caches)
+            .map(|(graph, cache)| gets(graph, thread).then(|| (graph.name.clone(), cache.clone())));
+        let sources = sources.collect();
+        let (name, keys) = (engine.disruptors[at].name().to_string(), subscribers.remove(0));
+        engine.call(thread, move |local| {
+            local.add_conflated_input(&name, keys, sources, queued, keys_per_name)
+        })??;
+    }
+    let mut outputs: BTreeMap<usize, Vec<conflated::Output>> = BTreeMap::new();
+    for (index, (graph, writers)) in carried.iter().zip(writers).enumerate() {
+        for (from, writer) in writers {
+            let targets = targets.remove(&(index, from)).unwrap_or_default();
+            let output = conflated::Output {
+                name: graph.name.clone(),
+                index: index as u32,
+                writer,
+                keys_per_name,
+                targets,
+            };
+            outputs.entry(from).or_default().push(output);
+        }
+    }
+    for (from, outputs) in outputs {
+        let rings = rings.remove(&from).unwrap_or_default();
+        let name = engine.disruptors[at].name().to_string();
+        engine.call(from, move |local| local.add_conflated_output(&name, rings, outputs))??;
+    }
+    let names = |engine: &Engine, threads: &[usize]| -> Vec<String> {
+        threads.iter().map(|&thread| engine.thread_name(thread).into()).collect()
+    };
+    let (from_names, to_names) = (names(engine, from), names(engine, to));
+    let messages = carried.iter().map(|graph| graph.name.clone()).collect();
+    engine.disruptors[at].conflated(messages, caches, from_names, to_names, slots);
+    info!("{}", engine.disruptors[at]);
     Ok(())
 }
 

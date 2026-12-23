@@ -1,0 +1,11 @@
+# CASE=ConflatedDisruptor target/release/build/nodenative/41e783368d1172a7/out/engine-41e783368d1172a7 10000, load before: 4.70 6.61 6.24
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              205      256      284     1439
+ConflatedDisruptor, reader thread sleep             305      346      362    22145
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             78.1     78.1     12.8     98.9%
+ConflatedDisruptor, reader thread sleep            65.8     65.8     15.2     95.6%
+# load after: 4.70 6.61 6.24

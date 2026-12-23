@@ -13,6 +13,7 @@
 //! - [`run`]: the `main()` of an application (feature `runner`)
 
 mod configure;
+mod conflated;
 mod disruptor;
 mod engine;
 mod error;

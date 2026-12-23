@@ -1,0 +1,77 @@
+# CASE=ConflatedDisruptor target/release/build/nodenative/41e783368d1172a7/out/engine-41e783368d1172a7 100000, 15 times, each with an alarm of 60 s, after the fix of wait_for(); load before: { 2.91 3.67 4.53 }
+run 1: ConflatedDisruptor, reader thread spin              178      291    17646    29931
+run 1: ConflatedDisruptor, reader thread sleep             357      464    21733    32709
+run 1: ConflatedDisruptor, reader thread spin             76.4     76.4     13.1     98.4%
+run 1: ConflatedDisruptor, reader thread sleep            74.9     74.9     13.3     98.6%
+run 1: done
+run 2: ConflatedDisruptor, reader thread spin              192      266      340    41225
+run 2: ConflatedDisruptor, reader thread sleep             220      355     2460    40988
+run 2: ConflatedDisruptor, reader thread spin             73.0     73.0     13.7     98.4%
+run 2: ConflatedDisruptor, reader thread sleep            78.9     78.9     12.7     99.0%
+run 2: done
+run 3: ConflatedDisruptor, reader thread spin              178      258      299    50046
+run 3: ConflatedDisruptor, reader thread sleep             348      408    16550    44057
+run 3: ConflatedDisruptor, reader thread spin             72.3     72.3     13.8     97.5%
+run 3: ConflatedDisruptor, reader thread sleep            86.7     86.7     11.5     98.2%
+run 3: done
+run 4: ConflatedDisruptor, reader thread spin              214      306     2781    68187
+run 4: ConflatedDisruptor, reader thread sleep             327      382    16447    42339
+run 4: ConflatedDisruptor, reader thread spin             74.2     74.2     13.5     99.2%
+run 4: ConflatedDisruptor, reader thread sleep            68.2     68.2     14.7     98.7%
+run 4: done
+run 5: ConflatedDisruptor, reader thread spin              160      229    14795    31750
+run 5: ConflatedDisruptor, reader thread sleep             163      344    16809    30265
+run 5: ConflatedDisruptor, reader thread spin             76.1     76.1     13.1     98.3%
+run 5: ConflatedDisruptor, reader thread sleep            70.6     70.6     14.2     82.0%
+run 5: done
+run 6: ConflatedDisruptor, reader thread spin              177      225      256    33526
+run 6: ConflatedDisruptor, reader thread sleep             332      383    20024    72745
+run 6: ConflatedDisruptor, reader thread spin             69.4     69.4     14.4     95.3%
+run 6: ConflatedDisruptor, reader thread sleep            73.9     73.9     13.5     98.1%
+run 6: done
+run 7: ConflatedDisruptor, reader thread spin              172      217      329    68185
+run 7: ConflatedDisruptor, reader thread sleep             322      368    14473    33107
+run 7: ConflatedDisruptor, reader thread spin             73.5     73.5     13.6     98.9%
+run 7: ConflatedDisruptor, reader thread sleep            68.6     68.6     14.6     96.2%
+run 7: done
+run 8: ConflatedDisruptor, reader thread spin              192      322    23062    57622
+run 8: ConflatedDisruptor, reader thread sleep             193      400    19576    33315
+run 8: ConflatedDisruptor, reader thread spin             78.3     78.3     12.8     97.6%
+run 8: ConflatedDisruptor, reader thread sleep            77.4     77.4     12.9     97.5%
+run 8: done
+run 9: ConflatedDisruptor, reader thread spin              250      329    17269    88077
+run 9: ConflatedDisruptor, reader thread sleep             196      401    22112    53627
+run 9: ConflatedDisruptor, reader thread spin             79.2     79.2     12.6     98.8%
+run 9: ConflatedDisruptor, reader thread sleep            66.3     66.3     15.1     78.9%
+run 9: done
+run 10: ConflatedDisruptor, reader thread spin              184      274    20332    29822
+run 10: ConflatedDisruptor, reader thread sleep             299      374    21353    71160
+run 10: ConflatedDisruptor, reader thread spin            107.7    107.7      9.3     97.6%
+run 10: ConflatedDisruptor, reader thread sleep            86.6     86.6     11.5     97.3%
+run 10: done
+run 11: ConflatedDisruptor, reader thread spin              167      244      289    63628
+run 11: ConflatedDisruptor, reader thread sleep             318      373    16084    34208
+run 11: ConflatedDisruptor, reader thread spin             78.6     78.6     12.7     99.0%
+run 11: ConflatedDisruptor, reader thread sleep            68.6     68.6     14.6     99.4%
+run 11: done
+run 12: ConflatedDisruptor, reader thread spin              174      252    14790    30695
+run 12: ConflatedDisruptor, reader thread sleep             304      373    19293    55464
+run 12: ConflatedDisruptor, reader thread spin             78.6     78.6     12.7     96.3%
+run 12: ConflatedDisruptor, reader thread sleep            70.1     70.1     14.3     98.5%
+run 12: done
+run 13: ConflatedDisruptor, reader thread spin              175      229     1151    32525
+run 13: ConflatedDisruptor, reader thread sleep             168      357     3237    60897
+run 13: ConflatedDisruptor, reader thread spin             71.2     71.2     14.1     99.8%
+run 13: ConflatedDisruptor, reader thread sleep            97.8     97.8     10.2     98.9%
+run 13: done
+run 14: ConflatedDisruptor, reader thread spin              164      242    18680    35189
+run 14: ConflatedDisruptor, reader thread sleep             169      351      435    49250
+run 14: ConflatedDisruptor, reader thread spin             71.0     71.0     14.1     96.6%
+run 14: ConflatedDisruptor, reader thread sleep            88.3     88.3     11.3     94.8%
+run 14: done
+run 15: ConflatedDisruptor, reader thread spin              173      263    17397    36398
+run 15: ConflatedDisruptor, reader thread sleep             221      383     1540    61898
+run 15: ConflatedDisruptor, reader thread spin             69.9     69.9     14.3     96.6%
+run 15: ConflatedDisruptor, reader thread sleep            68.8     68.8     14.5     97.9%
+run 15: done
+# load after: { 2.91 3.66 4.52 }

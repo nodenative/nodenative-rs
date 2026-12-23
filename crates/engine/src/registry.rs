@@ -117,7 +117,7 @@ impl Registry {
         name: &str,
         new: impl Fn(&mut NodeContext<'_, N>) -> NodeResult<N> + Send + Sync + 'static,
     ) -> Result<&mut Self, RegistryError> {
-        if [disruptor::TYPE, disruptor::THROTTLE, lvc::TYPE].contains(&name) {
+        if disruptor::is_disruptor(name) || name == lvc::TYPE {
             return Err(RegistryError(format!("node {name} is a type of nodenative")));
         }
         if self.nodes.contains_key(name) {

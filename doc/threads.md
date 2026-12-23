@@ -138,6 +138,52 @@ nodes:
 log line: `throttle disruptor slow (main, 4 symbols): messages Ticks every 100ns, Trades every 1us; from io; to engine;
 64 slots of 32 bytes` (from `crates/engine/tests/throttle.rs`).
 
+### ConflatedDisruptor node
+
+It gives each thread the latest message of each message name and symbol: when a newer message replaces one that a
+thread didn't take yet, the thread gets only the newer one. It never waits, however slow a thread is.
+
+```yaml
+symbols: [{ type: main, capacity: 1000 }]
+nodes:
+  - { type: Feed, thread: io }
+  - { type: Chart }
+  - type: ConflatedDisruptor
+    name: prices
+    params:
+      symbols: main
+      messages: [Quotes, '/Book.*/']
+      copies: 2
+```
+
+| Param | |
+|---|---|
+| `symbols` | the symbol type: a cell for each symbol of its table, and one that the symbols outside it share; at most 2^30 |
+| `messages` | as for a Disruptor node |
+| `copies` | copies of each cell, 1 to 4 (default 2), as in an [LVC node](lvc.md) |
+| `threads` | as for a Disruptor node |
+
+- The latest message of each name and symbol is in a cell of a last value cache of the
+  [channel](../crates/channel) crate, after its `SymbolId`, with its arrays compacted.
+- Each thread that receives has a ring of keys (name, cell), and a flag for each key. A publisher writes the cell,
+  then, for each thread that receives the name, sets the flag, and queues the key only if the flag was not set. A key is
+  at most once in a ring, so a ring never fills.
+- The thread takes a key, clears its flag, reads the cell, and publishes the message to its nodes, unless it published
+  that version already. So a thread never gets a message twice, and the messages of a symbol never go back.
+- Keys come in the order in which their cells got a message that the thread hadn't taken yet. So the messages of a
+  symbol never go back, but across symbols an older message may come after a newer one: its key was queued first, and
+  the cell of the newer one got it later.
+- Nodes on the publisher's thread get every message, as for the other Disruptor nodes.
+- A thread may publish a name into it and receive the name from it: it never waits.
+- Several threads may publish a name: each writes the cells under the lock of the cell. With one, the cells are not
+  locked.
+- The messages need no `time` field. There is no `capacity` (a ring holds every key, and a batch more) and no
+  `fullDisruptorReport` (it is never full).
+
+`engine.disruptor(name)` gives `cache(message)`: the cells of a name, which a test can read. Its log line:
+`conflated disruptor prices (main, 4 symbols, 3 copies): messages Books, Quotes; from io; to r; rings of 512 keys`
+(from `crates/engine/tests/conflated.rs`).
+
 ### The stop
 
 The engine stops the pollers of the nodes, runs the publish stop phases, then lets every thread take what is in the
@@ -172,8 +218,11 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | A Disruptor node takes a message name from one thread | From any number of threads | Each publishing thread has a publisher of the ring |
 | One publisher and one subscriber use an `SpscRing` | Always the ring of slots | The slots were faster in both languages, see [benchmarks](benchmarks.md#rings) |
 | A ThrottleDisruptor takes a message name from one thread | From any number of threads | Each compares and swaps the time of the next message that may pass |
+| A ConflatedDisruptor takes a message name from one thread, and its cells are not locked | From any number of threads: the cells are locked when there are several | The same as the other Disruptor nodes |
+| A ConflatedDisruptor has a queue of keys for each subscriber node | One ring of keys for each thread | A message crosses once, as in a Disruptor node |
+| Its log: `...; subscribers strategy, risk` | `...; from io; to r; rings of 512 keys` | The threads, as for the other Disruptor nodes |
 | `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait }]` | There is no event loop yet. `cpu` (pinning) comes later. |
 
-Not there yet: ConflatedDisruptor nodes, Disruptor nodes in shared memory.
+Not there yet: Disruptor and ConflatedDisruptor nodes in shared memory (`shm: true` is a configuration error).
 
 The latest message of each symbol, without every message: an [LVC node](lvc.md).
