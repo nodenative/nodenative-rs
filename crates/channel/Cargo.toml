@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 crossbeam-utils.workspace = true
 thiserror.workspace = true
 
@@ -20,4 +21,8 @@ harness = false
 
 [[bench]]
 name = "lvc"
+harness = false
+
+[[bench]]
+name = "lvc_cycle"
 harness = false

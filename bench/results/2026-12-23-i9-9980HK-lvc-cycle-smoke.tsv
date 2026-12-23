@@ -1,0 +1,145 @@
+bench	program	case	fastest	median	p99
+lvc_cycle	cpp-lto	16 cells of 32 B, 1x, idle: direct	115.97	116.91	126.77
+lvc_cycle	cpp-lto	16 cells of 32 B, 1x, idle: cycle	87.54	90.53	98.68
+lvc_cycle	cpp-lto	16 cells of 32 B, 2x, idle: direct	223.13	223.67	247.13
+lvc_cycle	cpp-lto	16 cells of 32 B, 2x, idle: cycle	102.50	123.01	143.30
+lvc_cycle	cpp-lto	16 cells of 32 B, 8x, idle: direct	773.76	775.94	906.86
+lvc_cycle	cpp-lto	16 cells of 32 B, 8x, idle: cycle	279.35	281.43	393.76
+lvc_cycle	cpp-lto	16 cells of 32 B, 1x, busy: direct	219.15	424.45	515.52
+lvc_cycle	cpp-lto	16 cells of 32 B, 1x, busy: cycle	327.34	476.05	560.77
+lvc_cycle	cpp-lto	16 cells of 32 B, 2x, busy: direct	633.85	852.76	963.25
+lvc_cycle	cpp-lto	16 cells of 32 B, 2x, busy: cycle	392.79	517.92	704.19
+lvc_cycle	cpp-lto	16 cells of 32 B, 8x, busy: direct	2397.86	3000.46	4200.13
+lvc_cycle	cpp-lto	16 cells of 32 B, 8x, busy: cycle	589.06	649.81	1126.52
+lvc_cycle	cpp-lto	16 cells of 256 B, 1x, idle: direct	206.45	212.83	335.88
+lvc_cycle	cpp-lto	16 cells of 256 B, 1x, idle: cycle	61.06	63.97	100.98
+lvc_cycle	cpp-lto	16 cells of 256 B, 2x, idle: direct	403.18	455.39	653.49
+lvc_cycle	cpp-lto	16 cells of 256 B, 2x, idle: cycle	83.62	83.86	164.49
+lvc_cycle	cpp-lto	16 cells of 256 B, 8x, idle: direct	1590.96	1678.84	3057.17
+lvc_cycle	cpp-lto	16 cells of 256 B, 8x, idle: cycle	238.50	239.52	435.24
+lvc_cycle	cpp-lto	16 cells of 256 B, 1x, busy: direct	1011.16	1209.46	1364.67
+lvc_cycle	cpp-lto	16 cells of 256 B, 1x, busy: cycle	1071.68	1180.78	1381.04
+lvc_cycle	cpp-lto	16 cells of 256 B, 2x, busy: direct	1776.24	2391.59	3259.83
+lvc_cycle	cpp-lto	16 cells of 256 B, 2x, busy: cycle	959.37	1189.18	1654.12
+lvc_cycle	cpp-lto	16 cells of 256 B, 8x, busy: direct	8757.13	9483.75	10985.08
+lvc_cycle	cpp-lto	16 cells of 256 B, 8x, busy: cycle	1322.95	1393.71	2054.07
+lvc_cycle	cpp-lto	4096 quotes, mid 1x, idle: direct	29682.69	31356.38	39426.75
+lvc_cycle	cpp-lto	4096 quotes, mid 1x, idle: cycle	19415.31	21274.38	25348.44
+lvc_cycle	cpp-lto	4096 quotes, mid 1x, idle: transform	14184.75	14242.56	20926.00
+lvc_cycle	cpp-lto	4096 quotes, mid 4x, idle: direct	119453.50	126685.25	217881.75
+lvc_cycle	cpp-lto	4096 quotes, mid 4x, idle: cycle	48968.00	51140.25	83276.25
+lvc_cycle	cpp-lto	4096 quotes, mid 4x, idle: transform	24850.00	24910.00	58371.50
+lvc_cycle	cpp-lto	4096 quotes, mid 1x, busy: direct	37173.75	41927.31	74564.12
+lvc_cycle	cpp-lto	4096 quotes, mid 1x, busy: cycle	39611.81	41748.69	72551.31
+lvc_cycle	cpp-lto	4096 quotes, mid 1x, busy: transform	35841.88	49129.44	64246.56
+lvc_cycle	cpp-lto	4096 quotes, mid 4x, busy: direct	148863.50	195420.75	245664.50
+lvc_cycle	cpp-lto	4096 quotes, mid 4x, busy: cycle	69166.25	73961.00	131952.25
+lvc_cycle	cpp-lto	4096 quotes, mid 4x, busy: transform	43788.25	51266.50	112742.50
+lvc_cycle	rust	16 cells of 32 B, 1x, idle: direct	67.99	68.22	120.63
+lvc_cycle	rust	16 cells of 32 B, 1x, idle: cycle	88.71	91.13	172.11
+lvc_cycle	rust	16 cells of 32 B, 2x, idle: direct	137.67	137.68	191.25
+lvc_cycle	rust	16 cells of 32 B, 2x, idle: cycle	134.00	134.59	175.90
+lvc_cycle	rust	16 cells of 32 B, 8x, idle: direct	552.39	578.18	845.66
+lvc_cycle	rust	16 cells of 32 B, 8x, idle: cycle	439.60	451.21	543.22
+lvc_cycle	rust	16 cells of 32 B, 1x, busy: direct	247.35	272.84	440.91
+lvc_cycle	rust	16 cells of 32 B, 1x, busy: cycle	284.69	408.93	637.87
+lvc_cycle	rust	16 cells of 32 B, 2x, busy: direct	530.26	580.92	992.76
+lvc_cycle	rust	16 cells of 32 B, 2x, busy: cycle	367.61	411.38	679.98
+lvc_cycle	rust	16 cells of 32 B, 8x, busy: direct	2031.88	2292.37	3305.70
+lvc_cycle	rust	16 cells of 32 B, 8x, busy: cycle	732.92	871.87	1517.26
+lvc_cycle	rust	16 cells of 256 B, 1x, idle: direct	206.63	207.84	318.66
+lvc_cycle	rust	16 cells of 256 B, 1x, idle: cycle	86.25	86.66	104.77
+lvc_cycle	rust	16 cells of 256 B, 2x, idle: direct	409.93	421.50	522.41
+lvc_cycle	rust	16 cells of 256 B, 2x, idle: cycle	132.00	135.15	144.86
+lvc_cycle	rust	16 cells of 256 B, 8x, idle: direct	1580.54	1662.26	2661.44
+lvc_cycle	rust	16 cells of 256 B, 8x, idle: cycle	396.70	397.25	538.18
+lvc_cycle	rust	16 cells of 256 B, 1x, busy: direct	1109.34	1186.44	1334.86
+lvc_cycle	rust	16 cells of 256 B, 1x, busy: cycle	903.67	1222.82	1405.72
+lvc_cycle	rust	16 cells of 256 B, 2x, busy: direct	1756.19	2317.80	3453.61
+lvc_cycle	rust	16 cells of 256 B, 2x, busy: cycle	1111.85	1275.90	1745.78
+lvc_cycle	rust	16 cells of 256 B, 8x, busy: direct	6265.10	9340.92	11830.23
+lvc_cycle	rust	16 cells of 256 B, 8x, busy: cycle	1541.86	1605.72	2114.00
+lvc_cycle	rust	4096 quotes, mid 1x, idle: direct	28790.94	28899.50	42043.31
+lvc_cycle	rust	4096 quotes, mid 1x, idle: cycle	27878.69	27922.19	42406.50
+lvc_cycle	rust	4096 quotes, mid 1x, idle: transform	18720.50	18747.56	37505.94
+lvc_cycle	rust	4096 quotes, mid 4x, idle: direct	111759.00	114394.50	168371.00
+lvc_cycle	rust	4096 quotes, mid 4x, idle: cycle	72095.25	73927.75	87199.50
+lvc_cycle	rust	4096 quotes, mid 4x, idle: transform	28874.25	29612.75	33652.75
+lvc_cycle	rust	4096 quotes, mid 1x, busy: direct	40852.56	48263.88	106738.81
+lvc_cycle	rust	4096 quotes, mid 1x, busy: cycle	50233.00	54583.12	86092.81
+lvc_cycle	rust	4096 quotes, mid 1x, busy: transform	44407.44	47207.19	60495.12
+lvc_cycle	rust	4096 quotes, mid 4x, busy: direct	198823.25	220288.25	291910.25
+lvc_cycle	rust	4096 quotes, mid 4x, busy: cycle	89907.25	110840.75	158869.50
+lvc_cycle	rust	4096 quotes, mid 4x, busy: transform	49563.00	55513.50	128236.75
+lvc_cycle	rust-lto	16 cells of 32 B, 1x, idle: direct	69.75	78.05	121.15
+lvc_cycle	rust-lto	16 cells of 32 B, 1x, idle: cycle	88.44	88.90	147.90
+lvc_cycle	rust-lto	16 cells of 32 B, 2x, idle: direct	147.86	154.91	231.96
+lvc_cycle	rust-lto	16 cells of 32 B, 2x, idle: cycle	140.96	148.07	169.57
+lvc_cycle	rust-lto	16 cells of 32 B, 8x, idle: direct	622.75	654.35	699.17
+lvc_cycle	rust-lto	16 cells of 32 B, 8x, idle: cycle	399.55	471.53	789.34
+lvc_cycle	rust-lto	16 cells of 32 B, 1x, busy: direct	240.50	278.32	474.32
+lvc_cycle	rust-lto	16 cells of 32 B, 1x, busy: cycle	284.63	404.41	679.10
+lvc_cycle	rust-lto	16 cells of 32 B, 2x, busy: direct	507.09	558.49	1108.89
+lvc_cycle	rust-lto	16 cells of 32 B, 2x, busy: cycle	330.63	517.75	577.69
+lvc_cycle	rust-lto	16 cells of 32 B, 8x, busy: direct	1719.83	2036.04	4151.43
+lvc_cycle	rust-lto	16 cells of 32 B, 8x, busy: cycle	523.78	697.74	1231.24
+lvc_cycle	rust-lto	16 cells of 256 B, 1x, idle: direct	198.51	208.83	275.72
+lvc_cycle	rust-lto	16 cells of 256 B, 1x, idle: cycle	85.78	94.54	154.13
+lvc_cycle	rust-lto	16 cells of 256 B, 2x, idle: direct	403.18	404.13	525.74
+lvc_cycle	rust-lto	16 cells of 256 B, 2x, idle: cycle	131.77	135.19	244.06
+lvc_cycle	rust-lto	16 cells of 256 B, 8x, idle: direct	1577.98	1654.07	2562.14
+lvc_cycle	rust-lto	16 cells of 256 B, 8x, idle: cycle	428.76	511.70	583.13
+lvc_cycle	rust-lto	16 cells of 256 B, 1x, busy: direct	912.42	1253.78	1751.36
+lvc_cycle	rust-lto	16 cells of 256 B, 1x, busy: cycle	970.42	1262.64	1540.47
+lvc_cycle	rust-lto	16 cells of 256 B, 2x, busy: direct	2019.08	2510.32	3686.54
+lvc_cycle	rust-lto	16 cells of 256 B, 2x, busy: cycle	1072.02	1309.10	1769.64
+lvc_cycle	rust-lto	16 cells of 256 B, 8x, busy: direct	8636.16	9631.90	11564.20
+lvc_cycle	rust-lto	16 cells of 256 B, 8x, busy: cycle	1342.07	1463.80	3371.33
+lvc_cycle	rust-lto	4096 quotes, mid 1x, idle: direct	28690.19	28736.00	37428.75
+lvc_cycle	rust-lto	4096 quotes, mid 1x, idle: cycle	27671.50	28418.12	39574.06
+lvc_cycle	rust-lto	4096 quotes, mid 1x, idle: transform	18850.69	18873.00	25795.50
+lvc_cycle	rust-lto	4096 quotes, mid 4x, idle: direct	133076.00	133914.00	229297.50
+lvc_cycle	rust-lto	4096 quotes, mid 4x, idle: cycle	68205.75	69568.75	131619.75
+lvc_cycle	rust-lto	4096 quotes, mid 4x, idle: transform	31522.75	32241.50	43645.50
+lvc_cycle	rust-lto	4096 quotes, mid 1x, busy: direct	38703.12	43384.06	94424.56
+lvc_cycle	rust-lto	4096 quotes, mid 1x, busy: cycle	51449.56	56844.06	68214.56
+lvc_cycle	rust-lto	4096 quotes, mid 1x, busy: transform	46231.75	47825.31	61372.25
+lvc_cycle	rust-lto	4096 quotes, mid 4x, busy: direct	140383.50	176189.00	295460.75
+lvc_cycle	rust-lto	4096 quotes, mid 4x, busy: cycle	94758.50	97544.25	166239.75
+lvc_cycle	rust-lto	4096 quotes, mid 4x, busy: transform	53402.00	56924.25	98412.50
+lvc_cycle	cpp	16 cells of 32 B, 1x, idle: direct	79.38	79.67	133.10
+lvc_cycle	cpp	16 cells of 32 B, 1x, idle: cycle	90.25	96.93	215.43
+lvc_cycle	cpp	16 cells of 32 B, 2x, idle: direct	158.08	179.81	339.06
+lvc_cycle	cpp	16 cells of 32 B, 2x, idle: cycle	171.64	172.50	179.28
+lvc_cycle	cpp	16 cells of 32 B, 8x, idle: direct	798.57	800.28	811.74
+lvc_cycle	cpp	16 cells of 32 B, 8x, idle: cycle	536.86	538.33	580.49
+lvc_cycle	cpp	16 cells of 32 B, 1x, busy: direct	229.16	308.64	423.94
+lvc_cycle	cpp	16 cells of 32 B, 1x, busy: cycle	271.42	382.58	594.58
+lvc_cycle	cpp	16 cells of 32 B, 2x, busy: direct	473.30	509.68	645.64
+lvc_cycle	cpp	16 cells of 32 B, 2x, busy: cycle	292.66	359.86	636.77
+lvc_cycle	cpp	16 cells of 32 B, 8x, busy: direct	1720.13	2022.07	3306.93
+lvc_cycle	cpp	16 cells of 32 B, 8x, busy: cycle	676.25	753.74	910.29
+lvc_cycle	cpp	16 cells of 256 B, 1x, idle: direct	204.07	204.82	275.22
+lvc_cycle	cpp	16 cells of 256 B, 1x, idle: cycle	90.56	104.16	170.85
+lvc_cycle	cpp	16 cells of 256 B, 2x, idle: direct	404.34	414.45	542.98
+lvc_cycle	cpp	16 cells of 256 B, 2x, idle: cycle	138.97	139.37	243.20
+lvc_cycle	cpp	16 cells of 256 B, 8x, idle: direct	1629.99	1636.68	2546.27
+lvc_cycle	cpp	16 cells of 256 B, 8x, idle: cycle	430.54	471.39	796.59
+lvc_cycle	cpp	16 cells of 256 B, 1x, busy: direct	576.03	870.56	1004.65
+lvc_cycle	cpp	16 cells of 256 B, 1x, busy: cycle	673.13	943.81	1111.78
+lvc_cycle	cpp	16 cells of 256 B, 2x, busy: direct	1107.87	1848.90	2371.80
+lvc_cycle	cpp	16 cells of 256 B, 2x, busy: cycle	549.56	1103.11	1801.19
+lvc_cycle	cpp	16 cells of 256 B, 8x, busy: direct	4159.67	7073.97	8623.19
+lvc_cycle	cpp	16 cells of 256 B, 8x, busy: cycle	1285.61	1405.69	1998.51
+lvc_cycle	cpp	4096 quotes, mid 1x, idle: direct	29866.88	30566.62	37211.00
+lvc_cycle	cpp	4096 quotes, mid 1x, idle: cycle	26859.88	27283.19	38769.38
+lvc_cycle	cpp	4096 quotes, mid 1x, idle: transform	15297.56	15748.19	33311.69
+lvc_cycle	cpp	4096 quotes, mid 4x, idle: direct	117966.75	138870.00	294084.00
+lvc_cycle	cpp	4096 quotes, mid 4x, idle: cycle	67881.25	73706.50	121651.50
+lvc_cycle	cpp	4096 quotes, mid 4x, idle: transform	22870.25	22958.50	65113.00
+lvc_cycle	cpp	4096 quotes, mid 1x, busy: direct	44059.81	48803.88	67557.81
+lvc_cycle	cpp	4096 quotes, mid 1x, busy: cycle	49660.44	53810.81	71758.94
+lvc_cycle	cpp	4096 quotes, mid 1x, busy: transform	31066.00	50029.06	77332.56
+lvc_cycle	cpp	4096 quotes, mid 4x, busy: direct	152116.00	200376.25	313923.25
+lvc_cycle	cpp	4096 quotes, mid 4x, busy: cycle	88614.75	90156.50	134621.50
+lvc_cycle	cpp	4096 quotes, mid 4x, busy: transform	52317.00	53729.25	56852.00

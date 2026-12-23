@@ -1,0 +1,53 @@
+# lvc_cycle bench, Rust LTO, in turns, 5 rounds: regs; align32 (the entries of the transform #[repr(C, align(32))]: none across two cache lines)
+# waited 0s; start 2026-12-23 18:38, load 2.66 2.85 3.15
+## regs round 1, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	23092.44	24483.75	24759.06
+4096 quotes, mid 4x, idle: transform	42355.50	43810.00	47194.50
+4096 quotes, mid 1x, busy: transform	43820.56	58242.25	59063.00
+4096 quotes, mid 4x, busy: transform	62916.50	63381.50	66864.00
+## align32 round 1, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	20582.19	20710.62	20975.06
+4096 quotes, mid 4x, idle: transform	38532.00	38610.25	44688.50
+4096 quotes, mid 1x, busy: transform	41046.25	57422.50	58030.88
+4096 quotes, mid 4x, busy: transform	64372.50	64782.25	65577.75
+## regs round 2, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	20344.00	20434.81	21202.38
+4096 quotes, mid 4x, idle: transform	37346.75	37418.00	38029.50
+4096 quotes, mid 1x, busy: transform	57422.12	57671.31	59606.19
+4096 quotes, mid 4x, busy: transform	56563.75	80265.50	82013.50
+## align32 round 2, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	20905.69	20942.38	21171.38
+4096 quotes, mid 4x, idle: transform	37890.25	37957.50	38499.00
+4096 quotes, mid 1x, busy: transform	41141.56	55776.12	59485.25
+4096 quotes, mid 4x, busy: transform	49947.25	64297.50	82182.50
+## regs round 3, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	16510.69	16548.25	27065.81
+4096 quotes, mid 4x, idle: transform	30126.50	30176.75	30838.00
+4096 quotes, mid 1x, busy: transform	33472.69	33964.25	57000.56
+4096 quotes, mid 4x, busy: transform	49357.25	64442.75	87378.75
+## align32 round 3, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	15807.81	15835.38	38416.25
+4096 quotes, mid 4x, idle: transform	29129.00	29818.00	38017.00
+4096 quotes, mid 1x, busy: transform	31881.00	33039.31	43020.88
+4096 quotes, mid 4x, busy: transform	53685.00	64764.25	69569.00
+## regs round 4, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	15810.62	16557.75	23237.44
+4096 quotes, mid 4x, idle: transform	30468.00	31216.00	34879.00
+4096 quotes, mid 1x, busy: transform	41897.81	45944.25	64486.50
+4096 quotes, mid 4x, busy: transform	49020.50	50471.50	111602.50
+## align32 round 4, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	15788.00	16162.19	28026.00
+4096 quotes, mid 4x, idle: transform	30434.00	31181.00	35398.25
+4096 quotes, mid 1x, busy: transform	31106.50	36906.75	47027.38
+4096 quotes, mid 4x, busy: transform	52620.25	54910.75	67281.50
+## regs round 5, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	15788.75	16646.81	22020.19
+4096 quotes, mid 4x, idle: transform	29753.50	31190.75	34066.00
+4096 quotes, mid 1x, busy: transform	32838.31	34862.50	76850.19
+4096 quotes, mid 4x, busy: transform	53648.75	58290.50	95821.00
+## align32 round 5, load 2.66 2.85 3.15
+4096 quotes, mid 1x, idle: transform	16203.62	18621.00	29137.62
+4096 quotes, mid 4x, idle: transform	33638.50	34786.25	39854.25
+4096 quotes, mid 1x, busy: transform	45805.88	46984.06	69549.75
+4096 quotes, mid 4x, busy: transform	51863.25	52341.75	84873.50
+# end 18:38, load 2.66 2.85 3.15

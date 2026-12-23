@@ -1,0 +1,8 @@
+# LastValueCache::read after read_changed: the instructions of crates/channel/benches/lvc.rs, before (93f51f4) and after,
+# with otool -tV, addresses and symbol names removed (they carry a hash of the crate). 2026-12-23 18:07
+# norm() { grep -v ':$' "$1" | sed 's/0x[0-9a-f]*//g; s/_[A-Za-z0-9_]*//g' | awk '{$1=""; print}'; }
+instructions before: 76169, after: 76187
+lines that differ: 64, in two functions:
+  <nodenative_channel::lvc::LvcError as core::fmt::Debug>::fmt (the new variant LargerThanCells)
+  std::sys::sync::once_box::OnceBox<Condvar>::initialize (one immediate: an address)
+the read loops are the same: LLVM removed the comparison with known = u64::MAX (a version has 62 bits)

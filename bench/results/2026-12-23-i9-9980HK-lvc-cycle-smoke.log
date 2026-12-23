@@ -1,0 +1,42 @@
+# start 2026-12-23 18:07, load 4.68 4.13 4.23
+building
+round 1 of 1
+
+lvc_cycle, ns, median                            C++   C++ LTO      Rust  Rust LTO
+16 cells of 32 B, 1x, idle: direct             79.67    116.91     68.22     78.05
+16 cells of 32 B, 1x, idle: cycle              96.93     90.53     91.13     88.90
+16 cells of 32 B, 2x, idle: direct            179.81    223.67    137.68    154.91
+16 cells of 32 B, 2x, idle: cycle             172.50    123.01    134.59    148.07
+16 cells of 32 B, 8x, idle: direct            800.28    775.94    578.18    654.35
+16 cells of 32 B, 8x, idle: cycle             538.33    281.43    451.21    471.53
+16 cells of 32 B, 1x, busy: direct            308.64    424.45    272.84    278.32
+16 cells of 32 B, 1x, busy: cycle             382.58    476.05    408.93    404.41
+16 cells of 32 B, 2x, busy: direct            509.68    852.76    580.92    558.49
+16 cells of 32 B, 2x, busy: cycle             359.86    517.92    411.38    517.75
+16 cells of 32 B, 8x, busy: direct           2022.07   3000.46   2292.37   2036.04
+16 cells of 32 B, 8x, busy: cycle             753.74    649.81    871.87    697.74
+16 cells of 256 B, 1x, idle: direct           204.82    212.83    207.84    208.83
+16 cells of 256 B, 1x, idle: cycle            104.16     63.97     86.66     94.54
+16 cells of 256 B, 2x, idle: direct           414.45    455.39    421.50    404.13
+16 cells of 256 B, 2x, idle: cycle            139.37     83.86    135.15    135.19
+16 cells of 256 B, 8x, idle: direct          1636.68   1678.84   1662.26   1654.07
+16 cells of 256 B, 8x, idle: cycle            471.39    239.52    397.25    511.70
+16 cells of 256 B, 1x, busy: direct           870.56   1209.46   1186.44   1253.78
+16 cells of 256 B, 1x, busy: cycle            943.81   1180.78   1222.82   1262.64
+16 cells of 256 B, 2x, busy: direct          1848.90   2391.59   2317.80   2510.32
+16 cells of 256 B, 2x, busy: cycle           1103.11   1189.18   1275.90   1309.10
+16 cells of 256 B, 8x, busy: direct          7073.97   9483.75   9340.92   9631.90
+16 cells of 256 B, 8x, busy: cycle           1405.69   1393.71   1605.72   1463.80
+4096 quotes, mid 1x, idle: direct           30566.62  31356.38  28899.50  28736.00
+4096 quotes, mid 1x, idle: cycle            27283.19  21274.38  27922.19  28418.12
+4096 quotes, mid 1x, idle: transform        15748.19  14242.56  18747.56  18873.00
+4096 quotes, mid 4x, idle: direct          138870.00 126685.25 114394.50 133914.00
+4096 quotes, mid 4x, idle: cycle            73706.50  51140.25  73927.75  69568.75
+4096 quotes, mid 4x, idle: transform        22958.50  24910.00  29612.75  32241.50
+4096 quotes, mid 1x, busy: direct           48803.88  41927.31  48263.88  43384.06
+4096 quotes, mid 1x, busy: cycle            53810.81  41748.69  54583.12  56844.06
+4096 quotes, mid 1x, busy: transform        50029.06  49129.44  47207.19  47825.31
+4096 quotes, mid 4x, busy: direct          200376.25 195420.75 220288.25 176189.00
+4096 quotes, mid 4x, busy: cycle            90156.50  73961.00 110840.75  97544.25
+4096 quotes, mid 4x, busy: transform        53729.25  51266.50  55513.50  56924.25
+# end 2026-12-23 18:08, load 4.21 4.08 4.21

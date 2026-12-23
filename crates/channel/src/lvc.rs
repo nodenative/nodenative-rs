@@ -22,6 +22,8 @@ pub enum LvcError {
     ValueSize(usize),
     #[error("{cells} cells of {value_size} bytes are too large")]
     TooLarge { cells: usize, value_size: usize },
+    #[error("a value of {size} bytes, cells of {value_size}")]
+    LargerThanCells { size: usize, value_size: usize },
     #[error("no writer")]
     NoWriter,
 }
@@ -143,11 +145,28 @@ impl LastValueCache {
     // Always: with `#[inline]`, the ConflatedDisruptor's receive and the HTTP Lvc plugin called it, even with fat LTO
     #[inline(always)]
     pub fn read(&self, cell: usize, out: &mut [u8]) -> Value {
+        // A version has 62 bits: LLVM removes the comparison with `known`
+        self.read_unless(cell, out, u64::MAX)
+    }
+
+    /// [`read`](Self::read), unless the cell is still at the version `known`, the one of a value already read into
+    /// `out`: then it returns `known` and the size 0 at once, without loading the value, and `out` is unchanged. A cell
+    /// that didn't change costs a load of its state.
+    #[inline(always)]
+    pub fn read_changed(&self, cell: usize, out: &mut [u8], known: u64) -> Value {
+        self.read_unless(cell, out, known)
+    }
+
+    #[inline(always)]
+    fn read_unless(&self, cell: usize, out: &mut [u8], known: u64) -> Value {
         let cell = self.cell(cell);
         loop {
             let state = cell.at(0).load(Ordering::Acquire);
             if state == 0 {
                 return Value { version: 0, size: 0 };
+            }
+            if state >> 2 == known {
+                return Value { version: known, size: 0 };
             }
             let copy = self.copy(cell, state & 3);
             let sequence = copy.at(0).load(Ordering::Acquire);

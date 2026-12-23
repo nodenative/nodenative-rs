@@ -98,6 +98,64 @@ The cells are a `LastValueCache` of the [channel](../crates/channel) crate:
 A write of a message of 32 bytes takes about 4 ns and a read 3.5 ns, as in C++. A read of a cell that another thread
 writes all the time takes 55 to 80 ns ([benchmarks](benchmarks.md#lvc)).
 
+## Cycle caches
+
+A calculation that runs in cycles, a round of a busy loop for example, may read a cell in several places. Through an
+`LvcCycleCache` of the channel crate, the first read of a cell in a cycle reads the `LastValueCache`, and the next ones
+return the same value from the thread's own memory: the calculation sees one value per cell, and pays for one read.
+That first read copies the value only if its version changed since the cycle cache last read the cell
+(`read_changed()` of the cache): a cell that didn't change costs a load of its state.
+
+```rust
+use nodenative::channel::{LastValueCache, LvcCycleCache, LvcCycleTransform};
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Quote {
+    bid: f64,
+    ask: f64,
+    time: u64,
+}
+
+// In an engine: engine.lvc("prices").unwrap().cache("Quotes"), once it started
+let (quotes, mut writers) = LastValueCache::new(1000, size_of::<Quote>(), 2, 1)?;
+writers[0].write(42, bytemuck::bytes_of(&Quote { bid: 1.0, ask: 2.0, time: 7 }));
+
+let mut cached = LvcCycleCache::new(quotes.clone()); // on the thread of the cycles
+{
+    let cycle = cached.begin(); // the cycle ends when it is dropped
+    let quote: &Quote = cycle.get(42); // reads the cache
+    writers[0].write(42, bytemuck::bytes_of(&Quote { bid: 3.0, ask: 4.0, time: 8 }));
+    assert_eq!(cycle.get::<Quote>(42).bid, quote.bid); // the same value, from this thread's memory
+    assert!(cycle.changed(42)); // newer than in the last cycle that read the cell
+}
+
+// What a function makes of each value: the mid price instead of the quote
+let mut mids = LvcCycleTransform::new(quotes, |_cell, quote: &Quote| (quote.bid + quote.ask) / 2.0)?;
+let cycle = mids.begin();
+assert_eq!(*cycle.get(42), 3.5);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A cycle borrows its cache: a second one doesn't compile while it is open, and nothing a cycle returns outlives it. The
+cells are read when first asked for, at different moments, so two cells may come from different moments: values that
+must agree belong in one cell. One thread uses a cycle cache (it is not `Sync`); it holds a copy of every cell,
+`cells * (32 + value_size rounded up to 8)` bytes. `get::<T>()` takes any `T` that every bit pattern makes
+(`bytemuck::AnyBitPattern`), and panics for a `T` larger than the cells. `view()` gives the bytes published.
+
+To keep less than the whole value, an `LvcCycleTransform` keeps what a function makes of it. The function runs on the
+thread of the cycles, once per new value of a cell, at its first read in a cycle; an unchanged cell keeps its result,
+without a read of its value or a call. It takes the cell and the value; a value published shorter than its type reaches
+it with zeros after its size. A cell never published reads `Out::default()` with version 0. If the function panics,
+the cell keeps its last result, and the next `get()` calls it again. A cell takes `24 + size_of::<Out>()` bytes: with
+many cells, they stay in the caches closer to the core.
+
+With 16 cells and no writer, a cycle that reads each cell 8 times takes about 160 ns through a cycle cache, against 600
+ns direct; a cell read again costs about 1 ns. With a writer that changes the cells all the time, the cycle cache wins
+from 2 reads of each cell in a cycle, and loses with one: a cycle that reads each cell once, of cells that change all
+the time, reads them directly. With 4096 quotes read 4 times for their mid price, the transform takes 33 µs, against
+48 µs keeping the quotes and 107 µs direct ([benchmarks](benchmarks.md#cycle-cache)).
+
 ## Errors of the start
 
 - a reader reads a name that no LVC keeps, or two do;
@@ -119,5 +177,10 @@ lvc prices (symbols main, 1000 cells, 2 copies): Quotes published by feed, read 
 | `engine.addLvcSubscriber(this, "Quotes")`, then `subscriber.get<QuoteMsg>(symbol, msg)` | `ctx.lvc::<QuoteMsg>("Quotes")`, then `reader.get(symbol)` | The type is checked once, at the start, not at each read |
 | A wrong type throws at the read | The start fails | |
 | Cells 64 bytes apart on x86 | 128 bytes | Intel CPUs fetch lines in pairs: two cells on one pair slow each other down |
+| A second `begin()` of a cycle cache while a cycle is open throws `std::logic_error` | It doesn't compile | The cycle borrows the cache |
+| `get<T>()` larger than the cells throws `std::length_error` | It panics | As a value too large for `Writer::write` |
+| A transform takes `(const In &)` or `(uint32_t cell, const In &)` | It takes `(cell, &In)` | One signature, without overloads |
+| A transform that reads its own cycle: undefined | It panics | Safe code can't make undefined behaviour |
+| `subscriber.readChanged(cell, out, capacity, known)` | `cache.read_changed(cell, out, known)` | Readers read the cache itself |
 
 Not there yet: `shm: true` (cells in shared memory, for other processes) and `from` (the LVC of another instance).
