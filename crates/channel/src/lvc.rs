@@ -140,7 +140,8 @@ impl LastValueCache {
     }
 
     /// Copies the latest value of a cell into `out`, at most its length. Panics for a cell that isn't there.
-    #[inline]
+    // Always: with `#[inline]`, the ConflatedDisruptor's receive and the HTTP Lvc plugin called it, even with fat LTO
+    #[inline(always)]
     pub fn read(&self, cell: usize, out: &mut [u8]) -> Value {
         let cell = self.cell(cell);
         loop {
@@ -218,7 +219,9 @@ pub struct Writer {
 
 impl Writer {
     /// Replaces the value of a cell. Panics for a cell that isn't there, or a value larger than the cells.
-    #[inline]
+    // Always: with `#[inline]`, the writers of the LVC nodes and of the ConflatedDisruptor called it, even with fat LTO,
+    // as clang did with the C++ one at -O2 (nodenative PR 43)
+    #[inline(always)]
     pub fn write(&mut self, cell: usize, value: &[u8]) {
         let cache = &*self.cache;
         assert!(

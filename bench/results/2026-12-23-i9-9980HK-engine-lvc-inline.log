@@ -1,0 +1,47 @@
+building
+round 1 of 5, load 2.97
+round 2 of 5, load 2.98
+round 3 of 5, load 2.98
+round 4 of 5, load 2.82
+round 5 of 5, load 2.75
+
+latency                median of the rounds                           p50       p99     p99.9       max
+           rust        same thread (a dispatcher)                      39        47        53     20334
+           rust        Disruptor, reader thread spin                  118       192       207     33876
+           rust        Disruptor, reader thread yield                 112       294       325     43779
+           rust        Disruptor, reader thread sleep                 114       298       360     69868
+           rust        ThrottleDisruptor 1ns, reader thread spin       115       181       231     33464
+           rust        ConflatedDisruptor, reader thread spin         182       239       317     34153
+           rust        ConflatedDisruptor, reader thread sleep        161       330       359     60510
+           rust-before same thread (a dispatcher)                      40        50        52     17230
+           rust-before Disruptor, reader thread spin                  127       204       216     30290
+           rust-before Disruptor, reader thread yield                 120       304       350     48686
+           rust-before Disruptor, reader thread sleep                 125       298      1296     61383
+           rust-before ThrottleDisruptor 1ns, reader thread spin       122       192       259     35930
+           rust-before ConflatedDisruptor, reader thread spin         182       240       295     35640
+           rust-before ConflatedDisruptor, reader thread sleep        171       339       368     33937
+           cpp         same thread (a dispatcher)                      39        45        48     29877
+           cpp         Disruptor, reader thread busy                  123       259       307     60010
+           cpp         Disruptor, reader thread libuv               13144     41346     80388    377675
+           cpp         ConflatedDisruptor, reader thread busy         246       339     16200     76126
+           cpp         ConflatedDisruptor, reader thread libuv      13128     41185     78629    291966
+
+throughput             median of the rounds                        ns/pub    ns/msg   M_msg/s  handled%
+           rust        same thread (a dispatcher)                     5.8       5.8       173       100
+           rust        Disruptor, reader thread spin                 32.7      32.7      30.6       100
+           rust        Disruptor, reader thread yield                  38        38      26.3       100
+           rust        Disruptor, reader thread sleep                  36        36      27.8       100
+           rust        ThrottleDisruptor 1ns, reader thread spin        39        39      25.6       100
+           rust        ConflatedDisruptor, reader thread spin        67.5      67.5      14.8      98.9
+           rust        ConflatedDisruptor, reader thread sleep       66.5      66.5        15      98.2
+           rust-before same thread (a dispatcher)                     6.1       6.1     164.5       100
+           rust-before Disruptor, reader thread spin                   40        40        25       100
+           rust-before Disruptor, reader thread yield                37.3      37.3      26.8       100
+           rust-before Disruptor, reader thread sleep                36.3      36.3      27.6       100
+           rust-before ThrottleDisruptor 1ns, reader thread spin      43.2      43.2      23.1       100
+           rust-before ConflatedDisruptor, reader thread spin          69        69      14.5      97.8
+           rust-before ConflatedDisruptor, reader thread sleep       73.3      73.3      13.6      97.8
+           cpp         same thread (a dispatcher)                     5.9       5.9     168.8       100
+           cpp         Disruptor, reader thread busy                 38.9      38.9      25.7       100
+           cpp         Disruptor, reader thread libuv                26.9      26.9      37.2       100
+           cpp         ConflatedDisruptor, reader thread busy       102.3     102.3       9.8      94.5
