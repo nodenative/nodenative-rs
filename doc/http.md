@@ -150,7 +150,7 @@ They are published in the order they came, and answered in that order. A failed 
 ## MsgSubscriber
 
 The plugin `MsgSubscriber` sends the messages of the engine to browsers as they are published: a streamed response
-on HTTP/1.1, HTTP/2 and HTTP/3, a WebSocket on HTTP/1.1 and HTTP/2, or long polling.
+on HTTP/1.1, HTTP/2 and HTTP/3, a WebSocket on any of them, or long polling.
 
 ```yaml
 nodes:
@@ -490,8 +490,9 @@ request back, and has a `challenge()` for the 401 of the plugins with `roles`. I
 once, and lets a request without credentials go on: the `roles` of the next entries decide. What a plugin leaves for
 the next ones goes in `request.extensions_mut()`.
 
-A route accepts a WebSocket with `WebSocket::accept`, which answers the handshake and runs the handler on the
-connection, in a task of its own, on HTTP/1.1 (`Upgrade`) and HTTP/2 (extended `CONNECT`, RFC 8441):
+A route accepts a WebSocket with `WebSocket::accept`, which answers the handshake and runs the handler in a task of
+its own: on the connection on HTTP/1.1 (`Upgrade`), on the stream of the request on HTTP/2 (extended `CONNECT`, RFC
+8441) and HTTP/3 (RFC 9220). The routes see the last two as a `GET` with `Upgrade: websocket`: one route for all.
 
 ```rust
 use nodenative::http::{Routes, StatusCode, WebSocket, WebSocketOptions, text};
@@ -533,7 +534,9 @@ routes.get("/echo", |mut request| async move {
 
 A request that is not a handshake gets 400, another version of the protocol than 13 gets 426 with
 `Sec-WebSocket-Version: 13`. The connection of a WebSocket is not idle until the handler drops it. When the server
-stops, it waits for the handlers, as for the requests: also for what they do after the close.
+stops, it waits for the handlers, as for the requests: also for what they do after the close. On HTTP/2 and HTTP/3
+the connection takes other requests and WebSockets meanwhile. On HTTP/3, a route that answers such a request with 200
+without accepting it sends its response, body included.
 
 `add_server(&mut registry, plugins)` adds the node with the plugin types of an `HttpPlugins`, instead of those of
 `register_http_plugin!`: for tests, or a program that chooses them.
@@ -608,7 +611,7 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | `WebSocket::Accept(connection)`, then `onMessage()` | `WebSocket::accept(&mut request, options, handler)`, then `recv()` in the handler | A loop of `recv()` is plain async Rust, and the handler owns the WebSocket |
 | An HTTP/2 WebSocket is a `GET` for the routes | The same | One route for both versions |
 | A client: `WebSocket::Connect(url)` | None yet | The tests use tokio-tungstenite's client; a node that needs one will add it |
-| WebSockets over HTTP/3 (RFC 9220) | Not yet | A WebSocket runs on a connection that hyper upgrades; one on a stream of h3 comes next |
+| WebSockets over HTTP/3 (RFC 9220) | The same | h3 has no poll function to send: each write of the WebSocket starts a send of h3, which the next write waits for |
 | An exception in `onMessage` closes with 1011 | A panic of the handler drops the WebSocket: 1000 | The handler is a task: its panic ends it |
 | A body that is not JSON: `the body is the JSON of a message, or an array of them` | The same, with why | `wrong JSON at 2: expected , or ]` tells the client what to fix |
 | An error in an array of one message: no `[0]` | `[0]` whenever the body is an array | As Symbols |

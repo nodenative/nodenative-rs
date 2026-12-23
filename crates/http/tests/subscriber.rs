@@ -190,7 +190,10 @@ impl RawStream {
 }
 
 /// The text messages of a WebSocket until it closes, and the code and reason of its close
-async fn socket_messages(socket: &mut common::ClientSocket) -> (Vec<String>, Option<(u16, String)>) {
+async fn socket_messages<S>(socket: &mut S) -> (Vec<String>, Option<(u16, String)>)
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
     let (mut messages, mut close) = (Vec::new(), None);
     while let Some(Ok(message)) = socket.next().await {
         match message {
@@ -281,6 +284,13 @@ fn streams_and_long_polls() {
     assert_eq!(reply.body, format!(": 3\n\nid: 3\nevent: Orders\ndata: {ORDER3}\n\n"));
     let reply = common::send_h3(h3, "GET", "/stream/poll?after=2", &[], "");
     assert_eq!(reply.body, format!("{{\"seq\":3,\"events\":[{ORDER3}]}}\n"));
+    let (messages, close) = common::runtime().block_on(async {
+        let mut client = common::H3Client::connect(h3, None).await.unwrap();
+        let (_, socket) = client.web_socket("/stream?after=0&limit=3", &[]).await.unwrap();
+        socket_messages(&mut socket.expect("accepted")).await
+    });
+    assert_eq!(messages, ["{\"seq\":3}", QUOTE1, QUOTE2, ORDER3], "a WebSocket on HTTP/3");
+    assert_eq!(close, Some((1000, "limit".into())));
 
     // after wins over Last-Event-ID; a number from before the start is lost
     let headers = "accept: text/event-stream\r\nlast-event-id: 1\r\n";

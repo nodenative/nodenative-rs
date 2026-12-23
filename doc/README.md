@@ -97,7 +97,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |
 | TCP conflation and UDP recovery; QUIC; threads that wait for sockets | next |
-| HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done, without WebSockets over HTTP/3 |
+| HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |
 | The plugin MsgSubscriber of the HTTP server: messages to browsers, streamed, by WebSocket or long polling | done |

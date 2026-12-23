@@ -1,5 +1,5 @@
 //! WebSockets of the routes: the cases of `WebSocket_test.cpp` of the C++ nodenative, with frames written by hand on
-//! HTTP/1.1, then HTTP/2, the subprotocols, and the stop of the server
+//! HTTP/1.1, then HTTP/2 and HTTP/3, the subprotocols, and the stop of the server
 
 mod common;
 
@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{HTTP, address, runtime, web_socket};
+use common::{H3Client, HTTP, address, runtime, web_socket};
 use futures_util::{SinkExt, StreamExt};
 use nodenative::config::parse_yaml;
 use nodenative::http::{
@@ -45,6 +45,8 @@ impl HttpPlugin for Echo {
             };
             WebSocket::accept(&mut request, &options, echo)
         })?;
+        // 200 to all, without a WebSocket
+        routes.get("/plain", |_| async { text(StatusCode::OK, "plain") })?;
         Ok(())
     }
 }
@@ -87,6 +89,11 @@ async fn echo(mut socket: WebSocket) {
 
 /// An engine with the echo server, its address, and CLOSES cleared
 fn echo_server(params: &str) -> (Engine, SocketAddr, std::sync::MutexGuard<'static, ()>) {
+    echo_server_on(HTTP, params)
+}
+
+/// The same with these listeners: the address is that of the first
+fn echo_server_on(listeners: &str, params: &str) -> (Engine, SocketAddr, std::sync::MutexGuard<'static, ()>) {
     let serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     CLOSES.lock().unwrap().clear();
     let mut plugins = HttpPlugins::new();
@@ -95,7 +102,7 @@ fn echo_server(params: &str) -> (Engine, SocketAddr, std::sync::MutexGuard<'stat
     add_server(&mut registry, plugins).unwrap();
     let mut engine = Engine::new(registry);
     let config = format!(
-        "nodes:\n  - {{ type: HttpServer, name: web, params: {{ {HTTP}{params}, plugins: [{{ type: Echo }}] }} }}\n"
+        "nodes:\n  - {{ type: HttpServer, name: web, params: {{ {listeners}{params}, plugins: [{{ type: Echo }}] }} }}\n"
     );
     engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
     engine.start().unwrap();
@@ -466,6 +473,107 @@ fn both_versions_and_subprotocols() {
     });
     assert_eq!(seen_closes(2), [(4001, "done".into()), (4001, "done".into())]);
     engine.stop().unwrap();
+}
+
+/// On HTTP/3: an extended CONNECT (RFC 9220), several WebSockets and requests on one QUIC connection, the stop
+#[test]
+fn http3() {
+    let listeners = format!("listeners: [{{ h3: '127.0.0.1:0', {} }}]", common::tls_files());
+    let (mut engine, h3, _serial) = echo_server_on(&listeners, "");
+    let mut sockets = runtime().block_on(async {
+        // SETTINGS_ENABLE_CONNECT_PROTOCOL: a client may send an extended CONNECT (RFC 9220, 3)
+        let settings = common::h3_settings(h3).await.unwrap();
+        assert!(settings.contains(&(0x08, 1)), "{settings:?}");
+        let mut client = H3Client::connect(h3, None).await.unwrap();
+        let (head, socket) = client.web_socket("/ws", &[("sec-websocket-protocol", "v1, v2")]).await.unwrap();
+        assert_eq!(head.headers["sec-websocket-protocol"], "v2", "{head:?}");
+        assert!(!head.headers.contains_key("sec-websocket-accept"), "no key on HTTP/3");
+        let mut socket = socket.expect("accepted");
+        assert_eq!(socket.next().await.unwrap().unwrap(), Message::text("protocol v2"));
+        for message in
+            [Message::text("hello"), Message::binary(vec![0, 1, 2]), Message::text("é".repeat(500))]
+        {
+            socket.send(message.clone()).await.unwrap();
+            assert_eq!(socket.next().await.unwrap().unwrap(), message);
+        }
+        socket.send(Message::text("twice")).await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(socket.next().await.unwrap().unwrap(), Message::text("twice"));
+        }
+        let frame = CloseFrame { code: 4001.into(), reason: "done".into() };
+        socket.close(Some(frame)).await.unwrap();
+        while socket.next().await.is_some() {}
+
+        // Over max_message_size
+        let (_, socket) = client.web_socket("/ws", &[]).await.unwrap();
+        let mut socket = socket.expect("accepted");
+        socket.send(Message::text("x".repeat(1001))).await.unwrap();
+        let close = socket.next().await.unwrap().unwrap();
+        let Message::Close(Some(frame)) = close else { panic!("{close:?}") };
+        assert_eq!(u16::from(frame.code), 1009);
+
+        // The client ends the stream without a close
+        let (_, socket) = client.web_socket("/ws", &[]).await.unwrap();
+        let mut socket = socket.expect("accepted");
+        socket.send(Message::text("bye")).await.unwrap();
+        assert_eq!(socket.next().await.unwrap().unwrap(), Message::text("bye"));
+        drop(socket);
+
+        // Not a WebSocket of this version; no route; a request: the connection goes on
+        let (head, socket) = client.web_socket("/ws", &[("sec-websocket-version", "12")]).await.unwrap();
+        assert_eq!((head.status, socket.is_none()), (StatusCode::UPGRADE_REQUIRED, true));
+        assert_eq!(head.headers["sec-websocket-version"], "13");
+        let (head, socket) = client.web_socket("/none", &[]).await.unwrap();
+        assert_eq!((head.status, socket.is_none()), (StatusCode::NOT_FOUND, true));
+        // A 200 that is not a WebSocket: a response with its body
+        let request = http::Request::builder()
+            .method("CONNECT")
+            .uri(format!("https://localhost:{}/plain", h3.port()))
+            .header("sec-websocket-version", "13");
+        let mut request = request.body(()).unwrap();
+        request.extensions_mut().insert(h3::ext::Protocol::WEBSOCKET);
+        let mut stream = client.sender.send_request(request).await.unwrap();
+        assert_eq!(stream.recv_response().await.unwrap().status(), StatusCode::OK);
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.recv_data().await.unwrap() {
+            body.extend_from_slice(bytes::Buf::chunk(&chunk));
+        }
+        assert_eq!(body, b"plain");
+        let reply = client.send("GET", "/ws", &[], "").await.unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (StatusCode::NOT_FOUND, "a WebSocket here"));
+
+        // Two at once on the connection, and a request between their messages
+        let mut sockets = Vec::new();
+        for _ in 0..2 {
+            sockets.push(client.web_socket("/ws", &[]).await.unwrap().1.expect("accepted"));
+        }
+        for (index, socket) in sockets.iter_mut().enumerate() {
+            socket.send(Message::text(format!("socket {index}"))).await.unwrap();
+        }
+        let reply = client.send("GET", "/ws", &[], "").await.unwrap();
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        for (index, socket) in sockets.iter_mut().enumerate() {
+            assert_eq!(socket.next().await.unwrap().unwrap(), Message::text(format!("socket {index}")));
+        }
+        (sockets, client)
+    });
+    let start = Instant::now();
+    engine.stop().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    runtime().block_on(async {
+        for socket in &mut sockets.0 {
+            let close = socket.next().await.unwrap().unwrap();
+            let Message::Close(Some(frame)) = close else { panic!("{close:?}") };
+            assert_eq!((u16::from(frame.code), frame.reason.as_str()), (1001, "the server stops"));
+        }
+    });
+    let mut seen = seen_closes(5);
+    seen.sort();
+    let stops = (1001, "the server stops".to_string());
+    assert_eq!(seen[..2], [stops.clone(), stops]);
+    assert_eq!(seen[2], (1006, String::new()), "the end of the stream");
+    assert_eq!(seen[3].0, 1009);
+    assert_eq!(seen[4], (4001, "done".into()));
 }
 
 /// A WebSocket keeps its connection from being idle; the stop of the server closes it with 1001, at once

@@ -377,6 +377,129 @@ impl H3Client {
     }
 }
 
+/// The SETTINGS of an HTTP/3 server, the identifiers and their values: the first frame of its control stream, the
+/// unidirectional stream of type 0 (RFC 9114, 6.2.1 and 7.2.4)
+pub async fn h3_settings(address: SocketAddr) -> Result<Vec<(u64, u64)>, String> {
+    let local: SocketAddr = if address.is_ipv4() { "127.0.0.1:0" } else { "[::1]:0" }.parse().unwrap();
+    let mut endpoint = quinn::Endpoint::client(local).map_err(|e| e.to_string())?;
+    let tls = client_config(Tls { alpn: b"h3", client: None });
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| e.to_string())?;
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    let quic = endpoint
+        .connect(address, "localhost")
+        .map_err(|e| e.to_string())?
+        .await
+        .map_err(|e| e.to_string())?;
+    // The server opens its control stream and those of QPACK, in any order
+    for _ in 0..3 {
+        let mut stream = quic.accept_uni().await.map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 256];
+        loop {
+            match control_settings(&bytes) {
+                Some(Some(settings)) => return Ok(settings),
+                Some(None) => break, // another stream
+                None => {}
+            }
+            match stream.read(&mut chunk).await.map_err(|e| e.to_string())? {
+                Some(length) => bytes.extend_from_slice(&chunk[..length]),
+                None => break,
+            }
+        }
+    }
+    Err("no control stream".into())
+}
+
+/// The settings of a control stream, `Some(None)` for another stream, `None` until there are enough bytes
+fn control_settings(bytes: &[u8]) -> Option<Option<Vec<(u64, u64)>>> {
+    let (kind, mut at) = varint(bytes)?;
+    if kind != 0 {
+        return Some(None);
+    }
+    let (frame, length) = varint(&bytes[at..])?;
+    at += length;
+    assert_eq!(frame, 4, "SETTINGS first");
+    let (size, length) = varint(&bytes[at..])?;
+    at += length;
+    let payload = bytes.get(at..at + size as usize)?;
+    let mut settings = Vec::new();
+    let mut at = 0;
+    while at < payload.len() {
+        let (id, length) = varint(&payload[at..]).expect("a whole frame");
+        at += length;
+        let (value, length) = varint(&payload[at..]).expect("a whole frame");
+        at += length;
+        settings.push((id, value));
+    }
+    Some(Some(settings))
+}
+
+/// A variable-length integer of QUIC (RFC 9000, 16): its value and its length, `None` if it is not all there
+fn varint(bytes: &[u8]) -> Option<(u64, usize)> {
+    let first = *bytes.first()?;
+    let length = 1 << (first >> 6);
+    let bytes = bytes.get(..length)?;
+    let value = bytes[1..].iter().fold(u64::from(first & 0x3f), |value, &byte| value << 8 | u64::from(byte));
+    Some((value, length))
+}
+
+/// A WebSocket of the client over HTTP/3: tungstenite on one end of a pipe, whose other end the stream of the
+/// request carries
+pub type H3ClientSocket = tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>;
+
+impl H3Client {
+    /// Opens a WebSocket with an extended CONNECT (RFC 9220): the head of the answer, and the WebSocket if the server
+    /// accepted it. `headers` replace those of the handshake.
+    pub async fn web_socket(
+        &mut self,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<(http::response::Parts, Option<H3ClientSocket>), String> {
+        use bytes::Buf;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let address = self.quic.remote_address();
+        let request = http::Request::builder()
+            .method("CONNECT")
+            .uri(format!("https://localhost:{}{path}", address.port()))
+            .header("sec-websocket-version", "13");
+        let mut request = request.body(()).unwrap();
+        for (name, value) in headers {
+            let name = http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+            request.headers_mut().insert(name, http::HeaderValue::from_str(value).unwrap());
+        }
+        request.extensions_mut().insert(h3::ext::Protocol::WEBSOCKET);
+        let mut stream = self.sender.send_request(request).await.map_err(|e| e.to_string())?;
+        let (head, ()) = stream.recv_response().await.map_err(|e| e.to_string())?.into_parts();
+        if head.status != StatusCode::OK {
+            return Ok((head, None));
+        }
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (mut from_us, mut to_us) = tokio::io::split(theirs);
+        let (mut send, mut recv) = stream.split();
+        tokio::spawn(async move {
+            let mut buffer = vec![0; 1 << 14];
+            while let Ok(length) = from_us.read(&mut buffer).await {
+                if length == 0 || send.send_data(Bytes::copy_from_slice(&buffer[..length])).await.is_err() {
+                    break;
+                }
+            }
+            let _ = send.finish().await;
+        });
+        tokio::spawn(async move {
+            while let Ok(Some(mut data)) = recv.recv_data().await {
+                if to_us.write_all(&data.copy_to_bytes(data.remaining())).await.is_err() {
+                    break;
+                }
+            }
+            // The end of the stream: the WebSocket reads the end of the pipe
+            let _ = to_us.shutdown().await;
+        });
+        let role = tokio_tungstenite::tungstenite::protocol::Role::Client;
+        Ok((head, Some(tokio_tungstenite::WebSocketStream::from_raw_socket(ours, role, None).await)))
+    }
+}
+
 /// One request of HTTP/3, on a connection of its own
 pub fn send_h3(address: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
     runtime().block_on(async {

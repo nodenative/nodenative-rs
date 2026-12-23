@@ -1,8 +1,11 @@
-//! WebSockets (RFC 6455) of the routes: the handshake on HTTP/1.1 (`Upgrade`) and HTTP/2 (RFC 8441), then messages
-//! both ways. tokio-tungstenite reads and writes the frames.
+//! WebSockets (RFC 6455) of the routes: the handshake on HTTP/1.1 (`Upgrade`), HTTP/2 (RFC 8441) and HTTP/3
+//! (RFC 9220), then messages both ways. tokio-tungstenite reads and writes the frames.
 
 use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::mpsc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,6 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use http::{HeaderValue, StatusCode, Version, header};
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
@@ -17,6 +21,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error, Message as Frame};
 
+use crate::quic::{H3Io, H3Upgrade, H3Upgraded};
 use crate::request::{Request, Response, empty, has_token};
 use crate::server::Active;
 
@@ -51,7 +56,8 @@ pub enum WebSocketMessage {
 #[error("the WebSocket is closed")]
 pub struct WebSocketClosed;
 
-/// A WebSocket that a route accepted: messages both ways over the connection of the request, on HTTP/1.1 and HTTP/2.
+/// A WebSocket that a route accepted: messages both ways over the connection of the request on HTTP/1.1, or its stream
+/// on HTTP/2 and HTTP/3.
 ///
 /// ```
 /// use nodenative_http::{Routes, StatusCode, WebSocket, WebSocketOptions, text};
@@ -78,7 +84,7 @@ pub struct WebSocketClosed;
 #[derive(Debug)]
 pub struct WebSocket {
     /// `None` once closed
-    stream: Option<WebSocketStream<TokioIo<Upgraded>>>,
+    stream: Option<WebSocketStream<Io>>,
     protocol: Option<String>,
     close_timeout: Duration,
     /// Of the server: true once it stops
@@ -110,8 +116,8 @@ impl WebSocket {
     /// A message larger than `max_message_size`
     pub const TOO_BIG: u16 = 1009;
 
-    /// Answers the handshake of a request: 101, or 200 on HTTP/2. Once the connection is upgraded, `handler` gets the
-    /// WebSocket, in a task of its own. Refuses a request that is not a handshake with 400, and another version of
+    /// Answers the handshake of a request: 101, or 200 on HTTP/2 and HTTP/3. Once the connection is upgraded, or the
+    /// answer of HTTP/3 sent, `handler` gets the WebSocket, in a task of its own. Refuses a request that is not a handshake with 400, and another version of
     /// the protocol than 13 with 426.
     pub fn accept<F, Fut>(request: &mut Request, options: &WebSocketOptions, handler: F) -> Response
     where
@@ -131,7 +137,7 @@ impl WebSocket {
         let mut response = empty(if http2 { StatusCode::OK } else { StatusCode::SWITCHING_PROTOCOLS });
         let headers = response.headers_mut();
         if !http2 {
-            // HTTP/2 has no key: its streams can't be taken for another protocol
+            // HTTP/2 and HTTP/3 have no key: their streams can't be taken for another protocol
             let Some(key) = request.header("sec-websocket-key").filter(|key| is_key(key)) else {
                 return empty(StatusCode::BAD_REQUEST);
             };
@@ -145,9 +151,18 @@ impl WebSocket {
             headers
                 .insert("sec-websocket-protocol", HeaderValue::from_str(protocol).expect("a header already"));
         }
-        let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
-            tracing::warn!("{}: a WebSocket on a request that didn't come from a connection", request.uri());
-            return empty(StatusCode::INTERNAL_SERVER_ERROR);
+        let upgrade = match request.extensions_mut().remove::<OnUpgrade>() {
+            Some(upgrade) => Upgrade::Hyper(upgrade),
+            None => match request.extensions_mut().remove::<H3Upgrade>().and_then(|upgrade| upgrade.take()) {
+                Some(upgrade) => Upgrade::Http3(upgrade),
+                None => {
+                    tracing::warn!(
+                        "{}: a WebSocket on a request that didn't come from a connection",
+                        request.uri()
+                    );
+                    return empty(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+            },
         };
         let server = request.connection().server.as_ref();
         let active = server.map(|server| server.activity.start());
@@ -160,12 +175,22 @@ impl WebSocket {
         tokio::spawn(async move {
             // The server waits for the handler, also for what it does after the close
             let _finished = finished.clone();
-            let upgraded = match upgrade.await {
-                Ok(upgraded) => upgraded,
+            let io = match upgrade {
+                Upgrade::Hyper(upgrade) => upgrade
+                    .await
+                    .map(|upgraded| Io::Upgraded(TokioIo::new(upgraded)))
+                    .map_err(|e| e.to_string()),
+                Upgrade::Http3(upgrade) => upgrade
+                    .stream()
+                    .await
+                    .map(|io| Io::H3(Box::new(io)))
+                    .map_err(|_| "the answer failed".into()),
+            };
+            let io = match io {
+                Ok(io) => io,
                 Err(error) => return tracing::debug!("{remote}: no WebSocket: {error}"),
             };
-            let stream =
-                WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await;
+            let stream = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
             let socket = WebSocket {
                 stream: Some(stream),
                 protocol,
@@ -335,6 +360,53 @@ impl Drop for WebSocket {
             })
             .await;
         });
+    }
+}
+
+/// What gives the connection or the stream of a WebSocket, once answered
+enum Upgrade {
+    /// HTTP/1.1 and HTTP/2
+    Hyper(OnUpgrade),
+    Http3(H3Upgraded),
+}
+
+/// What carries the frames of a WebSocket: a function of each, not a `dyn` call
+#[derive(Debug)]
+enum Io {
+    Upgraded(TokioIo<Upgraded>),
+    /// Boxed: 700 bytes
+    H3(Box<H3Io>),
+}
+
+impl AsyncRead for Io {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Upgraded(io) => Pin::new(io).poll_read(cx, buf),
+            Io::H3(io) => Pin::new(io).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Io {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Io::Upgraded(io) => Pin::new(io).poll_write(cx, data),
+            Io::H3(io) => Pin::new(io).poll_write(cx, data),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Upgraded(io) => Pin::new(io).poll_flush(cx),
+            Io::H3(io) => Pin::new(io).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Upgraded(io) => Pin::new(io).poll_shutdown(cx),
+            Io::H3(io) => Pin::new(io).poll_shutdown(cx),
+        }
     }
 }
 
