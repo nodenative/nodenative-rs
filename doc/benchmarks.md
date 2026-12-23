@@ -320,7 +320,9 @@ up to 30% from round to round.
 ### What it says
 
 - A cell read again in a cycle costs about 1 ns in Rust and in C++ with LTO: 16 cells read 8 times take 150 to 165 ns
-  through a cycle cache, against 590 to 640 ns direct for values of 32 bytes. C++ at `-O2` takes 385 to 400 ns.
+  through a cycle cache, against 590 to 640 ns direct for values of 32 bytes. C++ at `-O2` takes 385 to 400 ns: clang
+  calls `fresh()` at each read there ([asm](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-cpp-o2-asm.txt)), as LLVM
+  called the reads of a Rust cycle before they were `#[inline(always)]`.
 - Idle, the first read of a cell that didn't change loads its state only: 16 cells of 256 bytes read once take 62 to
   70 ns through a cycle cache (88 in C++ at `-O2`), against 188 to 192 ns direct, which copies the values.
 - Busy, a cycle that reads each cell once costs more through a cycle cache than direct (390 against 265 to 275 ns for
