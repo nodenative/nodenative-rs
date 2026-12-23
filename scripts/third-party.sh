@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 # Normal dependencies of every crate of the workspace, default features, every platform; not the dev-dependencies, the
 # build scripts' or the proc-macros, which a binary doesn't contain
-crates=$(cargo tree --workspace --locked --target all -e normal,no-proc-macro --prefix none --format '{p}|{l}' |
+crates=$(cargo tree --workspace --locked --color never --target all -e normal,no-proc-macro --prefix none --format '{p}|{l}' |
     sed -E 's/ \(\*\)$//' | grep -v '^nodenative' | grep . | sed -E 's/^([^ ]+) v[^|]*\|/\1|/' | sort -u | sort -t'|' -k1,1)
 
 cat <<'TEXT'
