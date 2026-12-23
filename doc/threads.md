@@ -6,7 +6,7 @@ config carries the messages, in a lock-free ring.
 
 ```yaml
 threads:
-  - { name: feed, wait: spin }        # optional: what the thread does when it has nothing to do
+  - { name: feed, wait: spin, cpu: 3 }  # optional: what the thread does when it has nothing to do, its CPU
 nodes:
   - { type: FeedNode, name: feed, thread: feed }
   - { type: StrategyNode, name: strategy, thread: strategy }
@@ -210,6 +210,29 @@ A thread runs its turns in a loop: it takes the messages of its rings, then call
 
 A thread without rings and without pollers sleeps until the engine sends it something: a phase, a stop.
 
+## Cores
+
+`cpu` pins a thread to a CPU when it starts, before its first node. `engine`, the engine's own thread, is pinned when
+`Engine::start()` begins: the thread that calls it stays pinned.
+
+```yaml
+threads:
+  - { name: feed, wait: spin, cpu: 3 }
+  - { name: engine, cpu: 2 }
+```
+
+A pinned thread keeps its caches, and the scheduler doesn't move it: one source of latency spikes less. Give a thread
+that spins a CPU that nothing else uses (`isolcpus` or a cgroup on Linux). Linux and Windows can pin a thread, Windows
+to one of its first 64 CPUs (its first processor group). macOS has no call for it, and Apple Silicon ignores its
+affinity tags. A thread that can't be pinned, there or to a CPU that is not there, logs a warning and runs unpinned:
+
+```text
+WARN thread feed runs unpinned: cpu 3: only Linux and Windows can pin a thread
+```
+
+`pin_thread(cpu)` pins a thread of your own, and `current_cpu()` tells which CPU runs the calling thread, on Linux and
+Windows.
+
 ## Panics
 
 A thread whose node panics ends, and drops its nodes; the rings don't wait for it anymore. `Engine::run()` returns
@@ -227,7 +250,8 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | A ConflatedDisruptor takes a message name from one thread, and its cells are not locked | From any number of threads: the cells are locked when there are several | The same as the other Disruptor nodes |
 | A ConflatedDisruptor has a queue of keys for each subscriber node | One ring of keys for each thread | A message crosses once, as in a Disruptor node |
 | Its log: `...; subscribers strategy, risk` | `...; from io; to r; rings of 512 keys` | The threads, as for the other Disruptor nodes |
-| `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait }]` | There is no event loop yet. `cpu` (pinning) comes later. |
+| `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait, cpu }]` | There is no event loop yet |
+| `cpu` for the threads of the nodes | Also for `engine`, the engine's own thread | Its nodes may spin too |
 
 Not there yet: Disruptor and ConflatedDisruptor nodes in shared memory (`shm: true` is a configuration error).
 

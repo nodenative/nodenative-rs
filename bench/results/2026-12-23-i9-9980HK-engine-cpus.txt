@@ -1,0 +1,28 @@
+# cargo bench -p nodenative --bench engine -- 10000 2 3, then -- 10000 2 (a usage error, exit status 2), on macOS: the
+# publisher can't be pinned, and the reader thread logs a warning; both run unpinned. Branch thread-cpu.
+# load before: 3.89 20.83 16.64 at 17:09
+can't pin the publisher to CPU 2: only Linux can pin a thread
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       48       77
+Disruptor, reader thread spin                       115      194      234    30860
+Disruptor, reader thread yield                      107      270      286      295
+Disruptor, reader thread sleep                      114      290      299    16922
+ThrottleDisruptor 1ns, reader thread spin           110      167      286    20423
+ConflatedDisruptor, reader thread spin              214      246      262      291
+ConflatedDisruptor, reader thread sleep             301      344    16606    24806
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                         11.1     11.1     89.8    100.0%
+Disruptor, reader thread spin                      28.9     28.9     34.6    100.0%
+Disruptor, reader thread yield                     36.2     36.2     27.6    100.0%
+Disruptor, reader thread sleep                     48.8     48.8     20.5    100.0%
+ThrottleDisruptor 1ns, reader thread spin          46.7     46.7     21.4    100.0%
+ConflatedDisruptor, reader thread spin             66.0     66.0     15.2     90.2%
+ConflatedDisruptor, reader thread sleep            76.3     76.3     13.1     99.9%
+# exit 0
+Caused by:
+  process didn't exit successfully: `target/release/build/nodenative/8b002bf1a727e667/out/engine-8b002bf1a727e667 10000 2 --bench` (exit status: 2)
+# exit 0
+# load after: 3.74 20.52 16.55 at 17:09

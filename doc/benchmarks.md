@@ -799,7 +799,7 @@ cargo bench -p nodenative-net --bench announcing       # Messages during an anno
 cargo bench -p nodenative-net --bench send             # The stage send; CASE=udp or tcp
 cargo bench -p nodenative-http --bench uri_template    # URI templates
 cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2 or h3
-cargo bench -p nodenative --bench engine -- 100000     # Engine: messages of each latency case
+cargo bench -p nodenative --bench engine -- 100000     # Engine: messages; `-- 100000 2 3` pins to CPUs 2, 3
 cargo bench -p nodenative --bench tokio                # Tokio
 ```
 

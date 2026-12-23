@@ -824,6 +824,7 @@ dependencies = [
  "clap",
  "crossbeam-utils",
  "inventory",
+ "libc",
  "nodenative",
  "nodenative-channel",
  "nodenative-config",
@@ -835,6 +836,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

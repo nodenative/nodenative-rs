@@ -93,7 +93,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |
 | MsgPrinter | done |
-| Pinning threads to cores | next |
+| Pinning threads to cores | done: Linux and Windows, macOS can't pin |
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |
 | TCP conflation and UDP recovery; QUIC; threads that wait for sockets | next |
