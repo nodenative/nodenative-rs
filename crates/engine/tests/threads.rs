@@ -453,7 +453,6 @@ fn errors() {
         start_error("nodes: [{ type: Disruptor, thread: a, params: { capacity: 2, messages: [A] } }]"),
         "a.yaml:1:36: a Disruptor has no thread: it is between the threads"
     );
-    assert!(start_error("threads: [{ name: io, cpu: 3 }]").starts_with("a.yaml:1:23: unknown field `cpu`"));
     assert_eq!(
         start_error("threads: [{ name: io }, { name: io, wait: spin }]"),
         "a.yaml:1:25: the thread io is there twice"

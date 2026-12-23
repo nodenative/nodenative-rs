@@ -5,6 +5,7 @@
 //! - [`Node`], [`NodeContext`]: a part of an application, and how it gets its params, publishers and subscriptions
 //! - [`Engine`]: symbol tables, message names and nodes, and the phases of their start and stop
 //! - [`DisruptorNode`], [`Wait`]: messages between the threads of the nodes
+//! - [`pin_thread`], [`current_cpu`]: threads pinned to CPUs, as `cpu` of the threads of a config does
 //! - [`LvcNode`], [`LvcReader`], [`RawLvcReader`]: the latest message of each symbol, for nodes of any thread
 //! - [`NodeRing`]: the messages of any names, from all threads, for one node
 //! - [`Engine::table`], [`TableSource`]: tables of reference data from the config, in the formats of the registry
@@ -14,6 +15,7 @@
 
 mod configure;
 mod conflated;
+mod cpu;
 mod disruptor;
 mod engine;
 mod error;
@@ -31,6 +33,7 @@ mod tables;
 mod thread;
 mod wiring;
 
+pub use cpu::{current_cpu, pin_thread};
 pub use disruptor::DisruptorNode;
 pub use engine::Engine;
 pub use error::EngineError;

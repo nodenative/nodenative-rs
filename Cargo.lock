@@ -824,6 +824,7 @@ dependencies = [
  "clap",
  "crossbeam-utils",
  "inventory",
+ "libc",
  "nodenative",
  "nodenative-channel",
  "nodenative-config",

@@ -4,7 +4,8 @@
 //! them. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same message, cases and output:
 //! `bench/engine.sh` runs both.
 //!
-//! usage: `cargo bench -p nodenative --bench engine [-- MESSAGES]`. The machine must be idle: check uptime.
+//! usage: `cargo bench -p nodenative --bench engine [-- MESSAGES [PUBLISHER_CPU READER_CPU]]`. The CPUs pin the threads
+//! (Linux only). The machine must be idle: check uptime.
 //! `CASE=...` runs only the cases that contain the text.
 
 use std::hint::black_box;
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use nodenative::config::parse_yaml;
-use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message, pin_thread};
 
 /// Nanoseconds of a steady clock
 fn now() -> i64 {
@@ -115,7 +116,7 @@ struct Run {
     bus: Bus,
 }
 
-fn config(run: &Run) -> String {
+fn config(run: &Run, reader_cpu: Option<usize>) -> String {
     let yaml = "symbols: [{ type: main, capacity: 8 }]\n";
     let Some(wait) = run.wait else {
         return format!(
@@ -131,20 +132,21 @@ fn config(run: &Run) -> String {
             "{ name: bus, type: ConflatedDisruptor, params: { symbols: main, messages: [Ticks] } }"
         }
     };
+    let cpu = reader_cpu.map_or(String::new(), |cpu| format!(", cpu: {cpu}"));
     format!(
-        "{yaml}threads: [{{ name: reader, wait: {wait} }}]\nnodes:\n  - {bus}\n  - {{ name: feed, type: Feed }}\n  - \
+        "{yaml}threads: [{{ name: reader, wait: {wait}{cpu} }}]\nnodes:\n  - {bus}\n  - {{ name: feed, type: Feed }}\n  - \
          {{ name: reader, type: Reader, thread: reader }}\n"
     )
 }
 
 /// Starts an engine for a run that records into `record`
-fn start(run: &Run, record: &Arc<Record>) -> (Engine, std::rc::Rc<FeedNode>) {
+fn start(run: &Run, record: &Arc<Record>, reader_cpu: Option<usize>) -> (Engine, std::rc::Rc<FeedNode>) {
     *RECORD.lock().unwrap() = Some(record.clone());
     let mut registry = Registry::new();
     registry.add_message::<TickMsg>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<ReaderNode>("Reader").unwrap();
     let mut engine = Engine::new(registry);
-    engine.configure(&parse_yaml(&config(run), "benchmark.yaml").unwrap()).unwrap();
+    engine.configure(&parse_yaml(&config(run, reader_cpu), "benchmark.yaml").unwrap()).unwrap();
     engine.start().unwrap();
     let feed = engine.node::<FeedNode>("feed").expect("on this thread");
     (engine, feed)
@@ -155,10 +157,10 @@ fn percentile(sorted: &[i64], p: f64) -> i64 {
 }
 
 /// One message at a time: the next one once the reader got the last, so that none waits in a queue
-fn latency(run: &Run, count: u64) {
+fn latency(run: &Run, count: u64, reader_cpu: Option<usize>) {
     let warmup = count / 10;
     let record = Arc::new(Record::new((warmup + count) as usize));
-    let (mut engine, feed) = start(run, &record);
+    let (mut engine, feed) = start(run, &record, reader_cpu);
     for seq in 0..warmup + count {
         feed.publish(seq, now());
         record.wait_for(seq);
@@ -180,9 +182,9 @@ fn latency(run: &Run, count: u64) {
 
 /// As many messages as the publisher can: nanoseconds per message, until the reader got the last. The time of a message
 /// is its seq (0 in C++): a throttle lets them all pass.
-fn throughput(run: &Run, count: u64) {
+fn throughput(run: &Run, count: u64, reader_cpu: Option<usize>) {
     let record = Arc::new(Record::new(0));
-    let (mut engine, feed) = start(run, &record);
+    let (mut engine, feed) = start(run, &record, reader_cpu);
     let warmup = count / 10;
     for seq in 0..warmup {
         feed.publish(seq, seq as i64);
@@ -211,14 +213,23 @@ fn throughput(run: &Run, count: u64) {
 }
 
 fn main() {
-    let count = match std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
-        Some(arg) => arg.parse().ok().filter(|&count| count > 0),
-        None => Some(100_000),
+    let args: Vec<String> = std::env::args().skip(1).filter(|arg| !arg.starts_with('-')).collect();
+    let count = args.first().map_or(Some(100_000), |arg| arg.parse().ok().filter(|&count| count > 0));
+    let cpus = match &args[..] {
+        [_, publisher, reader] => publisher.parse().ok().zip(reader.parse().ok()).map(Some),
+        [] | [_] => Some(None),
+        _ => None,
     };
-    let Some(count) = count else {
-        eprintln!("usage: engine [MESSAGES]");
+    let (Some(count), Some(cpus)) = (count, cpus) else {
+        eprintln!("usage: engine [MESSAGES [PUBLISHER_CPU READER_CPU]]");
         std::process::exit(2);
     };
+    let reader_cpu = cpus.map(|(publisher, reader): (usize, usize)| {
+        if let Err(error) = pin_thread(publisher) {
+            eprintln!("can't pin the publisher to CPU {publisher}: {error}");
+        }
+        reader
+    });
     let sink = AtomicI64::new(0);
     let clock_start = now();
     for _ in 0..1_000_000 {
@@ -241,11 +252,11 @@ fn main() {
     );
     println!("{:<46} {:>8} {:>8} {:>8} {:>8}", "", "p50", "p99", "p99.9", "max");
     for run in runs.iter().filter(chosen) {
-        latency(run, count);
+        latency(run, count, reader_cpu);
     }
     println!("\nThroughput, messages published as fast as possible, {} messages", count * 10);
     println!("{:<46} {:>8} {:>8} {:>8} {:>9}", "", "ns/pub", "ns/msg", "M msg/s", "handled");
     for run in runs.iter().filter(chosen) {
-        throughput(run, count * 10);
+        throughput(run, count * 10, reader_cpu);
     }
 }

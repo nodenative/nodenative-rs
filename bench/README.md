@@ -70,6 +70,7 @@ replace it during the run:
 bench/engine.sh 5 bench/results/mine.tsv                  # 5 rounds, every row in mine.tsv
 MESSAGES=10000 CPP_ENGINE=/tmp/engine_benchmark bench/engine.sh 1   # a copy of the C++ program
 cargo bench -p nodenative --bench engine -- 10000         # Rust only; CASE=spin runs the cases with this text
+cargo bench -p nodenative --bench engine -- 10000 2 3     # the publisher pinned to CPU 2, the reader to 3 (Linux)
 ```
 
 The tokio bench is Rust only, and doesn't need nodenative's sources:
@@ -150,3 +151,4 @@ empty cell: the section of the doc says it.
 | [2026-12-23-i9-9980HK-engine-conflated-2.tsv](results/2026-12-23-i9-9980HK-engine-conflated-2.tsv) | 2026-12-23 11:14 | an `engine_benchmark` of 10:42, built from changes in progress on `e045aad`, copied before the run | 2.9, then 2.5 ([log](results/2026-12-23-i9-9980HK-engine-conflated-2.log)) | [ConflatedDisruptor](../doc/benchmarks.md#conflateddisruptor): `engine.sh 5` after the fix, the numbers of the tables. |
 | [2026-12-23-i9-9980HK-run-them.txt](results/2026-12-23-i9-9980HK-run-them.txt) | 2026-12-23 11:59 to 12:16 | `40177ff`; copies of its `engine_sample` of 2026-12-22 20:36 and `engine_benchmark` of 11:40 | 9.6, then 1.8 to 6: indicative | each command of [Run them](../doc/benchmarks.md#run-them) once, with 1 round or 10000 messages where a script takes a count, to check that it runs: all did |
 | [2026-12-23-i9-9980HK-ring-cpp-spsc.txt](results/2026-12-23-i9-9980HK-ring-cpp-spsc.txt) | 2026-12-23 13:19 | `40177ff`, after its PR 40 | 5.2 to 5.4: indicative | the C++ ring with `-DNNATIVE_DISRUPTOR_SPSC=1` and without, in turns, to check the command of [Run them](#run-them): 1→1 42 to 43 ns with the `SpscRing`, 16 with the slots |
+| [2026-12-23-i9-9980HK-engine-cpus.txt](results/2026-12-23-i9-9980HK-engine-cpus.txt) | 2026-12-23 17:09 | | 3.9 (21 over 5 minutes, from builds): indicative | `cargo bench -p nodenative --bench engine -- 10000 2 3`, to check the CPU arguments: on macOS nothing can be pinned, so it says so and runs unpinned; `-- 10000 2` gives the usage |

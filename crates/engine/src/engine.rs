@@ -60,6 +60,8 @@ pub struct Engine {
     pub(crate) workers: Vec<Worker>,
     /// By name of the thread, from the config
     waits: BTreeMap<String, Wait>,
+    /// The CPUs to pin threads to, by name of the thread
+    cpus: BTreeMap<String, usize>,
     nodes: Vec<NodeEntry>,
     pub(crate) disruptors: Vec<DisruptorNode>,
     pub(crate) lvcs: Vec<LvcNode>,
@@ -74,6 +76,7 @@ impl Engine {
             state: State::Created,
             workers: Vec::new(),
             waits: BTreeMap::new(),
+            cpus: BTreeMap::new(),
             nodes: Vec::new(),
             disruptors: Vec::new(),
             lvcs: Vec::new(),
@@ -103,6 +106,13 @@ impl Engine {
         self.waits.get(thread).copied().unwrap_or_default()
     }
 
+    /// Pins a thread to a CPU when it starts, before the first node of the thread; `engine`, the engine's own, when
+    /// [`start`](Self::start) begins: the thread that calls it stays pinned. A thread that can't be pinned (on macOS,
+    /// or to a CPU that is not online) logs a warning and runs unpinned. See [`pin_thread`](crate::pin_thread).
+    pub fn set_cpu(&mut self, thread: &str, cpu: usize) {
+        self.cpus.insert(thread.into(), cpu);
+    }
+
     pub(crate) fn thread_name(&self, thread: usize) -> &str {
         thread.checked_sub(1).map_or(ENGINE_THREAD, |at| &self.workers[at].name)
     }
@@ -124,7 +134,8 @@ impl Engine {
         if let Some(at) = self.workers.iter().position(|worker| worker.name == name) {
             return Ok(at + 1);
         }
-        self.workers.push(Worker::spawn(name, self.shared.clone(), self.wait(name))?);
+        let cpu = self.cpus.get(name).copied();
+        self.workers.push(Worker::spawn(name, self.shared.clone(), self.wait(name), cpu)?);
         Ok(self.workers.len())
     }
 
@@ -430,6 +441,9 @@ impl Engine {
             State::Created => {}
             State::Running => return Err(EngineError::AlreadyStarted),
             State::Stopped => return Err(EngineError::Stopped),
+        }
+        if let Some(&cpu) = self.cpus.get(ENGINE_THREAD) {
+            crate::cpu::pin_or_warn(ENGINE_THREAD, cpu);
         }
         let result = self.add_latency_monitor().and_then(|()| {
             info!("starting {} nodes on {} threads", self.nodes.len(), self.workers.len() + 1);

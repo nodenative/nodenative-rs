@@ -45,6 +45,7 @@ struct ThreadEntry {
     name: String,
     #[serde(default)]
     wait: Wait,
+    cpu: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +156,9 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
             return Err(value.error(format!("the thread {} is there twice", entry.name)).into());
         }
         engine.set_wait(&entry.name, entry.wait);
+        if let Some(cpu) = entry.cpu {
+            engine.set_cpu(&entry.name, cpu);
+        }
         threads.push((entry.name, value));
     }
     if let Some(value) = config.get("latency") {

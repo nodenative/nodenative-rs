@@ -17,6 +17,7 @@ bytemuck.workspace = true
 crossbeam-utils.workspace = true
 clap = { workspace = true, optional = true }
 inventory.workspace = true
+libc.workspace = true
 nodenative-channel.workspace = true
 nodenative-config.workspace = true
 nodenative-core.workspace = true

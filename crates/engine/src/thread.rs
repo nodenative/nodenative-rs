@@ -9,6 +9,7 @@ use std::time::Duration;
 use crossbeam_utils::Backoff;
 use serde::Deserialize;
 
+use crate::cpu;
 use crate::error::EngineError;
 use crate::local::{Local, Shared};
 
@@ -72,13 +73,25 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn spawn(name: &str, shared: Arc<Shared>, wait: Wait) -> Result<Self, EngineError> {
+    /// Starts the thread, pinned to `cpu` if there is one
+    pub(crate) fn spawn(
+        name: &str,
+        shared: Arc<Shared>,
+        wait: Wait,
+        cpu: Option<usize>,
+    ) -> Result<Self, EngineError> {
         let (commands, receiver) = channel();
         let ready = Arc::new(AtomicBool::new(false));
         let known = ready.clone();
+        let thread = name.to_owned();
         let handle = thread::Builder::new()
             .name(name.into())
-            .spawn(move || run(shared, &receiver, &known, wait))
+            .spawn(move || {
+                if let Some(cpu) = cpu {
+                    cpu::pin_or_warn(&thread, cpu);
+                }
+                run(shared, &receiver, &known, wait)
+            })
             .map_err(|source| EngineError::Thread { thread: name.into(), source })?;
         Ok(Self { name: name.into(), commands: Some(commands), ready, handle: Some(handle) })
     }
