@@ -1,0 +1,11 @@
+# bench/cpp/lvc_cycle.cpp at -O2 against nodenative d9aa34a, as compare.sh builds it, with -S: the calls in cycled(),
+# the cycle of the LvcCycleCache cases. 2026-12-23 18:45
+# c++ -std=c++23 -O2 -DNDEBUG -DQUILL_DISABLE_NON_PREFIXED_MACROS -I<copy>/include -I<copy>/deps/quill/include -S bench/cpp/lvc_cycle.cpp
+	callq	native::util::LvcCycleCache::fresh(unsigned int)
+	callq	native::util::LvcCycleCache::fresh(unsigned int)
+	callq	native::util::detail::LvcCycleBase::throwTooLarge(unsigned int, unsigned int) const
+	callq	native::util::detail::LvcCycleBase::throwTooLarge(unsigned int, unsigned int) const
+	callq	native::util::detail::LvcCycleBase::throwOpen() const
+	callq	__Unwind_Resume
+fresh() is called for each read: clang doesn't inline it at -O2. The build with -O3 -flto takes 154 ns for 16 cells read 8 times,
+against 385 ns at -O2 (its asm not read).

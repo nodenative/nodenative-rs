@@ -1,0 +1,373 @@
+# lvc_cycle bench, Rust LTO, in turns, 5 rounds: regs (the slow paths inlined); outline (the slow paths, refresh, #[inline(never)])
+# waited 30s; start 2026-12-23 18:37, load 2.93 2.91 3.20
+## regs round 1, load 2.93 2.91 3.20
+16 cells of 32 B, 1x, idle: direct	72.35	92.45	93.02
+16 cells of 32 B, 1x, idle: cycle	63.52	66.68	104.69
+16 cells of 32 B, 2x, idle: direct	142.09	142.31	200.10
+16 cells of 32 B, 2x, idle: cycle	66.26	70.50	80.31
+16 cells of 32 B, 8x, idle: direct	567.89	580.88	1264.89
+16 cells of 32 B, 8x, idle: cycle	145.72	149.11	175.35
+16 cells of 32 B, 1x, busy: direct	219.22	281.09	424.53
+16 cells of 32 B, 1x, busy: cycle	356.75	386.61	476.48
+16 cells of 32 B, 2x, busy: direct	482.72	567.59	681.48
+16 cells of 32 B, 2x, busy: cycle	254.86	364.41	696.96
+16 cells of 32 B, 8x, busy: direct	1846.01	2076.71	3144.01
+16 cells of 32 B, 8x, busy: cycle	426.16	485.46	581.46
+16 cells of 256 B, 1x, idle: direct	167.67	171.40	213.55
+16 cells of 256 B, 1x, idle: cycle	65.12	69.30	75.80
+16 cells of 256 B, 2x, idle: direct	317.56	331.74	390.25
+16 cells of 256 B, 2x, idle: cycle	70.28	72.25	79.57
+16 cells of 256 B, 8x, idle: direct	1278.46	1307.45	1740.49
+16 cells of 256 B, 8x, idle: cycle	142.58	149.08	179.35
+16 cells of 256 B, 1x, busy: direct	808.37	1163.09	1444.86
+16 cells of 256 B, 1x, busy: cycle	1053.60	1211.47	1684.34
+16 cells of 256 B, 2x, busy: direct	1745.34	2320.98	2746.96
+16 cells of 256 B, 2x, busy: cycle	947.02	1236.93	1486.56
+16 cells of 256 B, 8x, busy: direct	7620.87	9479.16	11743.42
+16 cells of 256 B, 8x, busy: cycle	1219.81	1610.84	2361.79
+4096 quotes, mid 1x, idle: direct	24015.62	24586.50	40490.25
+4096 quotes, mid 1x, idle: cycle	23920.75	23985.69	24121.12
+4096 quotes, mid 1x, idle: transform	17024.75	17047.75	19936.19
+4096 quotes, mid 4x, idle: direct	93308.00	100689.25	102690.00
+4096 quotes, mid 4x, idle: cycle	42727.00	43724.75	81234.25
+4096 quotes, mid 4x, idle: transform	30248.00	30965.00	35051.00
+4096 quotes, mid 1x, busy: direct	31824.50	38690.75	77543.00
+4096 quotes, mid 1x, busy: cycle	45743.75	48574.88	72333.12
+4096 quotes, mid 1x, busy: transform	38308.81	43102.69	63159.69
+4096 quotes, mid 4x, busy: direct	129784.75	133578.75	202848.25
+4096 quotes, mid 4x, busy: cycle	66320.75	67472.00	122227.25
+4096 quotes, mid 4x, busy: transform	49064.75	51730.25	93783.00
+## outline round 1, load 2.93 2.91 3.20
+16 cells of 32 B, 1x, idle: direct	73.44	74.09	94.02
+16 cells of 32 B, 1x, idle: cycle	60.57	61.42	84.65
+16 cells of 32 B, 2x, idle: direct	149.91	150.83	160.09
+16 cells of 32 B, 2x, idle: cycle	75.87	79.48	177.63
+16 cells of 32 B, 8x, idle: direct	596.78	853.06	1467.57
+16 cells of 32 B, 8x, idle: cycle	147.68	149.49	418.52
+16 cells of 32 B, 1x, busy: direct	255.21	276.04	516.04
+16 cells of 32 B, 1x, busy: cycle	336.08	371.35	447.32
+16 cells of 32 B, 2x, busy: direct	477.53	493.39	638.99
+16 cells of 32 B, 2x, busy: cycle	279.99	418.93	599.32
+16 cells of 32 B, 8x, busy: direct	1792.78	2008.44	3064.12
+16 cells of 32 B, 8x, busy: cycle	369.08	491.22	656.88
+16 cells of 256 B, 1x, idle: direct	167.79	171.52	260.69
+16 cells of 256 B, 1x, idle: cycle	67.42	70.90	77.86
+16 cells of 256 B, 2x, idle: direct	347.43	355.52	375.88
+16 cells of 256 B, 2x, idle: cycle	78.50	84.24	90.61
+16 cells of 256 B, 8x, idle: direct	1273.43	1421.55	1603.57
+16 cells of 256 B, 8x, idle: cycle	138.07	138.16	284.42
+16 cells of 256 B, 1x, busy: direct	961.82	1147.02	1375.97
+16 cells of 256 B, 1x, busy: cycle	975.15	1217.07	1517.70
+16 cells of 256 B, 2x, busy: direct	1874.64	2437.41	3242.70
+16 cells of 256 B, 2x, busy: cycle	1069.04	1244.74	1499.14
+16 cells of 256 B, 8x, busy: direct	7014.58	9041.29	11928.32
+16 cells of 256 B, 8x, busy: cycle	1161.62	1300.20	1996.51
+4096 quotes, mid 1x, idle: direct	24219.50	24294.00	28569.12
+4096 quotes, mid 1x, idle: cycle	22469.75	24131.44	59817.38
+4096 quotes, mid 1x, idle: transform	20581.75	20607.06	26124.31
+4096 quotes, mid 4x, idle: direct	95702.25	96731.75	146521.75
+4096 quotes, mid 4x, idle: cycle	42552.25	42668.25	54121.25
+4096 quotes, mid 4x, idle: transform	29398.75	30056.75	34104.50
+4096 quotes, mid 1x, busy: direct	31856.44	35616.25	48079.62
+4096 quotes, mid 1x, busy: cycle	48847.00	51062.75	66311.12
+4096 quotes, mid 1x, busy: transform	41793.19	45866.31	69140.94
+4096 quotes, mid 4x, busy: direct	142058.00	163677.50	211672.00
+4096 quotes, mid 4x, busy: cycle	66019.75	71415.25	96447.50
+4096 quotes, mid 4x, busy: transform	52839.75	54214.00	62238.75
+## regs round 2, load 2.85 2.90 3.19
+16 cells of 32 B, 1x, idle: direct	72.35	72.36	136.79
+16 cells of 32 B, 1x, idle: cycle	58.64	60.25	64.73
+16 cells of 32 B, 2x, idle: direct	148.55	152.24	166.47
+16 cells of 32 B, 2x, idle: cycle	70.90	74.44	82.09
+16 cells of 32 B, 8x, idle: direct	592.65	608.20	634.90
+16 cells of 32 B, 8x, idle: cycle	149.12	156.21	180.78
+16 cells of 32 B, 1x, busy: direct	192.57	276.74	403.50
+16 cells of 32 B, 1x, busy: cycle	312.10	365.05	448.29
+16 cells of 32 B, 2x, busy: direct	509.74	622.50	960.34
+16 cells of 32 B, 2x, busy: cycle	321.45	495.96	738.00
+16 cells of 32 B, 8x, busy: direct	2093.19	2165.52	2586.41
+16 cells of 32 B, 8x, busy: cycle	403.31	535.54	784.88
+16 cells of 256 B, 1x, idle: direct	167.05	168.67	222.51
+16 cells of 256 B, 1x, idle: cycle	57.02	61.10	72.67
+16 cells of 256 B, 2x, idle: direct	332.21	339.45	481.44
+16 cells of 256 B, 2x, idle: cycle	72.19	76.28	85.75
+16 cells of 256 B, 8x, idle: direct	1306.96	1336.77	1444.61
+16 cells of 256 B, 8x, idle: cycle	149.06	152.64	155.14
+16 cells of 256 B, 1x, busy: direct	820.98	1181.11	1377.63
+16 cells of 256 B, 1x, busy: cycle	970.91	1250.16	1493.51
+16 cells of 256 B, 2x, busy: direct	1731.37	2345.99	2774.96
+16 cells of 256 B, 2x, busy: cycle	784.00	1306.83	1935.51
+16 cells of 256 B, 8x, busy: direct	5986.92	9318.00	10343.57
+16 cells of 256 B, 8x, busy: cycle	1171.07	1287.86	1817.83
+4096 quotes, mid 1x, idle: direct	24557.12	25126.31	26739.44
+4096 quotes, mid 1x, idle: cycle	22797.44	22915.38	34418.94
+4096 quotes, mid 1x, idle: transform	16950.19	18232.19	27757.38
+4096 quotes, mid 4x, idle: direct	102918.25	105548.75	110727.25
+4096 quotes, mid 4x, idle: cycle	44448.25	46697.50	50325.25
+4096 quotes, mid 4x, idle: transform	31166.75	31951.50	36301.50
+4096 quotes, mid 1x, busy: direct	33145.94	42188.69	79359.94
+4096 quotes, mid 1x, busy: cycle	46321.12	55706.25	77287.00
+4096 quotes, mid 1x, busy: transform	42440.88	44533.56	69607.12
+4096 quotes, mid 4x, busy: direct	129617.00	155464.75	225198.25
+4096 quotes, mid 4x, busy: cycle	64432.50	67521.25	81867.50
+4096 quotes, mid 4x, busy: transform	51276.00	52065.75	64624.00
+## outline round 2, load 2.78 2.88 3.18
+16 cells of 32 B, 1x, idle: direct	73.44	76.79	83.51
+16 cells of 32 B, 1x, idle: cycle	65.30	71.72	92.43
+16 cells of 32 B, 2x, idle: direct	153.64	158.08	224.28
+16 cells of 32 B, 2x, idle: cycle	74.23	74.66	178.97
+16 cells of 32 B, 8x, idle: direct	582.50	609.54	1318.91
+16 cells of 32 B, 8x, idle: cycle	150.49	151.07	471.85
+16 cells of 32 B, 1x, busy: direct	215.98	270.63	479.92
+16 cells of 32 B, 1x, busy: cycle	274.14	399.00	554.11
+16 cells of 32 B, 2x, busy: direct	448.32	585.82	851.12
+16 cells of 32 B, 2x, busy: cycle	295.12	447.33	612.89
+16 cells of 32 B, 8x, busy: direct	1722.62	2348.64	3466.35
+16 cells of 32 B, 8x, busy: cycle	348.00	686.43	1167.87
+16 cells of 256 B, 1x, idle: direct	195.89	216.08	295.54
+16 cells of 256 B, 1x, idle: cycle	65.81	65.86	110.60
+16 cells of 256 B, 2x, idle: direct	363.48	363.50	403.24
+16 cells of 256 B, 2x, idle: cycle	73.67	76.79	131.92
+16 cells of 256 B, 8x, idle: direct	1358.38	1389.26	1528.89
+16 cells of 256 B, 8x, idle: cycle	154.75	157.91	187.22
+16 cells of 256 B, 1x, busy: direct	856.79	1159.11	1684.67
+16 cells of 256 B, 1x, busy: cycle	945.54	1240.11	1645.87
+16 cells of 256 B, 2x, busy: direct	1692.94	2405.73	2944.40
+16 cells of 256 B, 2x, busy: cycle	986.98	1273.45	1548.73
+16 cells of 256 B, 8x, busy: direct	6684.40	9849.29	13184.26
+16 cells of 256 B, 8x, busy: cycle	1085.11	1408.73	1884.76
+4096 quotes, mid 1x, idle: direct	24750.12	26907.69	34312.00
+4096 quotes, mid 1x, idle: cycle	22941.12	23083.06	50314.19
+4096 quotes, mid 1x, idle: transform	21306.06	21856.69	34761.25
+4096 quotes, mid 4x, idle: direct	98578.00	106925.00	181068.50
+4096 quotes, mid 4x, idle: cycle	41647.25	43687.75	103599.50
+4096 quotes, mid 4x, idle: transform	29596.50	29781.00	66269.25
+4096 quotes, mid 1x, busy: direct	35810.00	44443.88	65988.38
+4096 quotes, mid 1x, busy: cycle	44959.44	53858.69	94400.00
+4096 quotes, mid 1x, busy: transform	46710.56	50298.44	80711.69
+4096 quotes, mid 4x, busy: direct	142278.00	190431.00	292695.75
+4096 quotes, mid 4x, busy: cycle	70080.75	71760.75	175091.00
+4096 quotes, mid 4x, busy: transform	47968.00	52499.75	107444.75
+## regs round 3, load 2.96 2.92 3.19
+16 cells of 32 B, 1x, idle: direct	79.24	79.25	123.89
+16 cells of 32 B, 1x, idle: cycle	61.82	62.22	113.60
+16 cells of 32 B, 2x, idle: direct	155.63	155.87	225.05
+16 cells of 32 B, 2x, idle: cycle	74.08	74.41	132.11
+16 cells of 32 B, 8x, idle: direct	593.58	594.97	955.33
+16 cells of 32 B, 8x, idle: cycle	148.95	149.10	288.09
+16 cells of 32 B, 1x, busy: direct	193.54	262.92	411.46
+16 cells of 32 B, 1x, busy: cycle	267.62	369.51	559.67
+16 cells of 32 B, 2x, busy: direct	379.68	417.84	916.08
+16 cells of 32 B, 2x, busy: cycle	342.23	430.95	598.90
+16 cells of 32 B, 8x, busy: direct	1465.09	1529.46	2394.65
+16 cells of 32 B, 8x, busy: cycle	486.29	518.96	822.18
+16 cells of 256 B, 1x, idle: direct	161.04	168.36	227.77
+16 cells of 256 B, 1x, idle: cycle	67.73	70.86	75.60
+16 cells of 256 B, 2x, idle: direct	317.94	332.17	519.18
+16 cells of 256 B, 2x, idle: cycle	69.42	75.94	157.56
+16 cells of 256 B, 8x, idle: direct	1332.01	1883.53	2889.12
+16 cells of 256 B, 8x, idle: cycle	156.43	182.20	342.59
+16 cells of 256 B, 1x, busy: direct	1039.52	1181.94	1381.60
+16 cells of 256 B, 1x, busy: cycle	1007.52	1233.89	1313.25
+16 cells of 256 B, 2x, busy: direct	2161.65	2420.79	3162.75
+16 cells of 256 B, 2x, busy: cycle	989.14	1097.20	1348.80
+16 cells of 256 B, 8x, busy: direct	7324.66	9372.86	13908.06
+16 cells of 256 B, 8x, busy: cycle	1010.70	1293.95	1785.41
+4096 quotes, mid 1x, idle: direct	23467.00	26394.94	30206.81
+4096 quotes, mid 1x, idle: cycle	22167.00	23417.69	40949.69
+4096 quotes, mid 1x, idle: transform	15751.31	16129.25	22612.06
+4096 quotes, mid 4x, idle: direct	105054.50	107615.00	112815.50
+4096 quotes, mid 4x, idle: cycle	46301.25	47561.00	51998.00
+4096 quotes, mid 4x, idle: transform	32711.50	33590.25	36720.00
+4096 quotes, mid 1x, busy: direct	39150.00	42507.50	59049.19
+4096 quotes, mid 1x, busy: cycle	47308.88	53352.50	62373.38
+4096 quotes, mid 1x, busy: transform	40971.38	47196.56	58041.25
+4096 quotes, mid 4x, busy: direct	152580.50	171814.25	255243.75
+4096 quotes, mid 4x, busy: cycle	68484.25	77322.75	86008.00
+4096 quotes, mid 4x, busy: transform	53725.25	55157.75	59746.50
+## outline round 3, load 2.96 2.92 3.19
+16 cells of 32 B, 1x, idle: direct	73.37	80.44	117.93
+16 cells of 32 B, 1x, idle: cycle	67.95	69.73	76.69
+16 cells of 32 B, 2x, idle: direct	143.39	160.89	180.82
+16 cells of 32 B, 2x, idle: cycle	72.87	72.99	127.20
+16 cells of 32 B, 8x, idle: direct	570.68	609.56	1241.33
+16 cells of 32 B, 8x, idle: cycle	144.49	144.54	144.84
+16 cells of 32 B, 1x, busy: direct	182.84	262.97	410.86
+16 cells of 32 B, 1x, busy: cycle	338.09	383.76	490.73
+16 cells of 32 B, 2x, busy: direct	497.12	511.88	735.41
+16 cells of 32 B, 2x, busy: cycle	402.03	420.16	525.96
+16 cells of 32 B, 8x, busy: direct	1980.17	2054.51	2871.63
+16 cells of 32 B, 8x, busy: cycle	508.49	547.93	635.33
+16 cells of 256 B, 1x, idle: direct	175.76	177.08	292.15
+16 cells of 256 B, 1x, idle: cycle	59.20	65.79	69.89
+16 cells of 256 B, 2x, idle: direct	342.93	350.84	450.38
+16 cells of 256 B, 2x, idle: cycle	78.22	80.45	96.33
+16 cells of 256 B, 8x, idle: direct	1370.60	1434.68	1671.47
+16 cells of 256 B, 8x, idle: cycle	147.81	162.42	188.56
+16 cells of 256 B, 1x, busy: direct	765.87	1220.38	1744.84
+16 cells of 256 B, 1x, busy: cycle	929.44	1117.12	1330.23
+16 cells of 256 B, 2x, busy: direct	2115.61	2377.95	3304.23
+16 cells of 256 B, 2x, busy: cycle	1157.11	1323.28	1610.18
+16 cells of 256 B, 8x, busy: direct	7985.10	9125.75	11263.29
+16 cells of 256 B, 8x, busy: cycle	1209.55	1383.56	2413.24
+4096 quotes, mid 1x, idle: direct	25007.31	31559.50	55076.56
+4096 quotes, mid 1x, idle: cycle	27674.94	28911.88	39605.38
+4096 quotes, mid 1x, idle: transform	22100.25	26069.38	29989.19
+4096 quotes, mid 4x, idle: direct	103928.50	118020.75	126545.50
+4096 quotes, mid 4x, idle: cycle	47599.75	49288.75	55382.25
+4096 quotes, mid 4x, idle: transform	33366.75	34321.25	38220.00
+4096 quotes, mid 1x, busy: direct	40434.56	42843.19	55371.81
+4096 quotes, mid 1x, busy: cycle	51116.06	55305.88	71074.31
+4096 quotes, mid 1x, busy: transform	40172.88	42962.19	66781.12
+4096 quotes, mid 4x, busy: direct	150673.50	170979.75	243261.50
+4096 quotes, mid 4x, busy: cycle	62072.50	67835.50	84246.00
+4096 quotes, mid 4x, busy: transform	50650.25	53862.00	69057.50
+## regs round 4, load 2.80 2.88 3.18
+16 cells of 32 B, 1x, idle: direct	70.82	81.17	93.15
+16 cells of 32 B, 1x, idle: cycle	70.19	75.04	80.03
+16 cells of 32 B, 2x, idle: direct	155.62	163.40	184.58
+16 cells of 32 B, 2x, idle: cycle	74.39	78.13	83.45
+16 cells of 32 B, 8x, idle: direct	621.74	637.64	677.46
+16 cells of 32 B, 8x, idle: cycle	159.98	160.12	190.72
+16 cells of 32 B, 1x, busy: direct	181.29	264.71	369.24
+16 cells of 32 B, 1x, busy: cycle	263.23	358.02	465.84
+16 cells of 32 B, 2x, busy: direct	498.08	544.80	726.05
+16 cells of 32 B, 2x, busy: cycle	350.77	499.59	548.39
+16 cells of 32 B, 8x, busy: direct	1931.74	1995.31	2655.90
+16 cells of 32 B, 8x, busy: cycle	434.33	527.41	805.14
+16 cells of 256 B, 1x, idle: direct	167.67	183.65	232.24
+16 cells of 256 B, 1x, idle: cycle	63.66	69.25	107.64
+16 cells of 256 B, 2x, idle: direct	317.39	347.11	386.58
+16 cells of 256 B, 2x, idle: cycle	66.11	72.45	80.94
+16 cells of 256 B, 8x, idle: direct	1306.88	1367.91	1696.64
+16 cells of 256 B, 8x, idle: cycle	152.28	156.16	185.54
+16 cells of 256 B, 1x, busy: direct	959.85	1134.45	1542.81
+16 cells of 256 B, 1x, busy: cycle	843.05	1237.17	1799.50
+16 cells of 256 B, 2x, busy: direct	1744.64	2341.61	2705.67
+16 cells of 256 B, 2x, busy: cycle	1074.39	1240.29	1699.36
+16 cells of 256 B, 8x, busy: direct	7129.23	9515.56	12047.21
+16 cells of 256 B, 8x, busy: cycle	1179.88	1307.59	1858.67
+4096 quotes, mid 1x, idle: direct	23063.50	24604.88	33718.56
+4096 quotes, mid 1x, idle: cycle	22800.62	23896.62	25136.56
+4096 quotes, mid 1x, idle: transform	16142.56	16958.69	20065.75
+4096 quotes, mid 4x, idle: direct	98513.00	100904.75	114497.00
+4096 quotes, mid 4x, idle: cycle	44452.00	44539.50	44870.25
+4096 quotes, mid 4x, idle: transform	29794.75	30511.50	33942.75
+4096 quotes, mid 1x, busy: direct	38851.88	40197.31	81865.19
+4096 quotes, mid 1x, busy: cycle	49927.81	64300.50	106183.25
+4096 quotes, mid 1x, busy: transform	46323.81	48451.12	85031.88
+4096 quotes, mid 4x, busy: direct	168421.75	187291.00	221823.25
+4096 quotes, mid 4x, busy: cycle	73477.50	74871.75	82806.25
+4096 quotes, mid 4x, busy: transform	49864.75	71755.50	77947.75
+## outline round 4, load 3.06 2.93 3.20
+16 cells of 32 B, 1x, idle: direct	73.44	73.45	102.61
+16 cells of 32 B, 1x, idle: cycle	65.14	69.81	75.13
+16 cells of 32 B, 2x, idle: direct	157.06	160.90	183.68
+16 cells of 32 B, 2x, idle: cycle	79.85	83.89	105.01
+16 cells of 32 B, 8x, idle: direct	610.62	640.29	669.55
+16 cells of 32 B, 8x, idle: cycle	162.20	162.50	192.34
+16 cells of 32 B, 1x, busy: direct	234.33	246.58	348.21
+16 cells of 32 B, 1x, busy: cycle	284.75	352.16	450.65
+16 cells of 32 B, 2x, busy: direct	471.51	543.15	753.87
+16 cells of 32 B, 2x, busy: cycle	348.93	473.58	599.23
+16 cells of 32 B, 8x, busy: direct	1452.47	2060.54	3254.07
+16 cells of 32 B, 8x, busy: cycle	430.47	437.38	483.98
+16 cells of 256 B, 1x, idle: direct	183.67	193.47	221.33
+16 cells of 256 B, 1x, idle: cycle	64.38	70.87	75.52
+16 cells of 256 B, 2x, idle: direct	375.60	376.29	428.00
+16 cells of 256 B, 2x, idle: cycle	79.82	86.50	92.17
+16 cells of 256 B, 8x, idle: direct	1432.85	1467.43	1580.53
+16 cells of 256 B, 8x, idle: cycle	157.82	165.06	194.77
+16 cells of 256 B, 1x, busy: direct	907.03	1155.58	1435.87
+16 cells of 256 B, 1x, busy: cycle	984.98	1312.92	1931.02
+16 cells of 256 B, 2x, busy: direct	1646.86	2306.47	2689.32
+16 cells of 256 B, 2x, busy: cycle	1202.40	1351.62	1521.95
+16 cells of 256 B, 8x, busy: direct	8257.38	9380.93	11794.89
+16 cells of 256 B, 8x, busy: cycle	1232.41	1270.62	2290.52
+4096 quotes, mid 1x, idle: direct	23667.12	26598.44	28071.81
+4096 quotes, mid 1x, idle: cycle	23965.50	24559.50	25975.62
+4096 quotes, mid 1x, idle: transform	22683.94	22705.19	24116.94
+4096 quotes, mid 4x, idle: direct	101521.50	106555.50	130590.75
+4096 quotes, mid 4x, idle: cycle	42743.00	43847.00	48019.50
+4096 quotes, mid 4x, idle: transform	31026.00	31835.00	35631.00
+4096 quotes, mid 1x, busy: direct	33420.88	35379.69	43807.50
+4096 quotes, mid 1x, busy: cycle	46690.38	55483.19	64270.94
+4096 quotes, mid 1x, busy: transform	41902.06	49939.06	56995.94
+4096 quotes, mid 4x, busy: direct	157340.75	185665.25	335364.00
+4096 quotes, mid 4x, busy: cycle	66651.75	91272.25	146169.00
+4096 quotes, mid 4x, busy: transform	46961.75	54122.25	104486.50
+## regs round 5, load 3.30 2.98 3.21
+16 cells of 32 B, 1x, idle: direct	79.24	81.35	169.46
+16 cells of 32 B, 1x, idle: cycle	61.84	68.35	73.39
+16 cells of 32 B, 2x, idle: direct	167.59	172.27	184.87
+16 cells of 32 B, 2x, idle: cycle	80.86	82.59	91.61
+16 cells of 32 B, 8x, idle: direct	652.64	670.62	707.46
+16 cells of 32 B, 8x, idle: cycle	168.69	168.82	171.27
+16 cells of 32 B, 1x, busy: direct	246.90	265.76	344.83
+16 cells of 32 B, 1x, busy: cycle	312.61	368.06	430.33
+16 cells of 32 B, 2x, busy: direct	346.08	481.48	684.65
+16 cells of 32 B, 2x, busy: cycle	323.78	377.83	506.81
+16 cells of 32 B, 8x, busy: direct	1784.28	2017.56	2733.50
+16 cells of 32 B, 8x, busy: cycle	533.22	574.26	655.50
+16 cells of 256 B, 1x, idle: direct	172.36	180.80	188.99
+16 cells of 256 B, 1x, idle: cycle	61.24	65.84	70.80
+16 cells of 256 B, 2x, idle: direct	347.58	348.71	379.41
+16 cells of 256 B, 2x, idle: cycle	74.13	77.90	84.77
+16 cells of 256 B, 8x, idle: direct	1360.73	1393.38	1470.54
+16 cells of 256 B, 8x, idle: cycle	152.57	163.91	185.79
+16 cells of 256 B, 1x, busy: direct	810.79	1122.22	1426.65
+16 cells of 256 B, 1x, busy: cycle	1088.02	1310.13	1607.39
+16 cells of 256 B, 2x, busy: direct	1696.81	2328.13	3269.79
+16 cells of 256 B, 2x, busy: cycle	1039.97	1209.31	1610.76
+16 cells of 256 B, 8x, busy: direct	8328.21	9040.72	11379.36
+16 cells of 256 B, 8x, busy: cycle	1056.14	1292.18	1856.86
+4096 quotes, mid 1x, idle: direct	25129.88	27161.56	43709.25
+4096 quotes, mid 1x, idle: cycle	23167.31	23738.00	29423.44
+4096 quotes, mid 1x, idle: transform	16974.25	17406.44	20663.25
+4096 quotes, mid 4x, idle: direct	100641.25	105639.25	118353.25
+4096 quotes, mid 4x, idle: cycle	44253.50	46457.00	49113.75
+4096 quotes, mid 4x, idle: transform	31957.25	32770.00	36776.50
+4096 quotes, mid 1x, busy: direct	34531.81	43148.31	53157.25
+4096 quotes, mid 1x, busy: cycle	44814.69	53600.44	63982.62
+4096 quotes, mid 1x, busy: transform	36106.38	47641.75	53198.69
+4096 quotes, mid 4x, busy: direct	135324.00	154532.00	210777.25
+4096 quotes, mid 4x, busy: cycle	64650.00	68806.75	94256.50
+4096 quotes, mid 4x, busy: transform	49854.25	54546.75	88816.00
+## outline round 5, load 3.27 2.98 3.21
+16 cells of 32 B, 1x, idle: direct	73.44	80.44	87.28
+16 cells of 32 B, 1x, idle: cycle	79.00	81.74	88.35
+16 cells of 32 B, 2x, idle: direct	157.06	160.90	171.34
+16 cells of 32 B, 2x, idle: cycle	81.58	83.66	92.33
+16 cells of 32 B, 8x, idle: direct	624.08	640.47	685.85
+16 cells of 32 B, 8x, idle: cycle	162.07	162.30	190.88
+16 cells of 32 B, 1x, busy: direct	175.44	279.59	477.87
+16 cells of 32 B, 1x, busy: cycle	305.89	394.96	533.04
+16 cells of 32 B, 2x, busy: direct	460.93	509.59	666.96
+16 cells of 32 B, 2x, busy: cycle	304.54	324.43	478.85
+16 cells of 32 B, 8x, busy: direct	1917.44	1994.45	2984.67
+16 cells of 32 B, 8x, busy: cycle	472.99	508.46	691.05
+16 cells of 256 B, 1x, idle: direct	175.42	179.75	213.07
+16 cells of 256 B, 1x, idle: cycle	67.86	69.31	74.14
+16 cells of 256 B, 2x, idle: direct	354.17	355.04	386.17
+16 cells of 256 B, 2x, idle: cycle	82.25	84.16	95.22
+16 cells of 256 B, 8x, idle: direct	1299.68	1420.63	2106.58
+16 cells of 256 B, 8x, idle: cycle	154.88	165.87	193.46
+16 cells of 256 B, 1x, busy: direct	851.59	1094.42	1295.51
+16 cells of 256 B, 1x, busy: cycle	1119.43	1229.41	1355.37
+16 cells of 256 B, 2x, busy: direct	1693.62	2447.49	3365.36
+16 cells of 256 B, 2x, busy: cycle	1133.68	1315.84	1705.32
+16 cells of 256 B, 8x, busy: direct	7218.44	7697.57	11105.58
+16 cells of 256 B, 8x, busy: cycle	1214.92	1408.66	1580.01
+4096 quotes, mid 1x, idle: direct	27459.69	29503.38	30760.50
+4096 quotes, mid 1x, idle: cycle	26626.94	27373.12	29157.69
+4096 quotes, mid 1x, idle: transform	24120.69	25416.50	26735.88
+4096 quotes, mid 4x, idle: direct	94153.25	96379.50	177913.50
+4096 quotes, mid 4x, idle: cycle	41203.00	43873.00	56729.75
+4096 quotes, mid 4x, idle: transform	30781.25	32409.25	35956.75
+4096 quotes, mid 1x, busy: direct	41122.94	45673.50	69813.75
+4096 quotes, mid 1x, busy: cycle	55738.50	59732.00	64544.25
+4096 quotes, mid 1x, busy: transform	48640.06	51278.81	58516.75
+4096 quotes, mid 4x, busy: direct	151573.25	175150.00	260973.25
+4096 quotes, mid 4x, busy: cycle	69563.75	75798.00	81655.50
+4096 quotes, mid 4x, busy: transform	52303.75	69344.75	76100.00
+# end 18:37, load 3.27 2.98 3.21

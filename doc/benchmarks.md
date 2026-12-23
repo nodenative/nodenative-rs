@@ -8,7 +8,8 @@ here:
 
 - [Dispatcher](#dispatcher): one `publish()` to the subscribers of a thread
 - [Rings](#rings): a frame between threads through a Disruptor
-- [LVC](#lvc): the latest value of a cell, written and read by several threads
+- [LVC](#lvc): the latest value of a cell, written and read by several threads; [cycle caches](#cycle-cache) of its
+  cells
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
@@ -260,6 +261,101 @@ load 3 to 11.
 
 The harnesses find the next cell without a division too: it took longer than a write. "read a cell" writes its cell
 first: `CASE="read a cell"` alone read an empty cell before, 1.2 ns in both.
+
+## Cycle cache
+
+The time of one cycle that reads each of its cells 1 to 8 times, in ns (µs where it says): straight from a
+`LastValueCache` (direct), through an `LvcCycleCache` (cycle), or through an `LvcCycleTransform` that keeps the mid
+price of each quote (transform). `16 cells of N B`: a read keeps the first word of the value; `4096 quotes`: quotes of
+64 bytes, a read keeps their mid price. `idle`: nobody writes; `busy`: another thread writes the cells in turn all the
+time. Values of 2 copies. [lvc_cycle.rs](../crates/channel/benches/lvc_cycle.rs) and
+[lvc_cycle.cpp](../bench/cpp/lvc_cycle.cpp), the cases of nodenative's `lvc_cycle_benchmark`, fewer. The design:
+[Cycle caches](lvc.md#cycle-caches).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| 16 cells of 32 B, 1x, idle: direct | 73 | 77 | 77 | 79 |
+| 16 cells of 32 B, 1x, idle: cycle | 92 | 65 | 72 | 65 |
+| 16 cells of 32 B, 2x, idle: direct | 156 | 163 | 155 | 157 |
+| 16 cells of 32 B, 2x, idle: cycle | 135 | 72 | 76 | 75 |
+| 16 cells of 32 B, 8x, idle: direct | 593 | 622 | 635 | 638 |
+| 16 cells of 32 B, 8x, idle: cycle | 385 | 154 | 160 | 164 |
+| 16 cells of 32 B, 1x, busy: direct | 263 | 336 | 276 | 265 |
+| 16 cells of 32 B, 1x, busy: cycle | 309 | 437 | 391 | 389 |
+| 16 cells of 32 B, 2x, busy: direct | 475 | 777 | 537 | 534 |
+| 16 cells of 32 B, 2x, busy: cycle | 360 | 369 | 437 | 431 |
+| 16 cells of 32 B, 8x, busy: direct | 2324 | 3137 | 2173 | 2213 |
+| 16 cells of 32 B, 8x, busy: cycle | 595 | 518 | 491 | 501 |
+| 16 cells of 256 B, 1x, idle: direct | 192 | 188 | 192 | 190 |
+| 16 cells of 256 B, 1x, idle: cycle | 88 | 62 | 64 | 70 |
+| 16 cells of 256 B, 2x, idle: direct | 403 | 385 | 383 | 365 |
+| 16 cells of 256 B, 2x, idle: cycle | 138 | 73 | 76 | 72 |
+| 16 cells of 256 B, 8x, idle: direct | 1576 | 1487 | 1521 | 1309 |
+| 16 cells of 256 B, 8x, idle: cycle | 399 | 154 | 156 | 153 |
+| 16 cells of 256 B, 1x, busy: direct | 872 | 1169 | 1175 | 1168 |
+| 16 cells of 256 B, 1x, busy: cycle | 960 | 1154 | 1221 | 1244 |
+| 16 cells of 256 B, 2x, busy: direct | 1826 | 2345 | 2332 | 2384 |
+| 16 cells of 256 B, 2x, busy: cycle | 1015 | 1218 | 1226 | 1313 |
+| 16 cells of 256 B, 8x, busy: direct | 6911 | 9413 | 9324 | 9584 |
+| 16 cells of 256 B, 8x, busy: cycle | 1321 | 1290 | 1324 | 1364 |
+| 4096 quotes, mid 1x, idle: direct | 30.8 µs | 29.2 µs | 26.4 µs | 26.3 µs |
+| 4096 quotes, mid 1x, idle: cycle | 26.4 µs | 20.8 µs | 25.2 µs | 25.1 µs |
+| 4096 quotes, mid 1x, idle: transform | 15.1 µs | 16.1 µs | 17.9 µs | 17.8 µs |
+| 4096 quotes, mid 4x, idle: direct | 120.3 µs | 110.2 µs | 108.0 µs | 105.6 µs |
+| 4096 quotes, mid 4x, idle: cycle | 72.6 µs | 42.1 µs | 48.3 µs | 46.9 µs |
+| 4096 quotes, mid 4x, idle: transform | 24.3 µs | 24.1 µs | 33.2 µs | 32.5 µs |
+| 4096 quotes, mid 1x, busy: direct | 53.5 µs | 39.3 µs | 47.6 µs | 46.0 µs |
+| 4096 quotes, mid 1x, busy: cycle | 57.9 µs | 46.7 µs | 63.8 µs | 56.7 µs |
+| 4096 quotes, mid 1x, busy: transform | 53.2 µs | 48.2 µs | 50.2 µs | 51.8 µs |
+| 4096 quotes, mid 4x, busy: direct | 208.2 µs | 157.7 µs | 185.7 µs | 172.4 µs |
+| 4096 quotes, mid 4x, busy: cycle | 96.1 µs | 66.4 µs | 77.6 µs | 76.6 µs |
+| 4096 quotes, mid 4x, busy: transform | 45.6 µs | 57.5 µs | 65.9 µs | 67.1 µs |
+
+Median of 5 rounds, 2026-12-23 18:38, nodenative at `d9aa34a` (its PR 47), load 2.5, then 4.1 at the end: indicative
+for the last cases, which agree with a run of the same code for the reads at 2.4 to 2.7
+([harness](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-harness.tsv)). Raw results:
+[2026-12-23-i9-9980HK-lvc-cycle.tsv](../bench/results/2026-12-23-i9-9980HK-lvc-cycle.tsv). The busy cases differ by
+up to 30% from round to round.
+
+### What it says
+
+- A cell read again in a cycle costs about 1 ns in Rust and in C++ with LTO: 16 cells read 8 times take 150 to 165 ns
+  through a cycle cache, against 590 to 640 ns direct for values of 32 bytes. C++ at `-O2` takes 385 to 400 ns: clang
+  calls `fresh()` at each read there ([asm](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-cpp-o2-asm.txt)), as LLVM
+  called the reads of a Rust cycle before they were `#[inline(always)]`.
+- Idle, the first read of a cell that didn't change loads its state only: 16 cells of 256 bytes read once take 62 to
+  70 ns through a cycle cache (88 in C++ at `-O2`), against 188 to 192 ns direct, which copies the values.
+- Busy, a cycle that reads each cell once costs more through a cycle cache than direct (390 against 265 to 275 ns for
+  16 cells of 32 bytes in Rust): it copies the value too, and writes its entry. From 2 reads of each cell the cycle
+  cache is faster. A cycle that reads each cell once, of cells that change all the time, reads them directly.
+- The transform keeps 32 bytes per cell instead of 96: with 4096 quotes read 4 times in Rust, 32 to 33 µs idle,
+  against 47 to 48 µs keeping the quotes and 106 to 108 µs direct.
+- The Rust transform is slower than the C++ one with 4096 cells: 17.8 against 15.1 to 16.1 µs idle with one read (10 to
+  18%), 33 against 24 µs with 4 (38%), and 66 against 46 to 58 µs busy with 4. Its hit path is the one of C++ with a
+  bounds check more. Its slow path has two loads more (the check that the function doesn't read its own cycle, the
+  bounds check of the cache) and reloads five registers that the inlined read of the cache took. Out of line, the slow
+  path made it 33% slower ([outline](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-outline.txt)); entries aligned to
+  32 bytes, 12% slower ([align32](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-align32.txt)).
+
+### What the measures changed
+
+16 cells of 32 bytes, read 8 times in a cycle, idle, Rust LTO. Each step comes from the run it links to, which ran
+it in turns with the step before; the step of the harness from a comparison with C++.
+
+| Step | ns | Raw results |
+|---|---:|---|
+| The reads of a cycle `#[inline]`: LLVM called them | 428 | [inline](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-inline.txt) |
+| `#[inline(always)]` | 307 | [inline](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-inline.txt) |
+| The cells and value size copied into the cycle cache, not read through the `Arc` | 253 | [variants](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-variants.txt) |
+| Each method's cycle in a function of its own, in both benches | 244 | [harness](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-harness.tsv) |
+| The entries, stride, cells, value size and cycle number copied into each cycle | 156 | [regs](../bench/results/2026-12-23-i9-9980HK-lvc-cycle-regs.txt) |
+
+A cycle is a variable of its caller: LLVM keeps its fields in registers. It reads the fields of the cache again after
+each write of an entry, which might change them for all it knows; C++ knows from the types that a write of a
+`uint64_t` doesn't change a `uint32_t`. The copies of the fields first made the 256-byte case slower, with the same
+instructions for a read: LLVM kept the result of the bench's loop on the stack in that instance of the closure. Since
+then each method's cycle is a function of its own, in Rust and in C++. `read_changed()` didn't change `read()`: its
+instructions are the same ([asm](../bench/results/2026-12-23-i9-9980HK-lvc-read-changed-asm.txt)).
 
 ## Symbols
 
@@ -854,6 +950,7 @@ On an idle machine (check `uptime` before and after), from the root of the repos
 cargo bench -p nodenative --bench dispatcher           # Dispatcher; CASE=book: the cases with this text
 cargo bench -p nodenative-channel --bench ring         # Rings
 cargo bench -p nodenative-channel --bench lvc          # LVC
+cargo bench -p nodenative-channel --bench lvc_cycle    # Cycle cache
 cargo bench -p nodenative-core --bench symbols         # Symbols
 cargo bench -p nodenative-core --bench latency         # Latency
 cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, symbols, tls or udp
@@ -873,7 +970,7 @@ it, e.g. `$PWD/../nodenative/out/cmake/engine_sample`.
 Against the C++ nodenative, in turns, with the median of the rounds:
 
 ```bash
-bench/compare.sh 7 bench/results/mine.tsv  # rounds; BENCHES="dispatcher ring lvc symbols latency uri_template"
+bench/compare.sh 7 bench/results/mine.tsv  # BENCHES="dispatcher ring lvc lvc_cycle symbols latency uri_template"
 bench/engine.sh 5 bench/results/mine.tsv   # MESSAGES=100000, CPP_ENGINE=../nodenative/out/cmake/engine_benchmark
 bench/http_cpu.sh 3 100000                 # rounds, requests: the CPU of an HTTP request
 ```
