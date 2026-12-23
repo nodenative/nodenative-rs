@@ -31,7 +31,7 @@ cargo bench -p nodenative-channel --bench ring       # one Rust bench
 CASE=round cargo bench -p nodenative-channel --bench ring   # only the cases with this text
 
 bench/compare.sh 7 bench/results/mine.tsv            # Rust and C++: 7 rounds, all values in mine.tsv
-BENCHES="ring lvc" bench/compare.sh                  # some of them: dispatcher, ring, lvc, symbols, latency
+BENCHES="ring lvc" bench/compare.sh                  # some of them: dispatcher, ring, lvc, symbols, latency, uri_template
 ```
 
 `compare.sh` builds four programs for each bench in `target/compare/<bench>/`: C++ with `-O2` (as nodenative builds by
@@ -145,3 +145,4 @@ empty cell: the section of the doc says it.
 | [2026-12-23-i9-9980HK-engine-conflated-sleep.txt](results/2026-12-23-i9-9980HK-engine-conflated-sleep.txt) | 2026-12-23 11:01 | | 1.9, then 3.6 | The latency of 4 cases, 5 times each, to look at the two speeds of the sleeping reader. Stopped by hand in run 2: the bench spun in `wait_for()`, a bug of the bench, fixed since ([ConflatedDisruptor](../doc/benchmarks.md#conflateddisruptor)). |
 | [2026-12-23-i9-9980HK-engine-conflated-repeat.txt](results/2026-12-23-i9-9980HK-engine-conflated-repeat.txt) | 2026-12-23 11:14 | | 2.9 | `CASE=ConflatedDisruptor`, 15 times, after the fix: none stopped, and the two speeds of the sleeping reader. |
 | [2026-12-23-i9-9980HK-engine-conflated-2.tsv](results/2026-12-23-i9-9980HK-engine-conflated-2.tsv) | 2026-12-23 11:14 | an `engine_benchmark` of 10:42, built from changes in progress on `e045aad`, copied before the run | 2.9, then 2.5 ([log](results/2026-12-23-i9-9980HK-engine-conflated-2.log)) | [ConflatedDisruptor](../doc/benchmarks.md#conflateddisruptor): `engine.sh 5` after the fix, the numbers of the tables. |
+| [2026-12-23-i9-9980HK-run-them.txt](results/2026-12-23-i9-9980HK-run-them.txt) | 2026-12-23 11:59 to 12:16 | `40177ff`; copies of its `engine_sample` of 2026-12-22 20:36 and `engine_benchmark` of 11:40 | 9.6, then 1.8 to 6: indicative | each command of [Run them](../doc/benchmarks.md#run-them) once, with 1 round or 10000 messages where a script takes a count, to check that it runs: all did |

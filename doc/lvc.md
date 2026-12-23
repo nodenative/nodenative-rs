@@ -95,6 +95,9 @@ The cells are a `LastValueCache` of the [channel](../crates/channel) crate:
   writer on each, and a writer takes the lock of the cell while it writes it: a cell never has two writers at once.
   Writers of different symbols take different locks. Readers never lock, with any number of writers.
 
+A write of a message of 32 bytes takes about 4 ns and a read 3.5 ns, as in C++. A read of a cell that another thread
+writes all the time takes 55 to 80 ns ([benchmarks](benchmarks.md#lvc)).
+
 ## Errors of the start
 
 - a reader reads a name that no LVC keeps, or two do;
@@ -116,7 +119,5 @@ lvc prices (symbols main, 1000 cells, 2 copies): Quotes published by feed, read 
 | `engine.addLvcSubscriber(this, "Quotes")`, then `subscriber.get<QuoteMsg>(symbol, msg)` | `ctx.lvc::<QuoteMsg>("Quotes")`, then `reader.get(symbol)` | The type is checked once, at the start, not at each read |
 | A wrong type throws at the read | The start fails | |
 | Cells 64 bytes apart on x86 | 128 bytes | Intel CPUs fetch lines in pairs: two cells on one pair slow each other down |
-
-The benchmarks against the C++ `LastValueCache` are in [benchmarks](benchmarks.md#lvc).
 
 Not there yet: `shm: true` (cells in shared memory, for other processes) and `from` (the LVC of another instance).

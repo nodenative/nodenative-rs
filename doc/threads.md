@@ -102,6 +102,9 @@ is the one of the [channel](../crates/channel) crate:
 
 `engine.disruptor(name)` gives the ring of a Disruptor node, its message names, and `full_count()`.
 
+From `publish()` to the handler of a node on a thread that spins, a message takes about 120 ns at p50 and 190 ns at
+p99 ([benchmarks](benchmarks.md#engine)).
+
 ### ThrottleDisruptor node
 
 A Disruptor node that forwards at most one message in an interval for each message name and symbol, and drops the

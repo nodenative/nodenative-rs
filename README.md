@@ -61,8 +61,10 @@ missing here, and why some things are different in Rust.
 
 ## Performance
 
-The dispatcher, the ring between threads, the LVC and the symbol tables, compared with the C++ version and with tokio:
-[doc/benchmarks.md](doc/benchmarks.md). The code and the results are in [bench](bench/README.md).
+Every hot path, from a `publish()` to an HTTP request, most of them against the C++ version, with what the numbers say
+and how to run them: [doc/benchmarks.md](doc/benchmarks.md). The dispatcher, the rings between threads, the LVC, the
+symbol tables, the record of a latency, a whole engine, a relay over TCP or UDP, URI templates, an HTTP round trip, and
+tokio. The code and every result are in [bench](bench/README.md).
 
 ## Build
 

@@ -1,0 +1,317 @@
+# Every command of "Run them" in doc/benchmarks.md, once, 2026-12-23 11:59 to 12:16: does each run. Load 9.6 at
+# the start (the build before it), 1.8 to 6 after: the numbers are indicative. C++ programs: copies of engine_sample
+# (2026-12-22 20:36) and engine_benchmark (2026-12-23 11:40, nodenative 40177ff), in <copy>/.
+
+## cargo bench -q --locked -p nodenative --bench dispatcher | 11:59:44 | load 9.56 10.33 7.79
+order, no subscriber	2.95	3.34	3.77
+order, 1 subscriber	5.04	5.19	6.12
+order, 4 subscribers	10.30	10.40	11.21
+order, 16 subscribers	26.49	30.96	41.11
+order through a chain of 3 nodes	14.05	14.73	19.06
+order v1 to a v2 subscriber (copy)	14.77	18.47	19.60
+book of 10 levels, 1 subscriber	13.29	14.22	35.03
+book v1, a v1 and a v2 subscriber (copy)	65.45	75.38	125.13
+## exit 0, 73 s
+
+## cargo bench -q --locked -p nodenative-channel --bench ring | 12:00:57 | load 4.73 8.74 7.39
+publish and poll on 1 thread, 1 by 1	10.15	10.76	17.85
+publish and poll on 1 thread, 100 by 100	6.74	8.33	9.62
+round trip between 2 threads	124.13	133.27	172.15
+1 publisher, 1 subscriber	5.56	10.07	14.25
+1 publisher, 3 subscribers	15.33	18.63	30.71
+3 publishers, 1 subscriber	37.11	53.78	72.03
+## exit 0, 13 s
+
+## cargo bench -q --locked -p nodenative-channel --bench lvc | 12:01:10 | load 5.98 8.82 7.44
+write a cell	6.50	6.57	6.96
+read a cell	4.57	4.68	5.30
+write 1000 cells in turn	6.57	7.39	7.72
+read 10000 cells in turn	5.80	5.97	6.08
+read a cell that another thread writes	24.51	54.25	143.28
+4 readers, 1 writer, 100 cells	12.57	14.12	23.44
+write a cell that 3 threads read	23.03	46.26	52.91
+3 writers of 1 cell	36.17	38.27	44.00
+## exit 0, 6 s
+
+## cargo bench -q --locked -p nodenative-core --bench symbols | 12:01:16 | load 5.66 8.71 7.41
+find, 10000 symbols	43.78	43.89	47.59
+find a symbol that is not there	22.11	22.95	23.67
+get_index of a symbol that is there	38.35	39.50	45.39
+get_index of a new symbol	34.22	35.27	37.70
+find on 4 threads at once	36.60	38.47	43.23
+## exit 0, 9 s
+
+## cargo bench -q --locked -p nodenative-core --bench latency | 12:01:25 | load 5.49 8.57 7.37
+read the cpu ticks	6.96	7.89	8.85
+read the monotonic clock	32.70	39.06	47.81
+record	3.38	3.41	6.37
+record, collect every 1 ms	3.23	3.39	5.74
+record nanos	1.86	1.88	4.09
+record since cpu ticks	11.07	11.97	15.85
+## exit 0, 6 s
+
+## env NODENATIVE_CPP_ENGINE=<copy>/engine_sample cargo bench -q --locked -p nodenative-net --bench relay | 12:01:31 | load 5.21 8.46 7.34
+relay	case	round	fastest	median	p99
+rust	plain	1	14.7	23.4	67.0
+cpp	plain	1	12.3	21.2	114.1
+rust	symbols	1	12.5	20.8	95.2
+cpp	symbols	1	12.3	21.6	105.5
+rust	tls	1	14.6	25.4	105.1
+cpp	tls	1	18.6	25.2	125.8
+rust	udp	1	16.2	18.0	94.2
+cpp	udp	1	16.5	18.4	97.0
+rust	plain	2	12.9	21.3	91.9
+cpp	plain	2	12.2	20.9	108.6
+rust	symbols	2	12.5	22.0	95.3
+cpp	symbols	2	12.3	20.3	106.4
+rust	tls	2	15.0	25.8	102.4
+cpp	tls	2	18.2	25.7	124.3
+rust	udp	2	16.4	18.8	79.3
+cpp	udp	2	16.0	18.0	87.6
+rust	plain	3	12.4	20.7	89.4
+cpp	plain	3	12.4	21.2	110.2
+rust	symbols	3	12.3	21.4	93.9
+cpp	symbols	3	12.2	21.0	108.9
+rust	tls	3	15.0	25.8	94.2
+cpp	tls	3	18.1	25.0	121.2
+rust	udp	3	16.5	19.1	79.7
+cpp	udp	3	16.2	18.6	95.3
+rust	plain	4	12.6	21.5	88.8
+cpp	plain	4	12.4	20.8	111.5
+rust	symbols	4	12.4	21.7	90.8
+cpp	symbols	4	12.3	22.1	114.3
+rust	tls	4	14.8	25.6	94.5
+cpp	tls	4	19.2	23.4	109.3
+rust	udp	4	16.5	18.5	100.4
+cpp	udp	4	16.3	18.2	85.0
+rust	plain	5	12.5	21.3	92.9
+cpp	plain	5	12.4	21.7	114.8
+rust	symbols	5	12.8	22.1	91.0
+cpp	symbols	5	12.6	22.5	98.3
+rust	tls	5	14.8	26.0	108.2
+cpp	tls	5	18.8	25.4	129.7
+rust	udp	5	16.5	18.6	71.9
+cpp	udp	5	16.0	19.1	125.1
+## exit 0, 89 s
+
+## cargo bench -q --locked -p nodenative-net --bench announce | 12:03:00 | load 4.67 7.27 6.98
+case	fastest	median	p99	ns per symbol
+an announcement of 10000 known symbols	2375.5	3232.1	4237.4	323.2
+## exit 0, 79 s
+
+## cargo bench -q --locked -p nodenative-net --bench announcing | 12:04:19 | load 9.36 7.93 7.24
+case	median	p99	p99.9	slowest
+200000 messages, 10000 symbols announced every 50 ms	10.8	77.5	194.4	666.3
+200000 messages, 10000 symbols not announced	10.9	66.3	143.0	469.6
+## exit 0, 74 s
+
+## cargo bench -q --locked -p nodenative-net --bench send | 12:05:33 | load 6.47 7.42 7.11
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	4215	19102	4627	58
+tcp: 200000 messages, one every 10 µs	3794	7715	3965	33
+## exit 0, 69 s
+
+## cargo bench -q --locked -p nodenative-http --bench uri_template | 12:06:42 | load 5.27 6.81 6.89
+literal, segments	10.31	10.37	11.11
+simple, match	33.63	34.86	36.14
+simple, extract	69.10	70.57	159.49
+simple, extract, backtracking	102.18	105.46	110.93
+regex, match	55.06	55.21	56.33
+regex, extract	299.59	304.75	318.24
+20 routes on a path	171.65	205.23	244.32
+## exit 0, 54 s
+
+## env NODENATIVE_CPP_ENGINE=<copy>/engine_sample cargo bench -q --locked -p nodenative-http --bench round_trip | 12:07:36 | load 5.08 6.50 6.77
+server	case	round	fastest	median	p99
+rust	h1	1	46.5	55.1	146.7
+cpp	h1	1	44.8	48.8	146.9
+rust	h1-100k	1	65.3	68.8	203.2
+cpp	h1-100k	1	69.7	74.2	206.2
+rust	h1-304	1	43.0	48.9	155.0
+cpp	h1-304	1	42.6	49.2	139.5
+rust	h2c	1	60.4	69.0	196.4
+cpp	h2c	1	56.7	66.8	175.2
+rust	https-h2	1	66.4	70.6	213.3
+cpp	https-h2	1	66.9	72.6	203.5
+rust	h3	1	87.3	97.4	272.0
+cpp	h3	1	90.7	104.7	274.1
+rust	h1	2	45.9	50.6	151.1
+cpp	h1	2	43.7	48.2	156.7
+rust	h1-100k	2	58.0	67.9	194.8
+cpp	h1-100k	2	62.9	74.5	215.4
+rust	h1-304	2	43.9	49.3	146.3
+cpp	h1-304	2	42.4	52.3	154.0
+rust	h2c	2	59.8	67.6	203.0
+cpp	h2c	2	57.2	67.7	193.4
+rust	https-h2	2	66.6	70.2	213.5
+cpp	https-h2	2	67.1	73.9	222.5
+rust	h3	2	87.0	96.5	266.6
+cpp	h3	2	88.9	97.4	276.7
+rust	h1	3	46.6	52.2	172.6
+cpp	h1	3	44.3	47.5	153.5
+rust	h1-100k	3	66.0	68.9	191.1
+cpp	h1-100k	3	63.2	73.3	204.5
+rust	h1-304	3	43.7	49.5	159.3
+cpp	h1-304	3	43.1	51.7	159.4
+rust	h2c	3	62.6	72.5	219.3
+cpp	h2c	3	57.6	67.1	195.4
+rust	https-h2	3	67.0	70.2	211.1
+cpp	https-h2	3	67.3	77.9	218.4
+rust	h3	3	87.4	95.2	258.4
+cpp	h3	3	91.7	104.9	263.2
+rust	h1	4	46.5	50.9	154.6
+cpp	h1	4	43.9	47.9	144.6
+rust	h1-100k	4	58.0	67.9	191.9
+cpp	h1-100k	4	70.5	75.1	216.1
+rust	h1-304	4	44.3	50.3	159.6
+cpp	h1-304	4	42.0	49.0	130.1
+rust	h2c	4	60.2	71.5	206.9
+cpp	h2c	4	56.8	67.8	194.0
+rust	https-h2	4	66.2	69.5	212.5
+cpp	https-h2	4	67.0	73.3	215.2
+rust	h3	4	87.5	96.0	260.5
+cpp	h3	4	91.6	104.5	274.0
+rust	h1	5	46.4	50.3	154.6
+cpp	h1	5	44.7	48.5	149.5
+rust	h1-100k	5	66.0	69.2	187.8
+cpp	h1-100k	5	70.6	77.0	217.3
+rust	h1-304	5	43.6	48.9	137.0
+cpp	h1-304	5	42.3	49.2	151.2
+rust	h2c	5	60.7	70.1	200.8
+cpp	h2c	5	57.3	66.8	188.4
+rust	https-h2	5	66.9	70.8	218.2
+cpp	https-h2	5	67.4	73.6	210.1
+rust	h3	5	87.0	96.2	262.2
+cpp	h3	5	89.1	102.8	280.6
+## exit 0, 228 s
+
+## cargo bench -q --locked -p nodenative --bench engine -- 10000 | 12:11:24 | load 1.79 4.06 5.64
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 51)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           57       61       64       74
+Disruptor, reader thread spin                       231      280      291      305
+Disruptor, reader thread yield                      169      420      430     6874
+Disruptor, reader thread sleep                      167      407      419    14649
+ThrottleDisruptor 1ns, reader thread spin           140      221      242    14080
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.5      8.5    117.2    100.0%
+Disruptor, reader thread spin                      47.2     47.2     21.2    100.0%
+Disruptor, reader thread yield                     34.2     34.2     29.3    100.0%
+Disruptor, reader thread sleep                     45.4     45.4     22.0    100.0%
+ThrottleDisruptor 1ns, reader thread spin          40.6     40.6     24.7    100.0%
+## exit 0, 57 s
+
+## cargo bench -q --locked -p nodenative --bench tokio | 12:12:21 | load 2.06 3.74 5.42
+one thread: dispatcher, 1 subscribers	4.73	5.68	6.11
+one thread: tokio mpsc, 1 tasks, 1 by 1 with yield_now	260.29	300.43	361.26
+one thread: tokio mpsc, 1 tasks, channels of 1	298.91	318.16	386.93
+one thread: tokio mpsc, 1 tasks, in bulk	88.05	89.73	109.71
+one thread: tokio broadcast, 1 tasks, 1 by 1 with yield_now	259.47	275.77	416.00
+one thread: dispatcher, 4 subscribers	9.53	9.79	11.04
+one thread: tokio mpsc, 4 tasks, 1 by 1 with yield_now	692.29	716.65	888.07
+one thread: tokio mpsc, 4 tasks, channels of 1	736.99	783.20	973.64
+one thread: tokio mpsc, 4 tasks, in bulk	348.26	358.54	490.41
+one thread: tokio broadcast, 4 tasks, 1 by 1 with yield_now	594.83	644.40	860.65
+round trip: ring, spinning	122.19	140.16	215.99
+round trip: tokio mpsc, runtime of 2 threads	9351.52	10455.01	12106.69
+round trip: tokio mpsc, 2 runtimes of 1 thread	7511.56	7923.52	9791.81
+1 to 1: ring, spinning	12.63	14.92	19.33
+1 to 1: tokio mpsc, 2 runtimes of 1 thread	129.56	142.94	177.05
+## exit 0, 79 s
+
+## env FORCE=1 OPENSSL_ROOT_DIR=/usr/local/opt/openssl@4 BENCHES=dispatcher ring lvc symbols latency uri_template bench/compare.sh 1 | 12:13:40 | load 2.50 3.46 5.16
+building
+round 1 of 1
+
+dispatcher, ns, median                           C++   C++ LTO      Rust  Rust LTO
+order, no subscriber                            3.65      3.53      2.87      2.71
+order, 1 subscriber                             4.84      4.74      5.26      4.32
+order, 4 subscribers                            8.47     10.34      9.42      8.76
+order, 16 subscribers                          24.90     27.19     25.65     25.29
+order through a chain of 3 nodes               14.64     17.65     13.33     16.17
+order v1 to a v2 subscriber (copy)             14.22     12.48     15.40     15.58
+book of 10 levels, 1 subscriber                10.54     10.89     11.61     14.13
+book v1, a v1 and a v2 subscriber (copy)       93.46     99.48     70.15     72.16
+
+ring, ns, median                                 C++   C++ LTO      Rust  Rust LTO
+publish and poll on 1 thread, 1 by 1           11.25     10.37      8.47      8.68
+publish and poll on 1 thread, 100 by 100        9.49      8.62      7.13      6.87
+round trip between 2 threads                  140.71    138.60    134.01    130.90
+1 publisher, 1 subscriber                      17.39     14.25     10.62     10.26
+1 publisher, 3 subscribers                     29.80     23.10     20.76     19.86
+3 publishers, 1 subscriber                     58.95     66.31     53.00     57.56
+
+lvc, ns, median                                  C++   C++ LTO      Rust  Rust LTO
+write a cell                                    3.88      4.11      4.60      4.39
+read a cell                                     4.51      5.82      4.14      3.46
+write 1000 cells in turn                        4.52      4.62      5.55      4.70
+read 10000 cells in turn                        5.71      5.91      4.92      5.03
+read a cell that another thread writes        136.03    149.40     72.44     57.97
+4 readers, 1 writer, 100 cells                 15.44     15.08     14.52     13.69
+write a cell that 3 threads read               34.40     36.44     39.62     42.23
+3 writers of 1 cell                            30.55     32.07     32.42     38.58
+
+symbols, ns, median                              C++   C++ LTO      Rust  Rust LTO
+find, 10000 symbols                            37.86     37.42     33.83     28.84
+find a symbol that is not there                24.32     25.77     18.68     15.70
+get_index of a symbol that is there            37.90     39.46     37.24     34.91
+get_index of a new symbol                      37.70     36.93     32.93     26.95
+find on 4 threads at once                      40.85     41.19     37.01     34.11
+
+latency, ns, median                              C++   C++ LTO      Rust  Rust LTO
+read the cpu ticks                              5.45      5.70      6.82      5.76
+read the monotonic clock                       33.75     36.73     31.23     31.21
+record                                          3.71      3.12      3.16      3.33
+record, collect every 1 ms                      3.63      3.20      3.18      3.34
+record nanos                                    2.15      2.06      2.64      1.84
+record since cpu ticks                         11.29     11.64     12.06     11.55
+
+uri_template, ns, median                         C++   C++ LTO      Rust  Rust LTO
+literal, segments                               9.34      7.90     10.34     10.08
+simple, match                                  37.92     28.68     30.71     27.70
+simple, extract                                68.31     53.86     63.52     60.27
+simple, extract, backtracking                 100.27     91.23     95.02     94.57
+regex, match                                  148.19    160.10     43.50     47.28
+regex, extract                                471.20    447.35    282.53    267.87
+20 routes on a path                           187.39    175.58    155.59    185.35
+## exit 0, 173 s
+
+## env FORCE=1 CPP_ENGINE=<copy>/engine_benchmark-run MESSAGES=10000 bench/engine.sh 1 | 12:16:33 | load 5.50 6.13 6.12
+building
+round 1 of 1, load 5.50
+
+latency                median of the rounds                           p50       p99     p99.9       max
+           rust        same thread (a dispatcher)                      39        43        51     14025
+           rust        Disruptor, reader thread spin                  121       211     17327     24890
+           rust        Disruptor, reader thread yield                 115       273       292       306
+           rust        Disruptor, reader thread sleep                 119       134       150       296
+           rust        ThrottleDisruptor 1ns, reader thread spin       119       171       196       248
+           cpp         same thread (a dispatcher)                      51        60       140     21458
+           cpp         Disruptor, reader thread busy                  126       267       278     17116
+           cpp         Disruptor, reader thread libuv               12937     33955     67216    147622
+           cpp         ConflatedDisruptor, reader thread busy         251       364     14198     32271
+           cpp         ConflatedDisruptor, reader thread libuv      13034     32165     82180    112177
+
+throughput             median of the rounds                        ns/pub    ns/msg   M_msg/s  handled%
+           rust        same thread (a dispatcher)                     5.1       5.1     194.4       100
+           rust        Disruptor, reader thread spin                 34.3      34.3      29.2       100
+           rust        Disruptor, reader thread yield                35.1      35.1      28.5       100
+           rust        Disruptor, reader thread sleep                30.8      30.8      32.5       100
+           rust        ThrottleDisruptor 1ns, reader thread spin      35.1      35.1      28.5       100
+           cpp         same thread (a dispatcher)                     5.7       5.7     174.3       100
+           cpp         Disruptor, reader thread busy                 33.9      33.9      29.5       100
+           cpp         Disruptor, reader thread libuv                  23      23.1      43.2       100
+           cpp         ConflatedDisruptor, reader thread busy          71        71      14.1      90.2
+## exit 0, 1 s
+
+## env NODENATIVE=<copy> bench/http_cpu.sh 1 10000 | 12:16:34 | load 5.50 6.13 6.12
+# load before: { 5.50 6.13 6.12 } at 12:16
+server	round	round_trip	user	system	allocations
+rust	1	33.2	9.0	11.0	6.0
+cpp	1	41.8	11.0	12.0	
+# load after: { 5.06 6.03 6.09 } at 12:16
+## exit 0, 6 s
+
+## end 12:16:40 | load 5.06 6.03 6.09

@@ -26,7 +26,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON, messages streamed to browsers |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [Config](config.md) | Config files, interpolation, the command line |
-| [Benchmarks](benchmarks.md) | The dispatcher, the ring, the LVC, the symbol tables, latencies and a TCP or UDP relay, in Rust and C++; against tokio |
+| [Benchmarks](benchmarks.md) | The numbers of each hot path in one place, most against C++, with links to the raw results |
 
 ## Crates
 
