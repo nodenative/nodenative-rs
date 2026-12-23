@@ -1,0 +1,223 @@
+//! Latency of publishing a message in the engine: to a subscriber on the same thread (a dispatcher), and to a node on
+//! another thread through a Disruptor node, whose thread spins, yields or sleeps when it has nothing to do. Then the
+//! throughput through a Disruptor node. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same
+//! message, cases and output: `bench/engine.sh` runs both.
+//!
+//! usage: `cargo bench -p nodenative --bench engine [-- MESSAGES]`. The machine must be idle: check uptime.
+//! `CASE=...` runs only the cases that contain the text.
+
+use std::hint::black_box;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use nodenative::config::parse_yaml;
+use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+
+/// Nanoseconds of a steady clock
+fn now() -> i64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as i64
+}
+
+#[message("bench.Tick", version = 1)]
+struct TickMsg {
+    /// [`now`], nanoseconds. `sent` in C++: `time` is the field that a ThrottleDisruptor reads.
+    #[timestamp]
+    time: i64,
+    seq: u64,
+    price: i64,
+    qty: u64,
+}
+
+/// Publishes Ticks on the thread that calls `publish()`: the thread that starts the engine
+struct FeedNode {
+    ticks: Publisher<TickMsg>,
+}
+
+impl Node for FeedNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        Ok(Self { ticks: ctx.publisher("Ticks", &[])? })
+    }
+}
+
+impl FeedNode {
+    fn publish(&self, seq: u64, time: i64) {
+        let tick = TickMsg { time, seq, price: seq as i64 * 10, qty: 3 };
+        self.ticks.publish(SymbolId(seq % 8), &tick).unwrap();
+    }
+}
+
+/// What a reader records: the latency of each message, and how many it received
+struct Record {
+    latencies: Box<[AtomicI64]>,
+    received: AtomicU64,
+    /// Seq of the last message received
+    last: AtomicU64,
+}
+
+impl Record {
+    fn new(latencies: usize) -> Self {
+        let latencies = (0..latencies).map(|_| AtomicI64::new(0)).collect();
+        Self { latencies, received: AtomicU64::new(0), last: AtomicU64::new(u64::MAX) }
+    }
+
+    fn on_tick(&self, tick: &TickMsg) {
+        let count = self.received.load(Ordering::Relaxed);
+        if let Some(latency) = self.latencies.get(count as usize) {
+            latency.store(now() - tick.time, Ordering::Relaxed);
+        }
+        self.received.store(count + 1, Ordering::Relaxed);
+        self.last.store(tick.seq, Ordering::Release);
+    }
+
+    /// The empty loop of C++: a spin hint (`pause`) would add tens of nanoseconds to each wait
+    #[allow(clippy::missing_spin_loop)]
+    fn wait_for(&self, seq: u64) {
+        while self.last.load(Ordering::Acquire) != seq {}
+    }
+}
+
+/// The record of the run, which the readers take when the engine creates them
+static RECORD: Mutex<Option<Arc<Record>>> = Mutex::new(None);
+
+/// Subscribes Ticks: on the thread that publishes, or on another one
+struct ReaderNode;
+
+impl Node for ReaderNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let record = RECORD.lock().unwrap().clone().expect("the run sets it");
+        ctx.subscribe("Ticks", move |_: &Self, _, tick: &TickMsg| record.on_tick(tick))?;
+        Ok(Self)
+    }
+}
+
+struct Run {
+    name: &'static str,
+    /// The `wait` of the reader's thread; `None`: the same thread
+    wait: Option<&'static str>,
+}
+
+fn config(run: &Run) -> String {
+    let yaml = "symbols: [{ type: main, capacity: 8 }]\n";
+    let Some(wait) = run.wait else {
+        return format!(
+            "{yaml}nodes:\n  - {{ name: feed, type: Feed }}\n  - {{ name: sink, type: Reader }}\n"
+        );
+    };
+    format!(
+        "{yaml}threads: [{{ name: reader, wait: {wait} }}]\nnodes:\n  - {{ name: bus, type: Disruptor, params: {{ \
+         capacity: 4096, messages: [Ticks] }} }}\n  - {{ name: feed, type: Feed }}\n  - {{ name: reader, type: \
+         Reader, thread: reader }}\n"
+    )
+}
+
+/// Starts an engine for a run that records into `record`
+fn start(run: &Run, record: &Arc<Record>) -> (Engine, std::rc::Rc<FeedNode>) {
+    *RECORD.lock().unwrap() = Some(record.clone());
+    let mut registry = Registry::new();
+    registry.add_message::<TickMsg>().unwrap();
+    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<ReaderNode>("Reader").unwrap();
+    let mut engine = Engine::new(registry);
+    engine.configure(&parse_yaml(&config(run), "benchmark.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    let feed = engine.node::<FeedNode>("feed").expect("on this thread");
+    (engine, feed)
+}
+
+fn percentile(sorted: &[i64], p: f64) -> i64 {
+    sorted[(sorted.len() - 1).min((sorted.len() as f64 * p) as usize)]
+}
+
+/// One message at a time: the next one once the reader got the last, so that none waits in a queue
+fn latency(run: &Run, count: u64) {
+    let warmup = count / 10;
+    let record = Arc::new(Record::new((warmup + count) as usize));
+    let (mut engine, feed) = start(run, &record);
+    for seq in 0..warmup + count {
+        feed.publish(seq, now());
+        record.wait_for(seq);
+    }
+    drop(feed);
+    engine.stop().unwrap();
+    let mut sorted: Vec<i64> =
+        record.latencies[warmup as usize..].iter().map(|latency| latency.load(Ordering::Relaxed)).collect();
+    sorted.sort_unstable();
+    println!(
+        "{:<46} {:>8} {:>8} {:>8} {:>8}",
+        run.name,
+        percentile(&sorted, 0.5),
+        percentile(&sorted, 0.99),
+        percentile(&sorted, 0.999),
+        sorted[sorted.len() - 1]
+    );
+}
+
+/// As many messages as the publisher can: nanoseconds per message, until the reader got the last. The time of a message
+/// is its seq (0 in C++): a throttle lets them all pass.
+fn throughput(run: &Run, count: u64) {
+    let record = Arc::new(Record::new(0));
+    let (mut engine, feed) = start(run, &record);
+    let warmup = count / 10;
+    for seq in 0..warmup {
+        feed.publish(seq, seq as i64);
+    }
+    record.wait_for(warmup - 1);
+    let before = record.received.load(Ordering::Relaxed);
+    let start = now();
+    for seq in warmup..warmup + count {
+        let seq = black_box(seq);
+        feed.publish(seq, seq as i64);
+    }
+    let published = now();
+    record.wait_for(warmup + count - 1);
+    let end = now();
+    let received = record.received.load(Ordering::Relaxed) - before;
+    drop(feed);
+    engine.stop().unwrap();
+    println!(
+        "{:<46} {:>8.1} {:>8.1} {:>8.1} {:>8.1}%",
+        run.name,
+        (published - start) as f64 / count as f64,
+        (end - start) as f64 / count as f64,
+        count as f64 * 1e3 / (end - start) as f64,
+        100.0 * received as f64 / count as f64
+    );
+}
+
+fn main() {
+    let count = match std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
+        Some(arg) => arg.parse().ok().filter(|&count| count > 0),
+        None => Some(100_000),
+    };
+    let Some(count) = count else {
+        eprintln!("usage: engine [MESSAGES]");
+        std::process::exit(2);
+    };
+    let sink = AtomicI64::new(0);
+    let clock_start = now();
+    for _ in 0..1_000_000 {
+        sink.store(now(), Ordering::Relaxed);
+    }
+    let clock_cost = (now() - clock_start) as f64 / 1e6;
+
+    let runs = [
+        Run { name: "same thread (a dispatcher)", wait: None },
+        Run { name: "Disruptor, reader thread spin", wait: Some("spin") },
+        Run { name: "Disruptor, reader thread yield", wait: Some("yield") },
+        Run { name: "Disruptor, reader thread sleep", wait: Some("sleep") },
+    ];
+    let chosen = |run: &&Run| std::env::var("CASE").map_or(true, |case| run.name.contains(&case));
+    println!(
+        "Latency of one message, from before publish() to its handler, {count} messages (ns; a clock read: {clock_cost:.0})"
+    );
+    println!("{:<46} {:>8} {:>8} {:>8} {:>8}", "", "p50", "p99", "p99.9", "max");
+    for run in runs.iter().filter(chosen) {
+        latency(run, count);
+    }
+    println!("\nThroughput, messages published as fast as possible, {} messages", count * 10);
+    println!("{:<46} {:>8} {:>8} {:>8} {:>9}", "", "ns/pub", "ns/msg", "M msg/s", "handled");
+    for run in runs.iter().filter(chosen) {
+        throughput(run, count * 10);
+    }
+}

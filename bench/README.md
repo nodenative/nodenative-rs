@@ -17,6 +17,7 @@ The code, the scripts and the results of the benchmarks. What they say is in
 | `uri_template` | matching a URI template on a path, with and without values | [uri_template.rs](../crates/http/benches/uri_template.rs) | [uri_template.cpp](cpp/uri_template.cpp), with RE2 of the C++ build | [2026-12-22](results/2026-12-22-i9-9980HK-uri-template-children.tsv), [before](results/2026-12-22-i9-9980HK-uri-template.tsv) |
 | `round_trip` | an HTTP request to a StaticFile and its response, Rust or C++ server, HTTP/1.1 to HTTP/3 | [round_trip.rs](../crates/http/benches/round_trip.rs) | the C++ sample engine, configured by round_trip.rs | [lighter](results/2026-12-22-i9-9980HK-round-trip-lighter.tsv), [2026-12-22](results/2026-12-22-i9-9980HK-round-trip.tsv), [smoke](results/2026-12-22-i9-9980HK-round-trip-smoke.tsv), [h3 smoke](results/2026-12-22-i9-9980HK-round-trip-h3-smoke.tsv), [every version](results/2026-12-22-i9-9980HK-round-trip-h3.tsv) |
 | `http_cpu` | the CPU time and the allocations of an HTTP request, Rust or C++ server | [http_cpu.sh](http_cpu.sh), with [serve.rs](../crates/http/examples/serve.rs) and [http_client.py](http_client.py) | the C++ sample engine | [2026-12-22](results/2026-12-22-i9-9980HK-http-cpu-hyper.tsv), [one run](results/2026-12-22-i9-9980HK-http-cpu.tsv), [variants](results/2026-12-22-i9-9980HK-http-cpu-variants.txt) |
+| `engine` | the latency of one message and the throughput, in a whole engine: to a node of the same thread, and through a Disruptor node to another thread | [engine.rs](../crates/nodenative/benches/engine.rs), run by [engine.sh](engine.sh) | `samples/engine_benchmark.cpp` of nodenative, built by its CMake | [2026-12-22](results/2026-12-22-i9-9980HK-engine.tsv), [smoke](results/2026-12-22-i9-9980HK-engine-smoke.tsv) |
 | `tokio` | the dispatcher and the ring against tokio | [tokio.rs](../crates/nodenative/benches/tokio.rs) | | [2026-12-21](results/2026-12-21-i9-9980HK-tokio.tsv) |
 
 Each C++ program has the same cases and the same harness as its Rust one: the same sizes, the same loops, the same
@@ -56,6 +57,16 @@ nodenative when `NODENATIVE_CPP_ENGINE` names it (Rust only without it):
 ```bash
 NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-http --bench round_trip
 bench/http_cpu.sh 3 100000       # the CPU of a request in the Rust and the C++ servers, from ps
+```
+
+The engine bench runs the C++ `engine_benchmark` of a build of nodenative and its Rust mirror in turns, with the same
+message, cases and tables, and prints the median of the rounds. Copy the C++ program first when another build may
+replace it during the run:
+
+```bash
+bench/engine.sh 5 bench/results/mine.tsv                  # 5 rounds, every row in mine.tsv
+MESSAGES=10000 CPP_ENGINE=/tmp/engine_benchmark bench/engine.sh 1   # a copy of the C++ program
+cargo bench -p nodenative --bench engine -- 10000         # Rust only; CASE=spin runs the cases with this text
 ```
 
 The tokio bench is Rust only, and doesn't need nodenative's sources:
@@ -125,4 +136,7 @@ empty cell: the section of the doc says it.
 | [2026-12-22-i9-9980HK-round-trip-h3-smoke.tsv](results/2026-12-22-i9-9980HK-round-trip-h3-smoke.tsv) | 2026-12-22 19:56 | `549a741`, its `engine_sample` of 17:18 | 6.4, then 5.0 ([log](results/2026-12-22-i9-9980HK-round-trip-h3-smoke.log)) | [HTTP/3](../doc/benchmarks.md#http3): `CASE=h3`, 5 rounds on a loaded machine, to check both servers. Indicative. |
 | [2026-12-22-i9-9980HK-round-trip-h3.tsv](results/2026-12-22-i9-9980HK-round-trip-h3.tsv) | 2026-12-22 21:31 | an `engine_sample` of 20:36, between `4b0023d` and `ad05d32`, copied before the run | 2.5, then 2.3 ([log](results/2026-12-22-i9-9980HK-round-trip-h3.log)) | [Every version at a low load](../doc/benchmarks.md#every-version-at-a-low-load): all six cases, HTTP/1.1 to HTTP/3, 5 rounds |
 | [2026-12-22-i9-9980HK-http-cpu-lighter-final.tsv](results/2026-12-22-i9-9980HK-http-cpu-lighter-final.tsv) | 2026-12-22 13:54 | `c643d0c` | 2.6 | [A lighter request](../doc/benchmarks.md#a-lighter-request): `http_cpu.sh` before and after, 3 turns |
+| [2026-12-22-i9-9980HK-engine-smoke.tsv](results/2026-12-22-i9-9980HK-engine-smoke.tsv) | 2026-12-22 23:17 | an `engine_benchmark` of 20:36, between `5a30c37` and `f29b9ab`, copied before the run | 14.4 ([log](results/2026-12-22-i9-9980HK-engine-smoke.log)) | `engine.sh 1` with 10000 messages, to check both programs and the script: its summary failed on macOS awk, fixed since. Columns: program, round, table, case, then p50, p99, p99.9, max (ns) or ns/pub, ns/msg, M msg/s, handled %. Indicative. |
+| [2026-12-22-i9-9980HK-engine-command.txt](results/2026-12-22-i9-9980HK-engine-command.txt) | 2026-12-22 23:18 | | 8.3 | `CASE=same cargo bench -p nodenative --bench engine -- 10000`, to check the command of this page, and a count of 0, which prints the usage. Indicative. |
+| [2026-12-22-i9-9980HK-engine.tsv](results/2026-12-22-i9-9980HK-engine.tsv) | 2026-12-22 23:32 | an `engine_benchmark` of 20:36, between `4b0023d` and `ad05d32`, copied before the run | 2.9 to 3.3 ([log](results/2026-12-22-i9-9980HK-engine.log)) | [Engine](../doc/benchmarks.md#engine): `engine.sh 5`, C++ and two Rust programs in turns. `rust-before` is this branch, the tables' Rust; `rust` is the ThrottleDisruptor branch stacked on it, with its case: [ThrottleDisruptor](../doc/benchmarks.md#throttledisruptor). |
 | [2026-12-22-i9-9980HK-dispatcher-text-forms.tsv](results/2026-12-22-i9-9980HK-dispatcher-text-forms.tsv) | 2026-12-22 15:12 | | 4.2 to 5.1 | [With the fields of records](../doc/benchmarks.md#with-the-fields-of-records): the dispatcher of main and of the text forms, Rust LTO only, in turns, 5 rounds. Columns: side, round, case, fastest, median, p99, in ns. |
