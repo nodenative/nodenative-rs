@@ -290,8 +290,8 @@ impl Request {
         connection.peer.get_or_init(read).as_ref()
     }
 
-    /// The request asks for a WebSocket: a `GET` with `Upgrade: websocket`. On HTTP/2 it is an extended `CONNECT`
-    /// (RFC 8441), which the routes see as such a `GET`. [`WebSocket::accept`](crate::WebSocket::accept) answers it.
+    /// The request asks for a WebSocket: a `GET` with `Upgrade: websocket`. On HTTP/2 and HTTP/3 it is an extended
+    /// `CONNECT` (RFC 8441, RFC 9220), which the routes see as such a `GET`. [`WebSocket::accept`](crate::WebSocket::accept) answers it.
     pub fn is_websocket(&self) -> bool {
         self.head.method == Method::GET && has_token(self.header(header::UPGRADE), "websocket")
     }
