@@ -175,7 +175,7 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
 
 pub(crate) fn add_node(engine: &mut Engine, value: &Value) -> Result<bool, EngineError> {
     let entry: NodeEntry = value.to()?;
-    let disruptor = entry.type_name == disruptor::TYPE || entry.type_name == disruptor::THROTTLE;
+    let disruptor = disruptor::is_disruptor(&entry.type_name);
     let lvc = entry.type_name == lvc::TYPE;
     if !disruptor && !lvc && engine.registry().factory(&entry.type_name).is_none() {
         let error = EngineError::UnknownType { kind: "node", name: entry.type_name };

@@ -1,5 +1,5 @@
-//! The `Disruptor` and `ThrottleDisruptor` nodes of a config: they carry messages between the threads of the engine.
-//! See `doc/threads.md`.
+//! The `Disruptor`, `ThrottleDisruptor` and `ConflatedDisruptor` nodes of a config: they carry messages between the
+//! threads of the engine. See `doc/threads.md`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -22,6 +22,12 @@ use crate::node::NodeInfo;
 pub(crate) const TYPE: &str = "Disruptor";
 /// The same, which forwards at most one message in an interval for each message name and symbol
 pub(crate) const THROTTLE: &str = "ThrottleDisruptor";
+/// The same, which gives each thread the latest message of each name and symbol, and never waits
+pub(crate) const CONFLATED: &str = "ConflatedDisruptor";
+/// Whether a node type of the config is one of them
+pub(crate) fn is_disruptor(node_type: &str) -> bool {
+    [TYPE, THROTTLE, CONFLATED].contains(&node_type)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -52,6 +58,23 @@ struct ThrottleParams {
     full_disruptor_interval: Duration,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConflatedParams {
+    symbols: String,
+    #[serde(rename = "messages")]
+    _messages: serde::de::IgnoredAny,
+    threads: Option<Vec<String>>,
+    #[serde(default = "two")]
+    copies: usize,
+    #[serde(default)]
+    shm: bool,
+}
+
+fn two() -> usize {
+    2
+}
+
 /// An interval of `messages` in the params of a ThrottleDisruptor
 #[derive(Deserialize)]
 struct Interval(#[serde(deserialize_with = "duration::deserialize")] Duration);
@@ -70,8 +93,17 @@ struct Throttle {
     intervals: Vec<Duration>,
 }
 
+/// What a `ConflatedDisruptor` has more
+#[derive(Debug)]
+struct Conflated {
+    symbols: String,
+    /// Of each message name: the symbols of the table, and one that those outside it share
+    cells: u64,
+    copies: usize,
+}
+
 /// A `Disruptor` of the config: a ring that carries message names to other threads. The engine creates it, and connects
-/// it when it starts.
+/// it when it starts. A `ThrottleDisruptor` and a `ConflatedDisruptor` are one too.
 ///
 /// Its `Display`: `disruptor toStrategy: messages Orders, Book; from feed; to strategy, risk; 1024 slots of 168 bytes`
 #[derive(Debug)]
@@ -83,21 +115,38 @@ pub struct DisruptorNode {
     capacity: usize,
     report_interval: Option<Duration>,
     throttle: Option<Throttle>,
+    conflated: Option<Conflated>,
     /// From the start
     running: Option<Running>,
 }
 
 #[derive(Debug)]
 struct Running {
-    ring: channel::Disruptor,
     messages: Vec<String>,
-    report: Option<Arc<FullReport>>,
-    /// Of a ThrottleDisruptor, by message name
-    gates: Vec<Arc<Gate>>,
+    carrier: Carrier,
+}
+
+/// What carries the messages
+#[derive(Debug)]
+enum Carrier {
+    Ring {
+        ring: channel::Disruptor,
+        report: Option<Arc<FullReport>>,
+        /// Of a ThrottleDisruptor, by message name
+        gates: Vec<Arc<Gate>>,
+    },
+    Conflated {
+        /// By message name
+        caches: Vec<Arc<channel::LastValueCache>>,
+        from: Vec<String>,
+        to: Vec<String>,
+        /// The slots of the ring of keys of each thread that receives
+        slots: usize,
+    },
 }
 
 impl DisruptorNode {
-    /// A `Disruptor` or a `ThrottleDisruptor`. `shared` has the symbol tables.
+    /// A `Disruptor`, a `ThrottleDisruptor` or a `ConflatedDisruptor`. `shared` has the symbol tables.
     pub(crate) fn new(info: Arc<NodeInfo>, shared: &Shared) -> Result<Self, ConfigError> {
         let kind = info.node_type.as_str();
         for key in ["thread", "publish", "subscribe"] {
@@ -105,12 +154,37 @@ impl DisruptorNode {
                 return Err(value.error(format!("a {kind} has no {key}: it is between the threads")));
             }
         }
-        let needs = if kind == THROTTLE { "capacity, symbols and messages" } else { "capacity and messages" };
+        let needs = match kind {
+            THROTTLE => "capacity, symbols and messages",
+            CONFLATED => "symbols and messages",
+            _ => "capacity and messages",
+        };
         let params = info
             .config
             .get("params")
             .ok_or_else(|| info.config.error(format!("a {kind} needs params: {needs}")))?;
         let at = |key| params.get(key).unwrap_or(params);
+        if kind == CONFLATED {
+            let ConflatedParams { symbols, threads, copies, shm, .. } = params.to()?;
+            if shm {
+                return Err(at("shm").error("a ConflatedDisruptor in shared memory is not there yet"));
+            }
+            if !(1..=4).contains(&copies) {
+                return Err(at("copies").error("copies: from 1 to 4"));
+            }
+            let capacity = shared.symbol_capacity(&symbols).map_err(|reason| at("symbols").error(reason))?;
+            let cells = crate::conflated::cells(capacity).map_err(|reason| at("symbols").error(reason))?;
+            return Ok(Self {
+                filter: Filter::new(at("messages"))?,
+                threads,
+                capacity: 0,
+                report_interval: None,
+                throttle: None,
+                conflated: Some(Conflated { symbols, cells, copies }),
+                running: None,
+                info,
+            });
+        }
         let (capacity, threads, report, interval, filter, throttle) = if kind == THROTTLE {
             let ThrottleParams {
                 capacity,
@@ -160,6 +234,7 @@ impl DisruptorNode {
             capacity,
             report_interval: report.then_some(interval),
             throttle,
+            conflated: None,
             running: None,
             info,
         })
@@ -225,8 +300,28 @@ impl DisruptorNode {
         let report = self
             .report_interval
             .map(|interval| Arc::new(FullReport::new(self.name().into(), ring.clone(), interval)));
-        self.running = Some(Running { ring, messages, report: report.clone(), gates });
+        let carrier = Carrier::Ring { ring, report: report.clone(), gates };
+        self.running = Some(Running { messages, carrier });
         Ok(Handles { publishers, subscribers, report })
+    }
+
+    /// Of a ConflatedDisruptor: the cells of each message name (the symbols of the table, and one that those outside it
+    /// share), and the copies of each cell
+    pub(crate) fn conflation(&self) -> Option<(u64, usize)> {
+        self.conflated.as_ref().map(|conflated| (conflated.cells, conflated.copies))
+    }
+
+    /// A ConflatedDisruptor started: its caches by message name
+    pub(crate) fn conflated(
+        &mut self,
+        messages: Vec<String>,
+        caches: Vec<Arc<channel::LastValueCache>>,
+        from: Vec<String>,
+        to: Vec<String>,
+        slots: usize,
+    ) {
+        let carrier = Carrier::Conflated { caches, from, to, slots };
+        self.running = Some(Running { messages, carrier });
     }
 
     /// The messages a thread takes at once: publishers get their slots back after each batch
@@ -239,9 +334,22 @@ impl DisruptorNode {
         self.running.as_ref().map_or(&[], |running| &running.messages)
     }
 
-    /// The threads that publish into it and those that receive from it, once the engine started
+    /// The threads that publish into it and those that receive from it, once the engine started. `None` for a
+    /// ConflatedDisruptor.
     pub fn ring(&self) -> Option<&channel::Disruptor> {
-        self.running.as_ref().map(|running| &running.ring)
+        match self.running.as_ref().map(|running| &running.carrier) {
+            Some(Carrier::Ring { ring, .. }) => Some(ring),
+            _ => None,
+        }
+    }
+
+    /// The cells of a message name that a ConflatedDisruptor carries: the latest message of each symbol, after its
+    /// `SymbolId`. The last cell is that of the symbols outside the table.
+    pub fn cache(&self, message: &str) -> Option<&Arc<channel::LastValueCache>> {
+        let running = self.running.as_ref()?;
+        let Carrier::Conflated { caches, .. } = &running.carrier else { return None };
+        let index = running.messages.iter().position(|known| known == message)?;
+        caches.get(index)
     }
 
     /// The interval of a message name that a ThrottleDisruptor carries
@@ -255,49 +363,75 @@ impl DisruptorNode {
     }
 
     fn gate(&self, message: &str) -> Option<&Gate> {
-        let gates = self.running.as_ref().map_or(&[][..], |running| &running.gates);
+        let gates = match self.running.as_ref().map(|running| &running.carrier) {
+            Some(Carrier::Ring { gates, .. }) => &gates[..],
+            _ => &[],
+        };
         gates.iter().find(|gate| gate.message == message).map(Arc::as_ref)
     }
 
     /// How many times a publisher found the ring full. Only counted with `fullDisruptorReport`.
     pub fn full_count(&self) -> u64 {
-        let report = self.running.as_ref().and_then(|running| running.report.as_ref());
-        report.map_or(0, |report| report.count.load(Ordering::Relaxed))
+        match self.running.as_ref().map(|running| &running.carrier) {
+            Some(Carrier::Ring { report: Some(report), .. }) => report.count.load(Ordering::Relaxed),
+            _ => 0,
+        }
     }
 }
 
 impl fmt::Display for DisruptorNode {
-    /// A ThrottleDisruptor: `throttle disruptor quotes (main, 1000 symbols): messages Quotes every 100ms; ...`
+    /// A ThrottleDisruptor: `throttle disruptor quotes (main, 1000 symbols): messages Quotes every 100ms; ...`. A
+    /// ConflatedDisruptor: `conflated disruptor prices (main, 1000 symbols, 2 copies): messages Quotes; from io; to
+    /// engine; rings of 2048 keys`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.throttle {
-            Some(throttle) => write!(
+        match (&self.throttle, &self.conflated) {
+            (Some(throttle), _) => write!(
                 f,
                 "throttle disruptor {} ({}, {} symbols)",
                 self.name(),
                 throttle.symbols,
                 throttle.capacity
             )?,
-            None => write!(f, "disruptor {}", self.name())?,
+            (_, Some(conflated)) => write!(
+                f,
+                "conflated disruptor {} ({}, {} symbols, {} copies)",
+                self.name(),
+                conflated.symbols,
+                conflated.cells - 1,
+                conflated.copies
+            )?,
+            (None, None) => write!(f, "disruptor {}", self.name())?,
         }
-        let Some(Running { ring, messages, gates, .. }) = &self.running else {
+        let Some(Running { messages, carrier }) = &self.running else {
             return write!(f, ": messages {}", self.filter);
         };
-        let messages: Vec<String> = match self.throttle {
-            Some(_) => gates
-                .iter()
-                .map(|gate| format!("{} every {}", gate.message, format_duration(gate.interval)))
-                .collect(),
-            None => messages.clone(),
-        };
-        write!(
-            f,
-            ": messages {}; from {}; to {}; {} slots of {} bytes",
-            messages.join(", "),
-            ring.publishers().join(", "),
-            ring.subscribers().join(", "),
-            ring.slots(),
-            ring.frame_size()
-        )
+        match carrier {
+            Carrier::Ring { ring, gates, .. } => {
+                let messages: Vec<String> = match self.throttle {
+                    Some(_) => gates
+                        .iter()
+                        .map(|gate| format!("{} every {}", gate.message, format_duration(gate.interval)))
+                        .collect(),
+                    None => messages.clone(),
+                };
+                write!(
+                    f,
+                    ": messages {}; from {}; to {}; {} slots of {} bytes",
+                    messages.join(", "),
+                    ring.publishers().join(", "),
+                    ring.subscribers().join(", "),
+                    ring.slots(),
+                    ring.frame_size()
+                )
+            }
+            Carrier::Conflated { from, to, slots, .. } => write!(
+                f,
+                ": messages {}; from {}; to {}; rings of {slots} keys",
+                messages.join(", "),
+                from.join(", "),
+                to.join(", ")
+            ),
+        }
     }
 }
 

@@ -1,7 +1,8 @@
 //! Latency of publishing a message in the engine: to a subscriber on the same thread (a dispatcher), and to a node on
-//! another thread through a Disruptor node, whose thread spins, yields or sleeps when it has nothing to do, and through
-//! a ThrottleDisruptor that lets them all pass (Rust only). Then the throughput through them. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same
-//! message, cases and output: `bench/engine.sh` runs both.
+//! another thread through a Disruptor node, whose thread spins, yields or sleeps when it has nothing to do, through a
+//! ThrottleDisruptor that lets them all pass (Rust only), and through a ConflatedDisruptor. Then the throughput through
+//! them. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same message, cases and output:
+//! `bench/engine.sh` runs both.
 //!
 //! usage: `cargo bench -p nodenative --bench engine [-- MESSAGES]`. The machine must be idle: check uptime.
 //! `CASE=...` runs only the cases that contain the text.
@@ -52,14 +53,15 @@ impl FeedNode {
 struct Record {
     latencies: Box<[AtomicI64]>,
     received: AtomicU64,
-    /// Seq of the last message received
+    /// The highest seq received, plus one: 0 before the first. Not the seq of the last message: through a
+    /// ConflatedDisruptor, an older message of another symbol may come after the newest one.
     last: AtomicU64,
 }
 
 impl Record {
     fn new(latencies: usize) -> Self {
         let latencies = (0..latencies).map(|_| AtomicI64::new(0)).collect();
-        Self { latencies, received: AtomicU64::new(0), last: AtomicU64::new(u64::MAX) }
+        Self { latencies, received: AtomicU64::new(0), last: AtomicU64::new(0) }
     }
 
     fn on_tick(&self, tick: &TickMsg) {
@@ -68,13 +70,17 @@ impl Record {
             latency.store(now() - tick.time, Ordering::Relaxed);
         }
         self.received.store(count + 1, Ordering::Relaxed);
-        self.last.store(tick.seq, Ordering::Release);
+        // One thread receives: no read-modify-write needed
+        if tick.seq + 1 > self.last.load(Ordering::Relaxed) {
+            self.last.store(tick.seq + 1, Ordering::Release);
+        }
     }
 
-    /// The empty loop of C++: a spin hint (`pause`) would add tens of nanoseconds to each wait
+    /// Until the reader got `seq`, or a newer one. The empty loop of C++: a spin hint (`pause`) would add tens of
+    /// nanoseconds to each wait.
     #[allow(clippy::missing_spin_loop)]
     fn wait_for(&self, seq: u64) {
-        while self.last.load(Ordering::Acquire) != seq {}
+        while self.last.load(Ordering::Acquire) <= seq {}
     }
 }
 
@@ -92,12 +98,21 @@ impl Node for ReaderNode {
     }
 }
 
+/// The node between the threads
+#[derive(Clone, Copy)]
+enum Bus {
+    Disruptor,
+    /// A ThrottleDisruptor of 1 ns: the times of a symbol grow by 8 at least, so all pass
+    Throttle,
+    /// A ConflatedDisruptor: the reader gets the latest message of each symbol, and the last one always
+    Conflated,
+}
+
 struct Run {
     name: &'static str,
     /// The `wait` of the reader's thread; `None`: the same thread
     wait: Option<&'static str>,
-    /// Through a ThrottleDisruptor of 1 ns: the times of a symbol grow by 8 at least, so all pass
-    throttle: bool,
+    bus: Bus,
 }
 
 fn config(run: &Run) -> String {
@@ -107,10 +122,14 @@ fn config(run: &Run) -> String {
             "{yaml}nodes:\n  - {{ name: feed, type: Feed }}\n  - {{ name: sink, type: Reader }}\n"
         );
     };
-    let bus = if run.throttle {
-        "{ name: bus, type: ThrottleDisruptor, params: { capacity: 4096, symbols: main, messages: { Ticks: 1ns } } }"
-    } else {
-        "{ name: bus, type: Disruptor, params: { capacity: 4096, messages: [Ticks] } }"
+    let bus = match run.bus {
+        Bus::Disruptor => "{ name: bus, type: Disruptor, params: { capacity: 4096, messages: [Ticks] } }",
+        Bus::Throttle => {
+            "{ name: bus, type: ThrottleDisruptor, params: { capacity: 4096, symbols: main, messages: { Ticks: 1ns } } }"
+        }
+        Bus::Conflated => {
+            "{ name: bus, type: ConflatedDisruptor, params: { symbols: main, messages: [Ticks] } }"
+        }
     };
     format!(
         "{yaml}threads: [{{ name: reader, wait: {wait} }}]\nnodes:\n  - {bus}\n  - {{ name: feed, type: Feed }}\n  - \
@@ -208,11 +227,13 @@ fn main() {
     let clock_cost = (now() - clock_start) as f64 / 1e6;
 
     let runs = [
-        Run { name: "same thread (a dispatcher)", wait: None, throttle: false },
-        Run { name: "Disruptor, reader thread spin", wait: Some("spin"), throttle: false },
-        Run { name: "Disruptor, reader thread yield", wait: Some("yield"), throttle: false },
-        Run { name: "Disruptor, reader thread sleep", wait: Some("sleep"), throttle: false },
-        Run { name: "ThrottleDisruptor 1ns, reader thread spin", wait: Some("spin"), throttle: true },
+        Run { name: "same thread (a dispatcher)", wait: None, bus: Bus::Disruptor },
+        Run { name: "Disruptor, reader thread spin", wait: Some("spin"), bus: Bus::Disruptor },
+        Run { name: "Disruptor, reader thread yield", wait: Some("yield"), bus: Bus::Disruptor },
+        Run { name: "Disruptor, reader thread sleep", wait: Some("sleep"), bus: Bus::Disruptor },
+        Run { name: "ThrottleDisruptor 1ns, reader thread spin", wait: Some("spin"), bus: Bus::Throttle },
+        Run { name: "ConflatedDisruptor, reader thread spin", wait: Some("spin"), bus: Bus::Conflated },
+        Run { name: "ConflatedDisruptor, reader thread sleep", wait: Some("sleep"), bus: Bus::Conflated },
     ];
     let chosen = |run: &&Run| std::env::var("CASE").map_or(true, |case| run.name.contains(&case));
     println!(

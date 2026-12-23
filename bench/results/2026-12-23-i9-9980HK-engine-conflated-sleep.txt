@@ -1,0 +1,8 @@
+# 5 runs each of the latency of 4 cases, 100000 messages; load before: { 1.92 5.03 5.67 }
+run 1: Disruptor, reader thread spin                       129      209      218    71573
+run 1: Disruptor, reader thread sleep                      267      322      358    85432
+run 1: ConflatedDisruptor, reader thread spin              204      263      281    33396
+run 1: ConflatedDisruptor, reader thread sleep             163      329      393    29187
+run 2: Disruptor, reader thread spin                       119      207    16121    30932
+run 2: Disruptor, reader thread sleep                      119      323     1566   120538
+# stopped by hand at 11:12: run 2 of "ConflatedDisruptor, reader thread spin" spun 10 minutes in wait_for(), the reader thread in Input::receive with nothing to take (macOS sample). A message of another symbol, older, came after the last one: wait_for() waited for the last seq to be the last received. Fixed in the bench since: the highest seq received.

@@ -621,7 +621,7 @@ at a load of 2.9 to 3.3: [results](../bench/results/2026-12-22-i9-9980HK-engine.
 within 15%, but for one round of each: C++ had 146 ns once through the Disruptor, Rust 167 once with `sleep`. The
 throughput varies more, 20 to 40% between rounds (75% once): read its differences under that as noise. A clock read costs 38 ns in both, and is in each latency. C++ is
 an `engine_benchmark` of nodenative of 20:36, between `4b0023d` and `ad05d32`. The maximums are tens of microseconds
-in both: the laptop's interrupts. C++ also has ConflatedDisruptor cases, which come with that node.
+in both: the laptop's interrupts. The ConflatedDisruptor cases came later: [ConflatedDisruptor](#conflateddisruptor).
 
 ### What it says
 
@@ -630,7 +630,9 @@ each language takes 5 to 6 ns a message, as the throughput shows, and as the [di
 
 **Between threads, Rust takes half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node uses
 its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in both languages.
-The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in Rust.
+The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in Rust. A change of
+nodenative in progress on 2026-12-23 takes the slots in that case too: its Disruptor then took 114 ns, Rust 121, in
+the run of [ConflatedDisruptor](#conflateddisruptor). This table gets the new C++ once it is merged.
 
 **A thread that sleeps when idle: two designs.** The C++ reader runs a libuv loop: when its ring is empty, it waits in
 the kernel, and the publisher wakes it up, about 13 µs a message here. A Rust thread with `wait: sleep` spins first,
@@ -656,6 +658,55 @@ The differences are under the spread of the rounds (the p50 of a case moves by 8
 the check and the gate cost nothing that this bench can see. The gate reads the time of the message, compares it with
 that of its symbol and writes it back, on the publishing thread, in a cache line that only this thread writes when it
 is the one publisher of the name.
+
+### ConflatedDisruptor
+
+The latest message of each symbol: the publisher writes a cell and queues its key, the reader takes the key and reads
+the cell ([threads](threads.md#conflateddisruptor-node)). The feed publishes on 8 symbols, one after the other: in the
+latency, the reader gets every message; in the throughput, it skips those that a newer one of the same symbol replaced.
+
+| Latency, ns | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| Disruptor, reader thread spins, C++ (`busy`) | 114 | 235 | 264 |
+| Disruptor, reader thread spins, Rust (`spin`) | 121 | 199 | 298 |
+| ConflatedDisruptor, reader thread spins, C++ (`busy`) | 260 | 305 | 1425 |
+| ConflatedDisruptor, reader thread spins, Rust (`spin`) | 204 | 261 | 17488 |
+| ConflatedDisruptor, reader thread sleeps when idle, C++ (`libuv`) | 13205 | 41730 | 81659 |
+| ConflatedDisruptor, reader thread sleeps when idle, Rust (`sleep`) | 194 | 357 | 469 |
+
+| Throughput | ns/message | million/s | handled |
+|---|---:|---:|---:|
+| Disruptor, reader thread spins, C++ | 46.3 | 21.6 | 100% |
+| Disruptor, reader thread spins, Rust | 42.6 | 23.5 | 100% |
+| ConflatedDisruptor, reader thread spins, C++ | 83.0 | 12.1 | 91.3% |
+| ConflatedDisruptor, reader thread spins, Rust | 80.3 | 12.5 | 98.7% |
+| ConflatedDisruptor, reader thread sleeps when idle, Rust | 82.2 | 12.2 | 96.9% |
+
+Median of 5 rounds, as above, 2026-12-23 11:14, at a load of 2.5 to 2.9:
+[results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-2.tsv). C++ is an `engine_benchmark` of 10:42, built
+from changes of nodenative in progress on `e045aad`: its Disruptor takes the ring of slots for one publisher and one
+subscriber, and its bench waits for the highest seq received (below). The p50 of the spinning readers move by up to 20%
+from a round to the next (172 to 208 ns in Rust, 240 to 275 in C++); the throughput twice as much in a round of each
+(130 and 142 ns once): noise.
+
+**The ConflatedDisruptor costs about 80 ns more than a Disruptor in Rust, 145 in C++.** A message crosses three cache
+lines instead of one: the cell, the flag of its key, and the slot of the key. Rust's cell holds the symbol and the
+compact message, 40 bytes, and is read with atomic loads; the publisher queues a key only when the reader took the last
+one, so a reader that keeps up takes one key for each message.
+
+**The reader that sleeps when idle has two speeds.** Its p50 is 160 to 220 ns in some runs, and 300 to 350 in others:
+194 is the median of the rounds here, 298 in the [run before](../bench/results/2026-12-23-i9-9980HK-engine-conflated.tsv),
+and 15 runs of the two cases gave both ([results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-repeat.txt)).
+The spinning reader stays at 170 to 210. Such a thread spins longer after each empty turn (its backoff), and the
+message of a ConflatedDisruptor comes later than that of a Disruptor: probably it finds the reader in a longer spin in
+some runs. Not measured.
+
+**The bench waited for the wrong message.** The reader waited until the last message it got was the last one published.
+Through a ConflatedDisruptor, an older message of another symbol may come after it: a key queued before that of the
+last message's cell, whose cell got the last message later. The bench then spun forever, once in about eight runs
+([the run that stopped](../bench/results/2026-12-23-i9-9980HK-engine-conflated-sleep.txt)). It now waits for the
+highest seq received, as the C++ bench in progress does; 15 runs since, none stopped. The node is right: it promises
+the order of the messages of a symbol, not across symbols ([threads](threads.md#conflateddisruptor-node)).
 
 ## Tokio
 

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, OnceLock};
 
 use nodenative_channel as channel;
@@ -14,6 +15,7 @@ use nodenative_core::{
 use parking_lot::{Mutex, RwLock};
 use tracing::error;
 
+use crate::conflated;
 use crate::disruptor::{FullReport, Gate};
 use crate::error::EngineError;
 use crate::latency::{LatencyConfig, LatencyEntry};
@@ -241,6 +243,8 @@ pub(crate) struct Local {
     /// Of [`NodeContext::poll_input`](crate::NodeContext::poll_input), called while receiving
     pub input_pollers: Vec<Poller>,
     inputs: Vec<Input>,
+    /// The rings of keys of the ConflatedDisruptors
+    conflated: Vec<conflated::Input>,
     /// Of the nodes of this thread: they answer the latency monitor in each turn
     pub latencies: Vec<Rc<LatencyRecorder>>,
     /// Takes messages from other threads
@@ -258,6 +262,7 @@ impl Local {
             pollers: Vec::new(),
             input_pollers: Vec::new(),
             inputs: Vec::new(),
+            conflated: Vec::new(),
             latencies: Vec::new(),
             receiving: false,
             publishing: false,
@@ -407,6 +412,47 @@ impl Local {
         Ok(())
     }
 
+    /// Writes the messages of names that nodes of this thread publish into the cells of a ConflatedDisruptor, and their
+    /// keys into the rings of the threads that receive them: `rings` has the publishers of this thread in those rings.
+    pub(crate) fn add_conflated_output(
+        &mut self,
+        disruptor: &str,
+        rings: Vec<channel::Publisher>,
+        outputs: Vec<conflated::Output>,
+    ) -> Result<(), EngineError> {
+        let rings = Rc::new(RefCell::new(rings));
+        for output in outputs {
+            let message = &self.messages[&output.name];
+            let forward = conflated::Forward::new(output, message.info(), rings.clone());
+            message
+                .subscribe_forward(Some(disruptor), move |symbol, record| forward.write(symbol, record))?;
+        }
+        Ok(())
+    }
+
+    /// Publishes on this thread the latest messages of a ConflatedDisruptor: `sources` has the cells of each name that
+    /// is subscribed here, `None` for the others.
+    pub(crate) fn add_conflated_input(
+        &mut self,
+        disruptor: &str,
+        keys: channel::Subscriber,
+        sources: Vec<Option<(String, Arc<channel::LastValueCache>)>>,
+        queued: Arc<[AtomicU8]>,
+        keys_per_name: u64,
+    ) -> Result<(), EngineError> {
+        let source = |source: Option<(String, Arc<channel::LastValueCache>)>| {
+            source
+                .map(|(name, cache)| {
+                    let target = self.messages[&name].relay_publisher(Some(disruptor))?;
+                    Ok::<_, EngineError>(conflated::Source { cache, target })
+                })
+                .transpose()
+        };
+        let sources = sources.into_iter().map(source).collect::<Result<_, _>>()?;
+        self.conflated.push(conflated::Input::new(keys, sources, queued, keys_per_name));
+        Ok(())
+    }
+
     /// Keeps the latest message of each symbol of a message name that nodes of this thread publish. Not those that come
     /// from other threads: their own thread keeps them.
     pub(crate) fn add_lvc(
@@ -452,7 +498,8 @@ impl Local {
 
     /// Whether `turn()` can have something to do
     pub(crate) fn busy(&self) -> bool {
-        (self.receiving && !(self.inputs.is_empty() && self.input_pollers.is_empty()))
+        (self.receiving
+            && !(self.inputs.is_empty() && self.conflated.is_empty() && self.input_pollers.is_empty()))
             || (self.publishing && !self.pollers.is_empty())
             || !self.latencies.is_empty() // they answer the monitor in each turn
     }
@@ -463,6 +510,9 @@ impl Local {
         let mut taken = 0;
         if self.receiving {
             for input in &mut self.inputs {
+                taken += input.receive();
+            }
+            for input in &mut self.conflated {
                 taken += input.receive();
             }
             for poll in &self.input_pollers {
@@ -477,6 +527,12 @@ impl Local {
         let mut any = false;
         for input in &mut self.inputs {
             let batch = std::mem::replace(&mut input.batch, input.subscriber.slots());
+            any |= input.receive() != 0;
+            input.batch = batch;
+        }
+        for input in &mut self.conflated {
+            let slots = input.slots();
+            let batch = std::mem::replace(&mut input.batch, slots);
             any |= input.receive() != 0;
             input.batch = batch;
         }

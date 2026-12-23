@@ -616,10 +616,10 @@ The formats of the node's templates are those of `HttpPlugins::add_format`.
 | A symbol type without `NN_FIELDS` | Without fields: all its fields start with `_`, or its `RecordInfo` has none | The macros describe the fields |
 | A StaticFile response copies its file | It shares the bytes of the file | No copy of a large file for each request |
 | StaticFile serves a file whose name is not UTF-8 | An error at start | Paths are UTF-8 |
-| MsgSubscriber reads a `disruptor`: a Disruptor, ThrottleDisruptor or ConflatedDisruptor node | A ring of the server's node, of its `messages` and `capacity`, as MsgPrinter | A node gets a ring of its own; the conflated nodes are not there yet |
+| MsgSubscriber reads a `disruptor`: a Disruptor, ThrottleDisruptor or ConflatedDisruptor node | A ring of the server's node, of its `messages` and `capacity`, as MsgPrinter | A node gets a ring of its own; its clients get no conflation yet |
 | MsgSubscriber's `messages` filters those of the disruptor, all without it | Required | It says what the ring carries |
 | MsgSubscriber reads the disruptor every `poll` | No `poll`: the node's thread reads the ring in each turn | The loop of the node's thread is the engine's, not libuv's |
-| MsgPublisher and MsgSubscriber on one server, through a ConflatedDisruptor | On two servers, on two threads | A thread may not publish into a ring it reads, and there is no conflation yet |
+| MsgPublisher and MsgSubscriber on one server, through a ConflatedDisruptor | On two servers, on two threads | A thread may not publish into a ring it reads, and the plugin has no conflation yet |
 | Each thread of the server keeps a history, and writes to its clients | One history, which the task of each client reads | tokio moves the tasks between its threads |
 | A client that reads nothing is disconnected once `maxClientBuffer` bytes wait for it | Once the plugin no longer keeps the messages it hasn't got | What waits for it is the plugin's history, not a buffer of its own |
 | `engine --hash-password`, `engine --new-token` | `nn-auth hash-password`, `nn-auth new-token` | The runner of the engine doesn't know the HTTP crate |
