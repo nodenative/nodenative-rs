@@ -1,0 +1,15 @@
+# bench/cpp/lvc.cpp at -O2 against the LastValueCache of nodenative d8a27bb and of f75a551 (its PR 43: write() always
+# inlined), CASE="write a cell", in turns. In f75a551 the harness calls Publisher::publish (7 calls in the asm, 0 with
+# d8a27bb): write() inlined into publish() made publish() too large for clang to inline at -O2.
+# load before: 2.59 5.15 7.48
+d8a27bb round 1: write a cell	3.79	4.29	4.78 
+master round 1: write a cell	5.85	5.88	8.31 
+d8a27bb round 2: write a cell	3.88	3.88	4.17 
+master round 2: write a cell	5.79	5.87	6.55 
+d8a27bb round 3: write a cell	3.79	3.88	4.30 
+master round 3: write a cell	5.88	8.61	12.18 
+d8a27bb round 4: write a cell	3.88	3.90	4.31 
+master round 4: write a cell	5.79	5.87	7.39 
+d8a27bb round 5: write a cell	3.86	3.88	4.47 
+master round 5: write a cell	5.79	5.85	6.55 
+# load after: 2.59 5.15 7.48

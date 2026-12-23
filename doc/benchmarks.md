@@ -183,6 +183,65 @@ so with 2 copies a reader is disturbed when it reads for longer than one write t
 engine has several writers when several threads publish a name, and they wait for each other only when they write the
 same symbol at once.
 
+### Always inlined
+
+`Writer::write` and `LastValueCache::read` had `#[inline]`, and the engine called them all the same, with fat LTO:
+the writers of the LVC nodes and of the ConflatedDisruptor, and its receive (the functions and their calls are in the
+binary of the engine bench). They are `#[inline(always)]` now, as nodenative PR 43 did with the C++ write. Two runs of
+the bench before and after in turns, 5 rounds of each, 2026-12-23 17:23 and 17:34, load 2.5 to 3.0; medians of the
+rounds, Rust LTO, in ns ([first](../bench/results/2026-12-23-i9-9980HK-lvc-inline.txt),
+[second](../bench/results/2026-12-23-i9-9980HK-lvc-inline-select.txt)):
+
+| Case | Before | After |
+|---|---:|---:|
+| write a cell | 4.48, 3.95 | 3.73, 3.90 |
+| read a cell | 3.45, 3.45 | 3.65, 3.91 |
+| write 1000 cells in turn | 4.66, 4.72 | 5.24, 5.14 |
+| read 10000 cells in turn | 4.83, 5.09 | 5.08, 5.25 |
+| read a cell that another thread writes | 49.3, 53.9 | 86.8, 87.8 |
+| 4 readers, 1 writer, 100 cells | 14.9, 14.1 | 17.2, 15.9 |
+| write a cell that 3 threads read | 41.0, 42.6 | 36.1, 35.7 |
+| 3 writers of 1 cell | 40.4, 42.1 | 34.2, 32.9 |
+
+- **Writes under contention are 10 to 20% faster**, in every round: a writer that other threads disturb gains the most
+  from a write without a call.
+- **A reader of a cell that a thread writes all the time takes 50 to 87 ns.** Its writer is faster, so more writes
+  come during a read, and the reader reads again more often. C++ shows the same: 75 ns at `-O2`, where its write is
+  called, 121 ns with `-O3 -flto`, where it is inlined (the run below). Probably that: the bench doesn't count the
+  tries.
+- **Writing 1000 cells in turn is 0.4 to 0.6 ns slower.** Inlined into that loop, the words of the value go to the
+  stack and back, and the choice of the next copy became a branch. A select (`std::hint::select_unpredictable`, a
+  `cmov` again) gave the same time, so it is not the branch; it is not kept.
+- `read a cell` runs the same code in both builds (the bench inlined the read already): its 0.2 to 0.5 ns are the
+  layout of the code, which moves the reads by up to 1 ns, as nodenative PR 43 found in C++.
+
+In the engine, nothing that the bench can see: a ConflatedDisruptor to a spinning reader 182 ns at p50 before and after,
+67.5 against 69.0 ns a message (`rust-before` and `rust` in
+[results](../bench/results/2026-12-23-i9-9980HK-engine-lvc-inline.tsv), 17:23, load 2.8 to 3.0).
+
+### Against nodenative master
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| write a cell | 6.2 | 3.6 | 4.6 | 3.9 |
+| read a cell | 4.7 | 5.3 | 4.3 | 3.8 |
+| write 1000 cells in turn | 7.7 | 4.4 | 5.8 | 5.1 |
+| read 10000 cells in turn | 6.0 | 6.3 | 5.8 | 5.3 |
+| read a cell that another thread writes | 75.3 | 121.4 | 83.0 | 92.1 |
+| 4 readers, 1 writer, 100 cells | 13.1 | 16.7 | 15.0 | 16.3 |
+| write a cell that 3 threads read | 45.5 | 38.5 | 41.5 | 39.3 |
+| 3 writers of 1 cell | 43.6 | 32.8 | 35.9 | 33.2 |
+
+Median of 5 rounds, 2026-12-23 17:23, Rust always inlined, nodenative `f75a551` (after its PR 43), load 2.7 then 3.2:
+indicative ([results](../bench/results/2026-12-23-i9-9980HK-lvc-f75a551.tsv)).
+
+**The C++ write at `-O2` got slower: 6.2 ns, 3.9 at `d8a27bb`.** Since nodenative PR 43, `write()` is always inlined
+into `Publisher::publish()`, which clang then doesn't inline into this harness at `-O2`: its asm calls `publish` at 7
+places, none with the code of `d8a27bb`. The two in turns, 5 rounds: 3.88 against 5.87 ns
+([results](../bench/results/2026-12-23-i9-9980HK-lvc-cpp-write.txt)). nodenative's own `lvc_benchmark`, which calls
+`publish()` from a lambda in a template, measured a gain: what clang inlines depends on the caller. Always inlining
+`publish()` too would fix it here; with `-O3 -flto` both are inlined.
+
 ### Before nodenative PR 14
 
 Against nodenative at `b7aaf9b`, the C++ cache found the next copy with `% copies`, and copied each word with a `memcpy`

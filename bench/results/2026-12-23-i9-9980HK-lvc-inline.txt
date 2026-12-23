@@ -1,0 +1,93 @@
+# crates/channel/benches/lvc.rs: main 437e53a (before: Writer::write called, not inlined, in the harness) and the branch
+# (after: #[inline(always)] on write and read), in turns, 5 rounds of each. Columns: case, fastest, median, p99, ns.
+## before round 1, load 2.97 4.98 9.00
+write a cell	3.60	4.48	6.65
+read a cell	3.30	3.92	4.18
+write 1000 cells in turn	4.35	4.55	6.69
+read 10000 cells in turn	4.68	4.74	7.81
+read a cell that another thread writes	18.57	48.36	303.60
+4 readers, 1 writer, 100 cells	10.88	13.83	21.99
+write a cell that 3 threads read	22.09	44.23	68.95
+3 writers of 1 cell	36.13	44.29	52.66
+## after round 1, load 2.97 4.95 8.97
+write a cell	3.82	4.55	6.90
+read a cell	4.34	4.46	5.41
+write 1000 cells in turn	5.16	5.25	8.35
+read 10000 cells in turn	5.26	5.45	8.64
+read a cell that another thread writes	29.90	86.79	174.48
+4 readers, 1 writer, 100 cells	14.82	17.16	22.08
+write a cell that 3 threads read	22.14	38.22	51.05
+3 writers of 1 cell	30.38	34.21	57.94
+## before round 2, load 2.97 4.95 8.97
+write a cell	3.95	4.60	4.80
+read a cell	3.45	3.45	4.41
+write 1000 cells in turn	4.37	4.71	6.91
+read 10000 cells in turn	5.29	5.30	7.12
+read a cell that another thread writes	21.79	52.00	155.92
+4 readers, 1 writer, 100 cells	10.87	14.06	21.26
+write a cell that 3 threads read	22.85	41.03	61.39
+3 writers of 1 cell	36.28	40.43	47.56
+## after round 2, load 2.97 4.95 8.97
+write a cell	3.68	3.73	4.71
+read a cell	3.65	3.83	6.93
+write 1000 cells in turn	4.91	5.24	10.18
+read 10000 cells in turn	5.09	5.12	6.89
+read a cell that another thread writes	28.55	89.27	184.76
+4 readers, 1 writer, 100 cells	14.13	15.35	25.78
+write a cell that 3 threads read	21.83	36.41	58.02
+3 writers of 1 cell	30.97	37.09	55.69
+## before round 3, load 2.97 4.95 8.97
+write a cell	3.94	3.95	4.47
+read a cell	3.45	3.45	4.04
+write 1000 cells in turn	4.66	4.70	6.68
+read 10000 cells in turn	4.97	5.11	7.43
+read a cell that another thread writes	19.50	44.49	182.79
+4 readers, 1 writer, 100 cells	10.81	14.92	24.34
+write a cell that 3 threads read	20.56	39.87	60.65
+3 writers of 1 cell	37.18	40.88	48.37
+## after round 3, load 2.97 4.95 8.97
+write a cell	3.72	3.73	4.04
+read a cell	3.65	3.65	5.08
+write 1000 cells in turn	4.68	4.91	5.94
+read 10000 cells in turn	4.86	4.90	7.12
+read a cell that another thread writes	28.26	85.39	242.81
+4 readers, 1 writer, 100 cells	13.48	17.37	25.33
+write a cell that 3 threads read	22.04	36.12	51.48
+3 writers of 1 cell	28.60	32.23	45.15
+## before round 4, load 2.97 4.92 8.93
+write a cell	3.76	4.60	5.19
+read a cell	3.29	3.30	3.50
+write 1000 cells in turn	4.45	4.49	6.15
+read 10000 cells in turn	4.62	4.83	6.93
+read a cell that another thread writes	22.64	72.26	133.11
+4 readers, 1 writer, 100 cells	11.35	16.18	24.45
+write a cell that 3 threads read	23.06	40.78	49.67
+3 writers of 1 cell	35.92	40.28	62.64
+## after round 4, load 2.97 4.92 8.93
+write a cell	3.72	3.90	4.56
+read a cell	3.65	3.65	6.80
+write 1000 cells in turn	4.90	5.99	7.99
+read 10000 cells in turn	5.04	5.08	7.52
+read a cell that another thread writes	26.45	85.61	227.10
+4 readers, 1 writer, 100 cells	14.19	17.76	30.14
+write a cell that 3 threads read	22.21	35.86	46.70
+3 writers of 1 cell	30.08	36.10	60.29
+## before round 5, load 2.97 4.92 8.93
+write a cell	3.94	3.95	4.56
+read a cell	3.22	3.30	5.01
+write 1000 cells in turn	4.35	4.66	7.62
+read 10000 cells in turn	4.67	4.68	8.79
+read a cell that another thread writes	16.59	49.28	133.19
+4 readers, 1 writer, 100 cells	11.59	16.16	22.80
+write a cell that 3 threads read	23.15	42.31	53.14
+3 writers of 1 cell	34.57	39.75	54.71
+## after round 5, load 2.97 4.92 8.93
+write a cell	3.72	3.73	5.60
+read a cell	3.65	3.65	5.61
+write 1000 cells in turn	4.79	4.80	6.12
+read 10000 cells in turn	4.97	4.98	8.15
+read a cell that another thread writes	29.21	103.40	232.19
+4 readers, 1 writer, 100 cells	13.42	15.89	19.67
+write a cell that 3 threads read	21.06	31.28	40.90
+3 writers of 1 cell	29.37	33.02	41.23
+# end 17:23, load 2.97 4.92 8.93

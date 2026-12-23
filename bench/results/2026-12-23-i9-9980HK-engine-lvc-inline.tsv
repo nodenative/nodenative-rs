@@ -1,0 +1,186 @@
+program	round	table	case	v1	v2	v3	v4
+rust	1	latency	same thread (a dispatcher)	39	49	53	29937
+rust	1	latency	Disruptor, reader thread spin	118	192	200	33876
+rust	1	latency	Disruptor, reader thread yield	119	317	1517	35510
+rust	1	latency	Disruptor, reader thread sleep	277	357	22853	70058
+rust	1	latency	ThrottleDisruptor 1ns, reader thread spin	118	198	16842	41003
+rust	1	latency	ConflatedDisruptor, reader thread spin	182	239	279	32484
+rust	1	latency	ConflatedDisruptor, reader thread sleep	330	381	405	60510
+rust	1	throughput	same thread (a dispatcher)	5.8	5.8	173.3	100.0
+rust	1	throughput	Disruptor, reader thread spin	37.9	37.9	26.4	100.0
+rust	1	throughput	Disruptor, reader thread yield	38.0	38.0	26.3	100.0
+rust	1	throughput	Disruptor, reader thread sleep	34.6	34.6	28.9	100.0
+rust	1	throughput	ThrottleDisruptor 1ns, reader thread spin	38.0	38.0	26.3	100.0
+rust	1	throughput	ConflatedDisruptor, reader thread spin	103.8	103.8	9.6	98.9
+rust	1	throughput	ConflatedDisruptor, reader thread sleep	59.7	59.7	16.7	95.0
+rust-before	1	latency	same thread (a dispatcher)	47	50	62	17230
+rust-before	1	latency	Disruptor, reader thread spin	127	231	240	14546
+rust-before	1	latency	Disruptor, reader thread yield	121	294	316	29804
+rust-before	1	latency	Disruptor, reader thread sleep	114	294	332	36418
+rust-before	1	latency	ThrottleDisruptor 1ns, reader thread spin	135	204	287	45240
+rust-before	1	latency	ConflatedDisruptor, reader thread spin	159	206	295	31477
+rust-before	1	latency	ConflatedDisruptor, reader thread sleep	159	334	343	33196
+rust-before	1	throughput	same thread (a dispatcher)	6.2	6.2	160.4	100.0
+rust-before	1	throughput	Disruptor, reader thread spin	38.4	38.4	26.0	100.0
+rust-before	1	throughput	Disruptor, reader thread yield	38.2	38.2	26.2	100.0
+rust-before	1	throughput	Disruptor, reader thread sleep	36.3	36.3	27.5	100.0
+rust-before	1	throughput	ThrottleDisruptor 1ns, reader thread spin	50.2	50.2	19.9	100.0
+rust-before	1	throughput	ConflatedDisruptor, reader thread spin	67.0	67.0	14.9	95.8
+rust-before	1	throughput	ConflatedDisruptor, reader thread sleep	63.4	63.4	15.8	99.2
+cpp	1	latency	same thread (a dispatcher)	38	45	50	22605
+cpp	1	latency	Disruptor, reader thread busy	111	244	20065	64877
+cpp	1	latency	Disruptor, reader thread libuv	13149	41184	80388	568522
+cpp	1	latency	ConflatedDisruptor, reader thread busy	246	295	14808	45056
+cpp	1	latency	ConflatedDisruptor, reader thread libuv	13087	40372	77669	244678
+cpp	1	throughput	same thread (a dispatcher)	5.9	5.9	169.9	100.0
+cpp	1	throughput	Disruptor, reader thread busy	37.8	37.8	26.4	100.0
+cpp	1	throughput	Disruptor, reader thread libuv	27.2	27.2	36.8	100.0
+cpp	1	throughput	ConflatedDisruptor, reader thread busy	102.3	102.3	9.8	95.3
+rust-before	2	latency	same thread (a dispatcher)	38	41	51	21720
+rust-before	2	latency	Disruptor, reader thread spin	119	190	210	62091
+rust-before	2	latency	Disruptor, reader thread yield	125	308	941	42904
+rust-before	2	latency	Disruptor, reader thread sleep	254	298	15169	78153
+rust-before	2	latency	ThrottleDisruptor 1ns, reader thread spin	117	191	208	29832
+rust-before	2	latency	ConflatedDisruptor, reader thread spin	202	258	804	49745
+rust-before	2	latency	ConflatedDisruptor, reader thread sleep	304	331	355	32513
+rust-before	2	throughput	same thread (a dispatcher)	5.5	5.5	180.9	100.0
+rust-before	2	throughput	Disruptor, reader thread spin	46.9	46.9	21.3	100.0
+rust-before	2	throughput	Disruptor, reader thread yield	36.9	36.9	27.1	100.0
+rust-before	2	throughput	Disruptor, reader thread sleep	36.3	36.3	27.6	100.0
+rust-before	2	throughput	ThrottleDisruptor 1ns, reader thread spin	40.8	40.8	24.5	100.0
+rust-before	2	throughput	ConflatedDisruptor, reader thread spin	77.7	77.7	12.9	99.4
+rust-before	2	throughput	ConflatedDisruptor, reader thread sleep	66.8	66.8	15.0	97.8
+cpp	2	latency	same thread (a dispatcher)	41	47	48	30010
+cpp	2	latency	Disruptor, reader thread busy	106	213	307	86272
+cpp	2	latency	Disruptor, reader thread libuv	13111	41100	81677	399018
+cpp	2	latency	ConflatedDisruptor, reader thread busy	158	270	324	83619
+cpp	2	latency	ConflatedDisruptor, reader thread libuv	13271	43113	80181	334279
+cpp	2	throughput	same thread (a dispatcher)	5.9	5.9	168.8	100.0
+cpp	2	throughput	Disruptor, reader thread busy	38.9	38.9	25.7	100.0
+cpp	2	throughput	Disruptor, reader thread libuv	28.9	28.9	34.6	100.0
+cpp	2	throughput	ConflatedDisruptor, reader thread busy	105.6	105.6	9.5	92.8
+rust	2	latency	same thread (a dispatcher)	40	43	53	9641
+rust	2	latency	Disruptor, reader thread spin	123	197	207	54380
+rust	2	latency	Disruptor, reader thread yield	115	300	340	137429
+rust	2	latency	Disruptor, reader thread sleep	114	298	314	52820
+rust	2	latency	ThrottleDisruptor 1ns, reader thread spin	151	184	229	33464
+rust	2	latency	ConflatedDisruptor, reader thread spin	164	236	248	31123
+rust	2	latency	ConflatedDisruptor, reader thread sleep	309	357	375	33012
+rust	2	throughput	same thread (a dispatcher)	5.4	5.4	185.9	100.0
+rust	2	throughput	Disruptor, reader thread spin	29.0	29.0	34.5	100.0
+rust	2	throughput	Disruptor, reader thread yield	34.1	34.1	29.3	100.0
+rust	2	throughput	Disruptor, reader thread sleep	36.7	36.7	27.3	100.0
+rust	2	throughput	ThrottleDisruptor 1ns, reader thread spin	37.4	37.4	26.8	100.0
+rust	2	throughput	ConflatedDisruptor, reader thread spin	67.5	67.5	14.8	99.5
+rust	2	throughput	ConflatedDisruptor, reader thread sleep	63.0	63.0	15.9	79.5
+cpp	3	latency	same thread (a dispatcher)	38	45	117	37560
+cpp	3	latency	Disruptor, reader thread busy	134	268	287	38057
+cpp	3	latency	Disruptor, reader thread libuv	13231	46727	82222	219595
+cpp	3	latency	ConflatedDisruptor, reader thread busy	274	339	16200	76126
+cpp	3	latency	ConflatedDisruptor, reader thread libuv	13227	41185	75652	330609
+cpp	3	throughput	same thread (a dispatcher)	5.7	5.7	174.5	100.0
+cpp	3	throughput	Disruptor, reader thread busy	34.4	34.4	29.0	100.0
+cpp	3	throughput	Disruptor, reader thread libuv	23.3	23.3	42.9	100.0
+cpp	3	throughput	ConflatedDisruptor, reader thread busy	100.8	100.8	9.9	94.0
+rust	3	latency	same thread (a dispatcher)	38	47	49	20334
+rust	3	latency	Disruptor, reader thread spin	114	180	235	28512
+rust	3	latency	Disruptor, reader thread yield	110	288	325	43779
+rust	3	latency	Disruptor, reader thread sleep	112	293	360	69868
+rust	3	latency	ThrottleDisruptor 1ns, reader thread spin	108	172	193	28415
+rust	3	latency	ConflatedDisruptor, reader thread spin	200	252	14329	37020
+rust	3	latency	ConflatedDisruptor, reader thread sleep	161	317	352	69503
+rust	3	throughput	same thread (a dispatcher)	6.0	6.0	165.9	100.0
+rust	3	throughput	Disruptor, reader thread spin	32.7	32.7	30.6	100.0
+rust	3	throughput	Disruptor, reader thread yield	37.5	37.5	26.7	100.0
+rust	3	throughput	Disruptor, reader thread sleep	33.6	33.6	29.8	100.0
+rust	3	throughput	ThrottleDisruptor 1ns, reader thread spin	39.0	39.0	25.6	100.0
+rust	3	throughput	ConflatedDisruptor, reader thread spin	64.5	64.5	15.5	98.0
+rust	3	throughput	ConflatedDisruptor, reader thread sleep	78.1	78.1	12.8	98.2
+rust-before	3	latency	same thread (a dispatcher)	40	44	52	1478
+rust-before	3	latency	Disruptor, reader thread spin	141	204	3870	30290
+rust-before	3	latency	Disruptor, reader thread yield	114	325	18566	54350
+rust-before	3	latency	Disruptor, reader thread sleep	250	304	14729	61609
+rust-before	3	latency	ThrottleDisruptor 1ns, reader thread spin	117	191	259	23164
+rust-before	3	latency	ConflatedDisruptor, reader thread spin	182	261	7646	59460
+rust-before	3	latency	ConflatedDisruptor, reader thread sleep	171	349	16996	75675
+rust-before	3	throughput	same thread (a dispatcher)	6.1	6.1	164.5	100.0
+rust-before	3	throughput	Disruptor, reader thread spin	42.3	42.3	23.6	100.0
+rust-before	3	throughput	Disruptor, reader thread yield	37.3	37.3	26.8	100.0
+rust-before	3	throughput	Disruptor, reader thread sleep	35.5	35.5	28.2	100.0
+rust-before	3	throughput	ThrottleDisruptor 1ns, reader thread spin	49.2	49.2	20.3	100.0
+rust-before	3	throughput	ConflatedDisruptor, reader thread spin	78.8	78.8	12.7	97.8
+rust-before	3	throughput	ConflatedDisruptor, reader thread sleep	73.3	73.3	13.6	90.9
+rust	4	latency	same thread (a dispatcher)	39	40	50	1667
+rust	4	latency	Disruptor, reader thread spin	112	189	200	21754
+rust	4	latency	Disruptor, reader thread yield	111	278	299	30420
+rust	4	latency	Disruptor, reader thread sleep	121	300	405	115132
+rust	4	latency	ThrottleDisruptor 1ns, reader thread spin	114	178	231	34880
+rust	4	latency	ConflatedDisruptor, reader thread spin	221	283	317	34153
+rust	4	latency	ConflatedDisruptor, reader thread sleep	161	330	359	68354
+rust	4	throughput	same thread (a dispatcher)	5.8	5.8	173.0	100.0
+rust	4	throughput	Disruptor, reader thread spin	29.8	29.8	33.5	100.0
+rust	4	throughput	Disruptor, reader thread yield	41.2	41.2	24.3	100.0
+rust	4	throughput	Disruptor, reader thread sleep	51.1	51.1	19.6	100.0
+rust	4	throughput	ThrottleDisruptor 1ns, reader thread spin	47.7	47.7	21.0	100.0
+rust	4	throughput	ConflatedDisruptor, reader thread spin	63.9	63.9	15.6	99.6
+rust	4	throughput	ConflatedDisruptor, reader thread sleep	67.7	67.7	14.8	99.6
+rust-before	4	latency	same thread (a dispatcher)	38	50	52	15420
+rust-before	4	latency	Disruptor, reader thread spin	147	192	205	33812
+rust-before	4	latency	Disruptor, reader thread yield	111	283	298	48686
+rust-before	4	latency	Disruptor, reader thread sleep	111	287	1296	61383
+rust-before	4	latency	ThrottleDisruptor 1ns, reader thread spin	146	192	229	36602
+rust-before	4	latency	ConflatedDisruptor, reader thread spin	175	240	252	29503
+rust-before	4	latency	ConflatedDisruptor, reader thread sleep	174	339	450	34563
+rust-before	4	throughput	same thread (a dispatcher)	6.0	6.0	167.4	100.0
+rust-before	4	throughput	Disruptor, reader thread spin	40.0	40.0	25.0	100.0
+rust-before	4	throughput	Disruptor, reader thread yield	37.8	37.8	26.4	100.0
+rust-before	4	throughput	Disruptor, reader thread sleep	36.4	36.4	27.5	100.0
+rust-before	4	throughput	ThrottleDisruptor 1ns, reader thread spin	43.2	43.2	23.1	100.0
+rust-before	4	throughput	ConflatedDisruptor, reader thread spin	64.5	64.5	15.5	97.8
+rust-before	4	throughput	ConflatedDisruptor, reader thread sleep	86.0	86.0	11.6	95.3
+cpp	4	latency	same thread (a dispatcher)	39	40	48	26060
+cpp	4	latency	Disruptor, reader thread busy	197	268	378	60010
+cpp	4	latency	Disruptor, reader thread libuv	13144	41346	77186	377675
+cpp	4	latency	ConflatedDisruptor, reader thread busy	253	375	18014	150320
+cpp	4	latency	ConflatedDisruptor, reader thread libuv	13124	40551	78629	259102
+cpp	4	throughput	same thread (a dispatcher)	7.2	7.2	139.0	100.0
+cpp	4	throughput	Disruptor, reader thread busy	45.0	45.0	22.2	100.0
+cpp	4	throughput	Disruptor, reader thread libuv	26.0	26.0	38.4	100.0
+cpp	4	throughput	ConflatedDisruptor, reader thread busy	107.3	107.3	9.3	94.7
+rust-before	5	latency	same thread (a dispatcher)	40	52	55	30435
+rust-before	5	latency	Disruptor, reader thread spin	122	205	216	29757
+rust-before	5	latency	Disruptor, reader thread yield	120	304	350	78403
+rust-before	5	latency	Disruptor, reader thread sleep	125	318	329	34330
+rust-before	5	latency	ThrottleDisruptor 1ns, reader thread spin	122	192	259	35930
+rust-before	5	latency	ConflatedDisruptor, reader thread spin	207	236	292	35640
+rust-before	5	latency	ConflatedDisruptor, reader thread sleep	168	341	368	33937
+rust-before	5	throughput	same thread (a dispatcher)	6.3	6.3	158.6	100.0
+rust-before	5	throughput	Disruptor, reader thread spin	37.3	37.3	26.8	100.0
+rust-before	5	throughput	Disruptor, reader thread yield	37.0	37.0	27.0	100.0
+rust-before	5	throughput	Disruptor, reader thread sleep	36.3	36.3	27.6	100.0
+rust-before	5	throughput	ThrottleDisruptor 1ns, reader thread spin	37.7	37.7	26.5	100.0
+rust-before	5	throughput	ConflatedDisruptor, reader thread spin	69.0	69.0	14.5	99.4
+rust-before	5	throughput	ConflatedDisruptor, reader thread sleep	73.9	73.9	13.5	98.1
+cpp	5	latency	same thread (a dispatcher)	39	42	43	29877
+cpp	5	latency	Disruptor, reader thread busy	123	259	276	38931
+cpp	5	latency	Disruptor, reader thread libuv	13109	42281	80124	155421
+cpp	5	latency	ConflatedDisruptor, reader thread busy	239	360	22447	76081
+cpp	5	latency	ConflatedDisruptor, reader thread libuv	13128	44332	84723	291966
+cpp	5	throughput	same thread (a dispatcher)	7.2	7.2	139.3	100.0
+cpp	5	throughput	Disruptor, reader thread busy	45.5	45.5	22.0	100.0
+cpp	5	throughput	Disruptor, reader thread libuv	26.9	26.9	37.2	100.0
+cpp	5	throughput	ConflatedDisruptor, reader thread busy	96.7	96.7	10.3	94.5
+rust	5	latency	same thread (a dispatcher)	38	49	81	24576
+rust	5	latency	Disruptor, reader thread spin	123	200	224	65811
+rust	5	latency	Disruptor, reader thread yield	112	294	319	73564
+rust	5	latency	Disruptor, reader thread sleep	114	298	335	35225
+rust	5	latency	ThrottleDisruptor 1ns, reader thread spin	115	181	233	28162
+rust	5	latency	ConflatedDisruptor, reader thread spin	159	233	14153	73781
+rust	5	latency	ConflatedDisruptor, reader thread sleep	159	310	322	32545
+rust	5	throughput	same thread (a dispatcher)	5.8	5.8	171.1	100.0
+rust	5	throughput	Disruptor, reader thread spin	51.0	51.0	19.6	100.0
+rust	5	throughput	Disruptor, reader thread yield	39.4	39.4	25.3	100.0
+rust	5	throughput	Disruptor, reader thread sleep	36.0	36.0	27.8	100.0
+rust	5	throughput	ThrottleDisruptor 1ns, reader thread spin	44.7	44.7	22.4	100.0
+rust	5	throughput	ConflatedDisruptor, reader thread spin	78.8	78.8	12.7	96.3
+rust	5	throughput	ConflatedDisruptor, reader thread sleep	66.5	66.5	15.0	99.2
