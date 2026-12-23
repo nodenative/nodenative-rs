@@ -26,3 +26,7 @@ harness = false
 [[bench]]
 name = "lvc_cycle"
 harness = false
+
+[[bench]]
+name = "lvc_local"
+harness = false

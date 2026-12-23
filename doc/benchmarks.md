@@ -9,7 +9,7 @@ here:
 - [Dispatcher](#dispatcher): one `publish()` to the subscribers of a thread
 - [Rings](#rings): a frame between threads through a Disruptor
 - [LVC](#lvc): the latest value of a cell, written and read by several threads; [cycle caches](#cycle-cache) of its
-  cells
+  cells; [push or pull](#push-or-pull): one thread's table fed by a ring, against a cycle cache
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
@@ -362,6 +362,65 @@ each write of an entry, which might change them for all it knows; C++ knows from
 instructions for a read: LLVM kept the result of the bench's loop on the stack in that instance of the closure. Since
 then each method's cycle is a function of its own, in Rust and in C++. `read_changed()` didn't change `read()`: its
 instructions are the same ([asm](../bench/results/2026-12-23-i9-9980HK-lvc-read-changed-asm.txt)).
+
+## Push or pull
+
+The time of one cycle of a calculation that uses the mid price of quotes of 64 bytes, reading each of 16 or 4096
+cells 1 or 4 times, in ns (µs where it says). Pull: a `LastValueCache` of the quotes, read through an
+`LvcCycleTransform` of their mids. Push: a `Disruptor` of 1024 slots of the quotes, drained at the start of each cycle
+into an `LvcLocal` of mids. Another thread writes the cells in turn: not at all (idle), one quote per microsecond
+(sparse), or all the time (busy). [lvc_local.rs](../crates/channel/benches/lvc_local.rs) and
+[lvc_local.cpp](../bench/cpp/lvc_local.cpp), the cases of nodenative's `lvc_local_benchmark` with the harness of the
+other benches. The design: [One thread's table](lvc.md#one-threads-table).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| 16 quotes, mid 1x, idle: pull | 42 | 48 | 54 | 57 |
+| 16 quotes, mid 1x, idle: push | 11 | 8 | 9 | 9 |
+| 16 quotes, mid 4x, idle: pull | 71 | 99 | 110 | 110 |
+| 16 quotes, mid 4x, idle: push | 29 | 19 | 22 | 22 |
+| 16 quotes, mid 1x, sparse: pull | 46 | 55 | 60 | 60 |
+| 16 quotes, mid 1x, sparse: push | 12 | 12 | 9 | 10 |
+| 16 quotes, mid 4x, sparse: pull | 76 | 113 | 113 | 119 |
+| 16 quotes, mid 4x, sparse: push | 31 | 22 | 22 | 24 |
+| 16 quotes, mid 1x, busy: pull | 438 | 584 | 504 | 451 |
+| 16 quotes, mid 1x, busy: push | 595 | 464 | 474 | 497 |
+| 16 quotes, mid 4x, busy: pull | 508 | 671 | 578 | 621 |
+| 16 quotes, mid 4x, busy: push | 348 | 1378 | 590 | 445 |
+| 4096 quotes, mid 1x, idle: pull | 13.5 µs | 14.8 µs | 18.1 µs | 16.6 µs |
+| 4096 quotes, mid 1x, idle: push | 1.2 µs | 1.0 µs | 1.0 µs | 1.0 µs |
+| 4096 quotes, mid 4x, idle: pull | 21.8 µs | 29.3 µs | 32.6 µs | 31.3 µs |
+| 4096 quotes, mid 4x, idle: push | 4.9 µs | 4.0 µs | 4.0 µs | 3.9 µs |
+| 4096 quotes, mid 1x, sparse: pull | 14.7 µs | 14.6 µs | 18.2 µs | 17.6 µs |
+| 4096 quotes, mid 1x, sparse: push | 1.3 µs | 1.1 µs | 1.0 µs | 1.0 µs |
+| 4096 quotes, mid 4x, sparse: pull | 23.0 µs | 30.3 µs | 32.5 µs | 31.7 µs |
+| 4096 quotes, mid 4x, sparse: push | 4.8 µs | 4.1 µs | 3.9 µs | 4.0 µs |
+| 4096 quotes, mid 1x, busy: pull | 48.5 µs | 43.0 µs | 47.2 µs | 47.9 µs |
+| 4096 quotes, mid 1x, busy: push | 9.0 µs | 8.9 µs | 9.1 µs | 8.8 µs |
+| 4096 quotes, mid 4x, busy: pull | 45.2 µs | 51.2 µs | 56.2 µs | 62.9 µs |
+| 4096 quotes, mid 4x, busy: push | 11.9 µs | 10.6 µs | 11.2 µs | 11.1 µs |
+Median of 5 rounds, 2026-12-23 23:22, nodenative at `d9aa34a`, load 2.4 to 2.8:
+[2026-12-23-i9-9980HK-lvc-local.tsv](../bench/results/2026-12-23-i9-9980HK-lvc-local.tsv); its
+[log](../bench/results/2026-12-23-i9-9980HK-lvc-local.log) has, after each case, the quotes that a push cycle handled
+and the writer's millions of quotes per second.
+
+### What it says
+
+- Push wins when few cells change: 2.4 to 6.6 times with 16 cells, and 4.4 to 17.5 times with 4096. A pull cycle
+  loads the state of each cell it reads; a push cycle finds an almost empty ring, then reads its own memory. With 4096
+  cells and a busy writer push still wins 3.8 to 5.7 times: the ring is almost full at each cycle (829 to 1023 of its
+  1024 quotes), and its writer waits for room. A LastValueCache's writer never waits.
+- With 16 cells and a busy writer neither wins (0.5 to 1.5): a push cycle handles 11 to 230 quotes for 16 cells, and
+  takes 140 to 2170 ns from round to round; a pull cycle 240 to 740.
+- Push, Rust is within 18% of C++ LTO: slower with 16 cells idle (22 against 19 ns read 4 times), the same with 4096
+  (0.95 to 1.03 times); and faster than C++ at `-O2` (22 against 29 ns).
+- Pull, C++ at `-O2` is the fastest, with the same instructions in its loop as C++ with LTO. With 16 cells, where the
+  loop's jump lands makes most of the difference. Its compare and jump back stay inside a 32-byte block at `-O2`, and
+  end on a boundary with LTO; on this CPU such a jump is slower, likely from the microcode against the JCC erratum. The
+  same `-O2` code moved by 16 bytes, so that the pair ends on the boundary, takes 92 instead of 70 ns for 16 cells read
+  4 times, close to the 99 of LTO; with 4096 cells it explains a fifth of the gap. Rust's loop has a jump on a boundary
+  in every build tried (also with `-align-loops`), and one more: the check of the cell against the cycle's cells
+  ([placement](../bench/results/2026-12-23-i9-9980HK-lvc-local-placement.txt)).
 
 ## Symbols
 
@@ -957,6 +1016,7 @@ cargo bench -p nodenative --bench dispatcher           # Dispatcher; CASE=book: 
 cargo bench -p nodenative-channel --bench ring         # Rings
 cargo bench -p nodenative-channel --bench lvc          # LVC
 cargo bench -p nodenative-channel --bench lvc_cycle    # Cycle cache
+cargo bench -p nodenative-channel --bench lvc_local    # Push or pull
 cargo bench -p nodenative-core --bench symbols         # Symbols
 cargo bench -p nodenative-core --bench latency         # Latency
 cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, symbols, tls or udp
@@ -976,7 +1036,8 @@ it, e.g. `$PWD/../nodenative/out/cmake/engine_sample`.
 Against the C++ nodenative, in turns, with the median of the rounds:
 
 ```bash
-bench/compare.sh 7 bench/results/mine.tsv  # BENCHES="dispatcher ring lvc lvc_cycle symbols latency uri_template"
+bench/compare.sh 7 bench/results/mine.tsv  # BENCHES="dispatcher ring lvc lvc_cycle lvc_local symbols latency"
+                                           # and uri_template
 bench/engine.sh 5 bench/results/mine.tsv   # MESSAGES=100000, CPP_ENGINE=../nodenative/out/cmake/engine_benchmark
 bench/http_cpu.sh 3 100000                 # rounds, requests: the CPU of an HTTP request
 ```

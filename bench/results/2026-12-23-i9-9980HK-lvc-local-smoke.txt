@@ -1,0 +1,102 @@
+# Smoke run of crates/channel/benches/lvc_local.rs (Rust LTO, cargo bench) and bench/cpp/lvc_local.cpp (-O2 -g, as compare.sh
+# builds it, against nodenative d9aa34a), once each, one after the other: the stderr lines (#) of C++ come first, it buffers stdout.
+# start 2026-12-23 23:11, load 6.84 7.79 6.20
+## rust-lto
+16 quotes, mid 1x, idle: pull	57.05	64.76	94.73
+# rust 16 quotes, mid 1x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+16 quotes, mid 1x, idle: push	10.03	10.04	18.07
+# rust 16 quotes, mid 1x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+16 quotes, mid 4x, idle: pull	115.31	115.33	173.34
+# rust 16 quotes, mid 4x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+16 quotes, mid 4x, idle: push	22.95	22.97	22.99
+# rust 16 quotes, mid 4x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+16 quotes, mid 1x, sparse: pull	60.50	63.70	96.99
+# rust 16 quotes, mid 1x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+16 quotes, mid 1x, sparse: push	10.55	10.89	17.61
+# rust 16 quotes, mid 1x, sparse: push: 0.0 quotes per cycle, writer 1.0 Mpub/s
+16 quotes, mid 4x, sparse: pull	125.08	128.38	183.59
+# rust 16 quotes, mid 4x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+16 quotes, mid 4x, sparse: push	25.25	26.17	66.00
+# rust 16 quotes, mid 4x, sparse: push: 0.0 quotes per cycle, writer 1.0 Mpub/s
+16 quotes, mid 1x, busy: pull	231.16	508.79	738.00
+# rust 16 quotes, mid 1x, busy: pull: 0.0 quotes per cycle, writer 44.2 Mpub/s
+16 quotes, mid 1x, busy: push	21.96	481.44	1100.82
+# rust 16 quotes, mid 1x, busy: push: 46.8 quotes per cycle, writer 90.6 Mpub/s
+16 quotes, mid 4x, busy: pull	563.52	620.98	772.49
+# rust 16 quotes, mid 4x, busy: pull: 0.0 quotes per cycle, writer 64.1 Mpub/s
+16 quotes, mid 4x, busy: push	126.94	771.73	2098.80
+# rust 16 quotes, mid 4x, busy: push: 93.6 quotes per cycle, writer 104.8 Mpub/s
+4096 quotes, mid 1x, idle: pull	16595.62	17127.31	29941.81
+# rust 4096 quotes, mid 1x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+4096 quotes, mid 1x, idle: push	1001.19	1004.31	3261.88
+# rust 4096 quotes, mid 1x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+4096 quotes, mid 4x, idle: pull	31663.75	33271.75	36648.75
+# rust 4096 quotes, mid 4x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+4096 quotes, mid 4x, idle: push	4067.75	4092.50	11110.75
+# rust 4096 quotes, mid 4x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+4096 quotes, mid 1x, sparse: pull	18043.06	18978.12	21390.50
+# rust 4096 quotes, mid 1x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+4096 quotes, mid 1x, sparse: push	1086.44	1119.38	1133.62
+# rust 4096 quotes, mid 1x, sparse: push: 1.1 quotes per cycle, writer 1.0 Mpub/s
+4096 quotes, mid 4x, sparse: pull	33581.75	34655.75	51107.75
+# rust 4096 quotes, mid 4x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+4096 quotes, mid 4x, sparse: push	4045.00	4158.50	10092.00
+# rust 4096 quotes, mid 4x, sparse: push: 4.5 quotes per cycle, writer 1.0 Mpub/s
+4096 quotes, mid 1x, busy: pull	38797.81	49845.94	71483.69
+# rust 4096 quotes, mid 1x, busy: pull: 0.0 quotes per cycle, writer 77.2 Mpub/s
+4096 quotes, mid 1x, busy: push	7979.44	9687.19	10655.06
+# rust 4096 quotes, mid 1x, busy: push: 1015.3 quotes per cycle, writer 103.8 Mpub/s
+4096 quotes, mid 4x, busy: pull	51393.00	56767.25	97675.75
+# rust 4096 quotes, mid 4x, busy: pull: 0.0 quotes per cycle, writer 71.2 Mpub/s
+4096 quotes, mid 4x, busy: push	10501.25	11037.75	19234.25
+# rust 4096 quotes, mid 4x, busy: push: 1021.5 quotes per cycle, writer 90.6 Mpub/s
+## cpp -O2
+# c++ 16 quotes, mid 1x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 16 quotes, mid 1x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 16 quotes, mid 4x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 16 quotes, mid 4x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 16 quotes, mid 1x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+# c++ 16 quotes, mid 1x, sparse: push: 0.0 quotes per cycle, writer 1.0 Mpub/s
+# c++ 16 quotes, mid 4x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+# c++ 16 quotes, mid 4x, sparse: push: 0.0 quotes per cycle, writer 1.0 Mpub/s
+# c++ 16 quotes, mid 1x, busy: pull: 0.0 quotes per cycle, writer 36.3 Mpub/s
+# c++ 16 quotes, mid 1x, busy: push: 30.1 quotes per cycle, writer 77.2 Mpub/s
+# c++ 16 quotes, mid 4x, busy: pull: 0.0 quotes per cycle, writer 48.1 Mpub/s
+# c++ 16 quotes, mid 4x, busy: push: 59.3 quotes per cycle, writer 89.8 Mpub/s
+# c++ 4096 quotes, mid 1x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 4096 quotes, mid 1x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 4096 quotes, mid 4x, idle: pull: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 4096 quotes, mid 4x, idle: push: 0.0 quotes per cycle, writer 0.0 Mpub/s
+# c++ 4096 quotes, mid 1x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+# c++ 4096 quotes, mid 1x, sparse: push: 1.3 quotes per cycle, writer 1.0 Mpub/s
+# c++ 4096 quotes, mid 4x, sparse: pull: 0.0 quotes per cycle, writer 1.0 Mpub/s
+# c++ 4096 quotes, mid 4x, sparse: push: 5.2 quotes per cycle, writer 1.0 Mpub/s
+# c++ 4096 quotes, mid 1x, busy: pull: 0.0 quotes per cycle, writer 70.9 Mpub/s
+# c++ 4096 quotes, mid 1x, busy: push: 948.5 quotes per cycle, writer 90.3 Mpub/s
+# c++ 4096 quotes, mid 4x, busy: pull: 0.0 quotes per cycle, writer 58.9 Mpub/s
+# c++ 4096 quotes, mid 4x, busy: push: 1020.5 quotes per cycle, writer 73.0 Mpub/s
+16 quotes, mid 1x, idle: pull	40.56	40.60	69.73
+16 quotes, mid 1x, idle: push	11.02	11.51	15.03
+16 quotes, mid 4x, idle: pull	72.40	74.24	87.92
+16 quotes, mid 4x, idle: push	31.18	31.39	31.41
+16 quotes, mid 1x, sparse: pull	48.30	48.67	54.04
+16 quotes, mid 1x, sparse: push	12.33	12.67	12.88
+16 quotes, mid 4x, sparse: pull	77.89	82.32	93.91
+16 quotes, mid 4x, sparse: push	32.01	32.98	79.19
+16 quotes, mid 1x, busy: pull	207.38	496.52	631.17
+16 quotes, mid 1x, busy: push	124.69	292.60	1309.08
+16 quotes, mid 4x, busy: pull	238.85	510.91	634.34
+16 quotes, mid 4x, busy: push	156.98	405.80	3475.23
+4096 quotes, mid 1x, idle: pull	14544.25	14631.12	31967.50
+4096 quotes, mid 1x, idle: push	961.69	1180.88	1183.31
+4096 quotes, mid 4x, idle: pull	22092.00	22190.50	46750.75
+4096 quotes, mid 4x, idle: push	4709.25	4715.00	4720.00
+4096 quotes, mid 1x, sparse: pull	14776.88	14914.38	22608.25
+4096 quotes, mid 1x, sparse: push	1029.88	1245.00	1279.19
+4096 quotes, mid 4x, sparse: pull	23417.25	24256.50	27830.75
+4096 quotes, mid 4x, sparse: push	5122.00	5150.50	5171.25
+4096 quotes, mid 1x, busy: pull	29595.38	57908.88	64244.75
+4096 quotes, mid 1x, busy: push	6765.44	10471.19	11869.62
+4096 quotes, mid 4x, busy: pull	46546.00	60604.75	72595.25
+4096 quotes, mid 4x, busy: push	12761.00	13997.75	14881.75
+# end 2026-12-23 23:11, load 6.61 7.73 6.18
