@@ -1,6 +1,6 @@
 //! Latency of publishing a message in the engine: to a subscriber on the same thread (a dispatcher), and to a node on
-//! another thread through a Disruptor node, whose thread spins, yields or sleeps when it has nothing to do. Then the
-//! throughput through a Disruptor node. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same
+//! another thread through a Disruptor node, whose thread spins, yields or sleeps when it has nothing to do, and through
+//! a ThrottleDisruptor that lets them all pass (Rust only). Then the throughput through them. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same
 //! message, cases and output: `bench/engine.sh` runs both.
 //!
 //! usage: `cargo bench -p nodenative --bench engine [-- MESSAGES]`. The machine must be idle: check uptime.
@@ -96,6 +96,8 @@ struct Run {
     name: &'static str,
     /// The `wait` of the reader's thread; `None`: the same thread
     wait: Option<&'static str>,
+    /// Through a ThrottleDisruptor of 1 ns: the times of a symbol grow by 8 at least, so all pass
+    throttle: bool,
 }
 
 fn config(run: &Run) -> String {
@@ -105,10 +107,14 @@ fn config(run: &Run) -> String {
             "{yaml}nodes:\n  - {{ name: feed, type: Feed }}\n  - {{ name: sink, type: Reader }}\n"
         );
     };
+    let bus = if run.throttle {
+        "{ name: bus, type: ThrottleDisruptor, params: { capacity: 4096, symbols: main, messages: { Ticks: 1ns } } }"
+    } else {
+        "{ name: bus, type: Disruptor, params: { capacity: 4096, messages: [Ticks] } }"
+    };
     format!(
-        "{yaml}threads: [{{ name: reader, wait: {wait} }}]\nnodes:\n  - {{ name: bus, type: Disruptor, params: {{ \
-         capacity: 4096, messages: [Ticks] }} }}\n  - {{ name: feed, type: Feed }}\n  - {{ name: reader, type: \
-         Reader, thread: reader }}\n"
+        "{yaml}threads: [{{ name: reader, wait: {wait} }}]\nnodes:\n  - {bus}\n  - {{ name: feed, type: Feed }}\n  - \
+         {{ name: reader, type: Reader, thread: reader }}\n"
     )
 }
 
@@ -202,10 +208,11 @@ fn main() {
     let clock_cost = (now() - clock_start) as f64 / 1e6;
 
     let runs = [
-        Run { name: "same thread (a dispatcher)", wait: None },
-        Run { name: "Disruptor, reader thread spin", wait: Some("spin") },
-        Run { name: "Disruptor, reader thread yield", wait: Some("yield") },
-        Run { name: "Disruptor, reader thread sleep", wait: Some("sleep") },
+        Run { name: "same thread (a dispatcher)", wait: None, throttle: false },
+        Run { name: "Disruptor, reader thread spin", wait: Some("spin"), throttle: false },
+        Run { name: "Disruptor, reader thread yield", wait: Some("yield"), throttle: false },
+        Run { name: "Disruptor, reader thread sleep", wait: Some("sleep"), throttle: false },
+        Run { name: "ThrottleDisruptor 1ns, reader thread spin", wait: Some("spin"), throttle: true },
     ];
     let chosen = |run: &&Run| std::env::var("CASE").map_or(true, |case| run.name.contains(&case));
     println!(

@@ -1,21 +1,27 @@
-//! The `Disruptor` nodes of a config: they carry messages between the threads of the engine. See `doc/threads.md`.
+//! The `Disruptor` and `ThrottleDisruptor` nodes of a config: they carry messages between the threads of the engine.
+//! See `doc/threads.md`.
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use nodenative_channel as channel;
 use nodenative_config::{ConfigError, duration};
+use nodenative_core::text::format_duration;
+use nodenative_core::{FieldType, RecordInfo, SymbolId};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use tracing::warn;
 
 use crate::filter::Filter;
+use crate::local::Shared;
 use crate::node::NodeInfo;
 
 /// The node type of the config
 pub(crate) const TYPE: &str = "Disruptor";
+/// The same, which forwards at most one message in an interval for each message name and symbol
+pub(crate) const THROTTLE: &str = "ThrottleDisruptor";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -32,8 +38,36 @@ struct Params {
     shm: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ThrottleParams {
+    capacity: usize,
+    symbols: String,
+    #[serde(rename = "messages")]
+    _messages: serde::de::IgnoredAny,
+    threads: Option<Vec<String>>,
+    #[serde(default)]
+    full_disruptor_report: bool,
+    #[serde(default = "ten_minutes", deserialize_with = "duration::deserialize")]
+    full_disruptor_interval: Duration,
+}
+
+/// An interval of `messages` in the params of a ThrottleDisruptor
+#[derive(Deserialize)]
+struct Interval(#[serde(deserialize_with = "duration::deserialize")] Duration);
+
 fn ten_minutes() -> Duration {
     Duration::from_secs(600)
+}
+
+/// What a `ThrottleDisruptor` has more
+#[derive(Debug)]
+struct Throttle {
+    symbols: String,
+    /// The capacity of the symbol table
+    capacity: u64,
+    /// By entry of `messages`
+    intervals: Vec<Duration>,
 }
 
 /// A `Disruptor` of the config: a ring that carries message names to other threads. The engine creates it, and connects
@@ -48,6 +82,7 @@ pub struct DisruptorNode {
     threads: Option<Vec<String>>,
     capacity: usize,
     report_interval: Option<Duration>,
+    throttle: Option<Throttle>,
     /// From the start
     running: Option<Running>,
 }
@@ -57,33 +92,74 @@ struct Running {
     ring: channel::Disruptor,
     messages: Vec<String>,
     report: Option<Arc<FullReport>>,
+    /// Of a ThrottleDisruptor, by message name
+    gates: Vec<Arc<Gate>>,
 }
 
 impl DisruptorNode {
-    pub(crate) fn new(info: Arc<NodeInfo>) -> Result<Self, ConfigError> {
+    /// A `Disruptor` or a `ThrottleDisruptor`. `shared` has the symbol tables.
+    pub(crate) fn new(info: Arc<NodeInfo>, shared: &Shared) -> Result<Self, ConfigError> {
+        let kind = info.node_type.as_str();
         for key in ["thread", "publish", "subscribe"] {
             if let Some(value) = info.config.get(key) {
-                return Err(value.error(format!("a Disruptor has no {key}: it is between the threads")));
+                return Err(value.error(format!("a {kind} has no {key}: it is between the threads")));
             }
         }
+        let needs = if kind == THROTTLE { "capacity, symbols and messages" } else { "capacity and messages" };
         let params = info
             .config
             .get("params")
-            .ok_or_else(|| info.config.error("a Disruptor needs params: capacity and messages"))?;
+            .ok_or_else(|| info.config.error(format!("a {kind} needs params: {needs}")))?;
         let at = |key| params.get(key).unwrap_or(params);
-        let Params { capacity, threads, full_disruptor_report, full_disruptor_interval, shm, .. } =
-            params.to()?;
+        let (capacity, threads, report, interval, filter, throttle) = if kind == THROTTLE {
+            let ThrottleParams {
+                capacity,
+                symbols,
+                threads,
+                full_disruptor_report,
+                full_disruptor_interval,
+                ..
+            } = params.to()?;
+            let (filter, values) = Filter::of_map(
+                at("messages"),
+                "messages: a map of message names or /regular expressions/ to intervals, e.g. Quotes: 100ms",
+            )?;
+            let mut intervals = Vec::new();
+            for value in values {
+                let Interval(interval) = value.to()?;
+                if interval.is_zero() {
+                    return Err(value.error("an interval must be positive"));
+                }
+                intervals.push(interval);
+            }
+            let capacity_of =
+                shared.symbol_capacity(&symbols).map_err(|reason| at("symbols").error(reason))?;
+            let throttle = Throttle { symbols, capacity: capacity_of, intervals };
+            (capacity, threads, full_disruptor_report, full_disruptor_interval, filter, Some(throttle))
+        } else {
+            let Params { capacity, threads, full_disruptor_report, full_disruptor_interval, shm, .. } =
+                params.to()?;
+            if shm {
+                return Err(at("shm").error("a Disruptor in shared memory is not there yet"));
+            }
+            (
+                capacity,
+                threads,
+                full_disruptor_report,
+                full_disruptor_interval,
+                Filter::new(at("messages"))?,
+                None,
+            )
+        };
         if !(2..=1 << 31).contains(&capacity) {
             return Err(at("capacity").error("capacity: from 2 to 2^31 slots"));
         }
-        if shm {
-            return Err(at("shm").error("a Disruptor in shared memory is not there yet"));
-        }
         Ok(Self {
-            filter: Filter::new(at("messages"))?,
+            filter,
             threads,
             capacity,
-            report_interval: full_disruptor_report.then_some(full_disruptor_interval),
+            report_interval: report.then_some(interval),
+            throttle,
             running: None,
             info,
         })
@@ -109,10 +185,35 @@ impl DisruptorNode {
         self.threads.as_deref().unwrap_or_default()
     }
 
-    /// Creates the ring
+    /// The gates of a ThrottleDisruptor, by message name, each with the threads that publish it: `None` for a
+    /// Disruptor. Refuses a message without a field `time` that is a timestamp.
+    pub(crate) fn gates(
+        &self,
+        messages: &[(&str, &'static RecordInfo, usize)],
+    ) -> Result<Option<Vec<Arc<Gate>>>, String> {
+        let Some(throttle) = &self.throttle else { return Ok(None) };
+        let mut gates = Vec::new();
+        for &(name, info, threads) in messages {
+            let time = info.fields.iter().find(|field| field.name == "time");
+            let Some(time) = time.filter(|field| field.ty == FieldType::Timestamp && field.count == 1) else {
+                return Err(format!(
+                    "message {name} of type {} v{} has no timestamp field time: a ThrottleDisruptor needs it to \
+                     measure the interval",
+                    info.name, info.version
+                ));
+            };
+            let entry = self.filter.position(name).expect("it carries the name");
+            let interval = throttle.intervals[entry];
+            gates.push(Arc::new(Gate::new(name, interval, time.offset as usize, throttle.capacity, threads)));
+        }
+        Ok(Some(gates))
+    }
+
+    /// Creates the ring; `gates` of a ThrottleDisruptor
     pub(crate) fn build(
         &mut self,
         messages: Vec<String>,
+        gates: Vec<Arc<Gate>>,
         frame_size: usize,
         from: &[String],
         to: &[String],
@@ -124,7 +225,7 @@ impl DisruptorNode {
         let report = self
             .report_interval
             .map(|interval| Arc::new(FullReport::new(self.name().into(), ring.clone(), interval)));
-        self.running = Some(Running { ring, messages, report: report.clone() });
+        self.running = Some(Running { ring, messages, report: report.clone(), gates });
         Ok(Handles { publishers, subscribers, report })
     }
 
@@ -143,6 +244,21 @@ impl DisruptorNode {
         self.running.as_ref().map(|running| &running.ring)
     }
 
+    /// The interval of a message name that a ThrottleDisruptor carries
+    pub fn interval(&self, message: &str) -> Option<Duration> {
+        self.gate(message).map(|gate| gate.interval())
+    }
+
+    /// The messages of a name that a ThrottleDisruptor dropped. Exact once its publishers stopped.
+    pub fn dropped(&self, message: &str) -> u64 {
+        self.gate(message).map_or(0, |gate| gate.dropped())
+    }
+
+    fn gate(&self, message: &str) -> Option<&Gate> {
+        let gates = self.running.as_ref().map_or(&[][..], |running| &running.gates);
+        gates.iter().find(|gate| gate.message == message).map(Arc::as_ref)
+    }
+
     /// How many times a publisher found the ring full. Only counted with `fullDisruptorReport`.
     pub fn full_count(&self) -> u64 {
         let report = self.running.as_ref().and_then(|running| running.report.as_ref());
@@ -151,10 +267,27 @@ impl DisruptorNode {
 }
 
 impl fmt::Display for DisruptorNode {
+    /// A ThrottleDisruptor: `throttle disruptor quotes (main, 1000 symbols): messages Quotes every 100ms; ...`
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "disruptor {}", self.name())?;
-        let Some(Running { ring, messages, .. }) = &self.running else {
+        match &self.throttle {
+            Some(throttle) => write!(
+                f,
+                "throttle disruptor {} ({}, {} symbols)",
+                self.name(),
+                throttle.symbols,
+                throttle.capacity
+            )?,
+            None => write!(f, "disruptor {}", self.name())?,
+        }
+        let Some(Running { ring, messages, gates, .. }) = &self.running else {
             return write!(f, ": messages {}", self.filter);
+        };
+        let messages: Vec<String> = match self.throttle {
+            Some(_) => gates
+                .iter()
+                .map(|gate| format!("{} every {}", gate.message, format_duration(gate.interval)))
+                .collect(),
+            None => messages.clone(),
         };
         write!(
             f,
@@ -165,6 +298,79 @@ impl fmt::Display for DisruptorNode {
             ring.slots(),
             ring.frame_size()
         )
+    }
+}
+
+/// The throttle of a message name in a ThrottleDisruptor: the time of the next message that may pass, for each symbol.
+/// It runs on the threads that publish the name, before the ring.
+#[derive(Debug)]
+pub(crate) struct Gate {
+    message: String,
+    /// In nanoseconds
+    interval: i64,
+    /// Of the field `time` in the record
+    time_at: usize,
+    /// By symbol; the last one for the symbols outside the table
+    next: Box<[AtomicI64]>,
+    /// Several threads publish the name: they compare and swap
+    shared: bool,
+    /// Messages dropped, by thread that publishes the name: each thread writes its own
+    dropped: Box<[AtomicU64]>,
+}
+
+impl Gate {
+    fn new(message: &str, interval: Duration, time_at: usize, symbols: u64, threads: usize) -> Self {
+        let cells = usize::try_from(symbols).expect("a symbol table fits in memory") + 1;
+        Self {
+            message: message.into(),
+            interval: i64::try_from(interval.as_nanos()).expect("the config reads at most 2^63 ns"),
+            time_at,
+            next: (0..cells).map(|_| AtomicI64::new(i64::MIN)).collect(),
+            shared: threads > 1,
+            dropped: (0..threads).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    fn interval(&self) -> Duration {
+        Duration::from_nanos(self.interval as u64)
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped.iter().map(|count| count.load(Ordering::Relaxed)).sum()
+    }
+
+    /// Whether a message passes: its time is at least the interval after the last one of its symbol that passed. Else
+    /// the thread `thread` (its index among the publishers of the name) counts it.
+    #[inline]
+    pub(crate) fn pass(&self, thread: usize, symbol: SymbolId, record: &[u8]) -> bool {
+        let time = &record[self.time_at..self.time_at + size_of::<i64>()];
+        let time = i64::from_ne_bytes(time.try_into().expect("8 bytes"));
+        let last = self.next.len() as u64 - 1;
+        let next = &self.next[symbol.0.min(last) as usize];
+        let allowed = time.saturating_add(self.interval);
+        let passed = if self.shared {
+            let mut current = next.load(Ordering::Relaxed);
+            loop {
+                if time < current {
+                    break false;
+                }
+                match next.compare_exchange_weak(current, allowed, Ordering::Relaxed, Ordering::Relaxed) {
+                    Ok(_) => break true,
+                    Err(found) => current = found,
+                }
+            }
+        } else if time < next.load(Ordering::Relaxed) {
+            false
+        } else {
+            next.store(allowed, Ordering::Relaxed);
+            true
+        };
+        if !passed {
+            // Only this thread writes it
+            let count = &self.dropped[thread];
+            count.store(count.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        }
+        passed
     }
 }
 

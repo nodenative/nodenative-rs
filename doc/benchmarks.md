@@ -640,6 +640,23 @@ the throughput, the sleeping C++ reader is the fastest, in every round. Probably
 batches when it wakes up, while a spinning reader takes the cache line of each slot as the publisher writes it: not
 measured.
 
+### ThrottleDisruptor
+
+The ThrottleDisruptor added a check to each message that a thread forwards into a ring: whether it has a gate. The same
+run had the engine before it (`rust-before` in the results) and with it (`rust`), in turns; and a case of its own,
+a ThrottleDisruptor of 1 ns, which lets every message pass, so that each one goes through the gate.
+
+| Reader thread spins | p50 | p99 | p99.9 | ns/message |
+|---|---:|---:|---:|---:|
+| Disruptor, before | 119 | 193 | 214 | 41.4 |
+| Disruptor, with the ThrottleDisruptor | 122 | 197 | 240 | 39.9 |
+| ThrottleDisruptor of 1 ns | 116 | 189 | 210 | 39.9 |
+
+The differences are under the spread of the rounds (the p50 of a case moves by 8 to 22% from one round to the next):
+the check and the gate cost nothing that this bench can see. The gate reads the time of the message, compares it with
+that of its symbol and writes it back, on the publishing thread, in a cache line that only this thread writes when it
+is the one publisher of the name.
+
 ## Tokio
 
 The same work with nodenative and with [tokio](https://tokio.rs) 1.55, the async runtime of Rust: an order of 24 bytes

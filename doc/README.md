@@ -83,7 +83,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 |---|---|
 | Records, messages, arrays, conversion between versions | done |
 | Dispatcher on one thread, `Publisher`, raw subscribers | done |
-| Threads of the nodes, Disruptor nodes between them | done |
+| Threads of the nodes, Disruptor and ThrottleDisruptor nodes between them | done |
 | LVC nodes | done, without shared memory |
 | Symbol tables, hierarchies, views by a parent or an older version, any thread | done |
 | Registry, `register_*!` | done |
@@ -93,7 +93,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |
 | MsgPrinter | done |
-| ThrottleDisruptor and ConflatedDisruptor nodes; pinning threads to cores | next |
+| ConflatedDisruptor nodes; pinning threads to cores | next |
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS | done, without conflation |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |
 | TCP conflation and UDP recovery; QUIC; threads that wait for sockets | next |

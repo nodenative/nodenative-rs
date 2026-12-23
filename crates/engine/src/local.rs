@@ -14,7 +14,7 @@ use nodenative_core::{
 use parking_lot::{Mutex, RwLock};
 use tracing::error;
 
-use crate::disruptor::FullReport;
+use crate::disruptor::{FullReport, Gate};
 use crate::error::EngineError;
 use crate::latency::{LatencyConfig, LatencyEntry};
 use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
@@ -186,6 +186,15 @@ impl Shared {
     }
 }
 
+/// A message name that a thread forwards into a ring
+pub(crate) struct Output {
+    pub name: String,
+    /// Of its frames: the index of the name in the ring
+    pub kind: u32,
+    /// Of a ThrottleDisruptor, with the index of this thread among the publishers of the name
+    pub gate: Option<(Arc<Gate>, usize)>,
+}
+
 /// A ring that a thread reads
 struct Input {
     subscriber: channel::Subscriber,
@@ -335,13 +344,14 @@ impl Local {
         endpoints.collect()
     }
 
-    /// Forwards messages that nodes of this thread publish into a ring: `messages` has the name and the kind of each.
+    /// Forwards messages that nodes of this thread publish into a ring: `messages` has the name, the kind
+    /// and the gate of each.
     /// `timed`: the frames start with the `cpu_ticks` of the publish.
     pub(crate) fn add_output(
         &mut self,
         disruptor: &str,
         publisher: channel::Publisher,
-        messages: Vec<(String, u32)>,
+        messages: Vec<Output>,
         report: Option<Arc<FullReport>>,
         timed: bool,
     ) -> Result<(), EngineError> {
@@ -349,11 +359,16 @@ impl Local {
         let symbol_at = if timed { TICKS } else { 0 };
         let record_at = symbol_at + size_of::<SymbolId>();
         let publisher = Rc::new(RefCell::new(publisher));
-        for (name, kind) in messages {
+        for Output { name, kind, gate } in messages {
             let message = &self.messages[&name];
             let (info, publisher, report) = (message.info(), publisher.clone(), report.clone());
             message.subscribe_forward(Some(disruptor), move |symbol, record| {
                 let record = record.bytes();
+                if let Some((gate, thread)) = &gate
+                    && !gate.pass(*thread, symbol, record)
+                {
+                    return;
+                }
                 let size = info.compact_size(record);
                 let mut publisher = publisher.borrow_mut();
                 if let Some(report) = &report
