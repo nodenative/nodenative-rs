@@ -2,7 +2,9 @@
 
 The `HttpServer` node serves HTTP/1.1, HTTP/2 and HTTP/3 from the engine, with plugins that the config mounts at paths.
 It is in the crate `nodenative-http` (the feature `http` of `nodenative`, on by default). It runs on threads of its own,
-a tokio runtime, with hyper, and quinn and h3 for HTTP/3: the node's thread doesn't serve requests.
+a tokio runtime, with hyper, and quinn and h3 for HTTP/3: the node's thread doesn't serve requests. A GET of a small
+file from a client on the same machine takes about 50 µs over HTTP/1.1, 70 µs over HTTP/2 with TLS and 100 µs over
+HTTP/3, about as long as with the C++ server ([benchmarks](benchmarks.md#http-round-trip)).
 
 ```yaml
 nodes:
@@ -587,6 +589,10 @@ assert_eq!(flights.matches("/flights/LHR-JFK", End::Whole), None);
 ```
 
 The formats of the node's templates are those of `HttpPlugins::add_format`.
+
+A template without a format matches a path in 10 to 95 ns. One with a format is a regular expression, which the
+`regex` crate matches in about 45 ns, against 160 to 170 ns with RE2 in C++
+([benchmarks](benchmarks.md#uri-templates)).
 
 ## Different from the C++ version
 

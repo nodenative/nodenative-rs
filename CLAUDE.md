@@ -50,6 +50,9 @@ the threads.
 
 - `bench/README.md` is the index: Rust benches in `crates/*/benches/`, C++ mirrors in `bench/cpp/`, every run saved
   as a TSV in `bench/results/`, the tables and what they mean in `doc/benchmarks.md`. Keep all four up to date.
+- `doc/benchmarks.md` has the numbers of every hot path; each section names its program, its design doc and its raw
+  results. A change to a part it measures: run that bench before and after, and update its section. A new hot path: a
+  bench and a section. The design doc keeps what the numbers decided and links to the section.
 - Every run goes into `bench/results/` as it ends, also a smoke run, one on a loaded machine and one that stops (with
   its log), and gets a row in "Every run" of `bench/README.md`: when, the C++ commit, the load, what it shows.
 - `OPENSSL_ROOT_DIR=/usr/local/opt/openssl@4 bench/compare.sh 5 bench/results/<date>-<machine>-<what>.tsv`, with
@@ -61,8 +64,8 @@ the threads.
   definition, e.g. `detail::alignedBytes` is in `src/util/SpscRing.cpp`.
 - Same cases, sizes and harness in both languages. Never a `%` in the loop of a harness: a division costs more than
   what is measured. Find the next index with a compare.
-- The C++ Disruptor uses its `SpscRing` for one publisher and one subscriber, not its slots: build `bench/cpp/ring.cpp`
-  with `-DNN_RING_SLOTS` to compare the same design (`bench/README.md`). Check what C++ really runs in each case.
+- Since nodenative PR 40 the C++ Disruptor uses its slots for one publisher and one subscriber, as Rust;
+  `-DNNATIVE_DISRUPTOR_SPSC=1` builds its `SpscRing` (`bench/README.md`). Check what C++ really runs in each case.
 - When Rust is slower, look at the code first: `#[unsafe(no_mangle)] #[inline(never)]` probe in the bench, then
   `cargo rustc --release -p <crate> --bench <b> -- --emit asm` into a scratch `CARGO_TARGET_DIR`. Found so far: a
   `%` by a runtime value, bounds checks of slices in a hot loop, a function that didn't inline, a copy loop over

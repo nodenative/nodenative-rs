@@ -129,7 +129,9 @@ keeps the Symbol frames it sent, and sends the same bytes again. The next announ
 start of the last one, once that one ended: the 10000 symbols of `MainSymbol` in 834 datagrams of 1400 bytes take at
 least 8.3 ms. A datagram of 1400 bytes every 10 µs is 1.1 Gbit/s: on a link of 1 Gbit/s, or with subscribers that read
 slower, raise `announceGap`. A subscriber reads a Symbol frame once per session of its publisher: within a session, an index of the
-publisher keeps its symbol, and the frames that come again cost only their reading.
+publisher keeps its symbol, and the frames that come again cost only their reading. Messages published during an
+announcement wait 74 µs at p99, about as without one; when an announcement went at once, 3 ms
+([benchmarks](benchmarks.md#messages-during-an-announcement)).
 
 ## UdpSubscriber
 

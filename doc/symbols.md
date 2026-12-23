@@ -57,7 +57,8 @@ from bytes is found by `get_index()` and `find()`, and the other way around.
 Any thread can use a table, and it is allocated once.
 
 - Looking up a symbol that is there takes no lock: the index never grows, and an entry gets its ID (release) after its
-  symbol is written.
+  symbol is written. A find takes about 33 ns in a table of 10000 symbols, also on 4 threads at once
+  ([benchmarks](benchmarks.md#symbols)).
 - Adding a symbol takes a mutex, which only the threads that add symbols wait for.
 - A symbol doesn't change once it has an ID. `get_index_with(key, |symbol| ...)` completes a new symbol, e.g. its
   arrays, before others can see it.

@@ -1,6 +1,10 @@
 # Benchmarks
 
-Components of the Rust and the C++ nodenative, with the same cases and the same harness in both languages:
+The hot paths of nodenative-rs, with their numbers in one place, most of them against the C++ nodenative with the
+same cases and the same harness in both languages. Each section names the program that measures it, the doc that
+explains the design, and the raw results in [bench/results](../bench/results); [bench](../bench/README.md) has the code,
+the scripts and a line for every run. The docs of the designs keep what a measure decided, and link to their section
+here:
 
 - [Dispatcher](#dispatcher): one `publish()` to the subscribers of a thread
 - [Rings](#rings): a frame between threads through a Disruptor
@@ -11,15 +15,22 @@ Components of the Rust and the C++ nodenative, with the same cases and the same 
   symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
-- [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor node
+- [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
+  ConflatedDisruptor node
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
+- [Run them](#run-them)
 
-The code, the scripts and all results are in [bench](../bench/README.md).
+Unless a section says otherwise: an Intel i9-9980HK laptop (8 cores) with macOS 26, rustc 1.100.1 and Apple clang 21.
+A laptop is noisy: the programs run in turns, for several rounds, and the numbers are the medians of the rounds. Each
+section gives the load of the machine; numbers measured above a load of 3 are indicative. C++ is built with `-O2`, as
+nodenative builds by default, and with `-O3 -flto`; Rust with the defaults of `cargo build --release`, and with the
+profile of this workspace.
 
 ## Dispatcher
 
 The time of one `publish()`, in ns, from the publisher's call until all handlers returned. Each handler adds a field of
-the message to a counter of its node.
+the message to a counter of its node: [dispatcher.rs](../crates/nodenative/benches/dispatcher.rs) and
+[dispatcher.cpp](../bench/cpp/dispatcher.cpp). The design: [messages](messages.md#how-publish-is-fast).
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
@@ -32,9 +43,9 @@ the message to a counter of its node.
 | book of 10 levels, 1 subscriber | 10.7 | 11.5 | 12.5 | 14.6 |
 | book v1, a v1 and a v2 subscriber (copy) | 94.7 | 95.6 | 69.9 | 70.6 |
 
-Median of 7 rounds of the four programs in turns, 2026-12-21, on an Intel i9-9980HK with macOS: rustc 1.100.1, Apple
-clang 21, nodenative at `f4a922b`. The medians of the rounds differ by about 10%, up to 30% in the shortest cases, so
-smaller differences mean nothing. All values: [bench/results](../bench/results).
+Median of 7 rounds of the four programs in turns, 2026-12-21, nodenative at `f4a922b`; the load was not written down.
+The medians of the rounds differ by about 10%, up to 30% in the shortest cases, so smaller differences mean nothing.
+Raw results: [2026-12-21-i9-9980HK.tsv](../bench/results/2026-12-21-i9-9980HK.tsv).
 
 - **C++**: `-O2`, as nodenative is built by default. **C++ LTO**: `-O3 -flto`.
 - **Rust**: `cargo build --release` with its defaults. **Rust LTO**: with the profile of this workspace, `lto = "fat"`
@@ -77,7 +88,8 @@ case (8.3 to 12.1 ns for 4 subscribers, a case that reads no array): no change.
 
 ### Instructions
 
-They don't depend on the load of the machine. For one `publish()` with the loop of the benchmark:
+They don't depend on the load of the machine. For one `publish()` with the loop of the benchmark, counted with the
+first version of the benches (the counts are not in `bench/results`):
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
@@ -93,7 +105,8 @@ They don't depend on the load of the machine. For one `publish()` with the loop 
 ## Rings
 
 The time of a frame of 32 bytes through a ring of 1024 slots, in ns. The sizes and the cases are the same in both, and
-so is the code around the ring: [ring.rs](../crates/channel/benches/ring.rs) and [ring.cpp](../bench/cpp/ring.cpp).
+so is the code around the ring: [ring.rs](../crates/channel/benches/ring.rs) and [ring.cpp](../bench/cpp/ring.cpp). The
+design: [threads](threads.md#disruptor-node).
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
@@ -108,18 +121,23 @@ The first two cases run on one thread: the instructions alone. The round trip se
 sends one back: twice the latency, as the spinning reader sees it. The last three give the time of a frame while every
 thread runs as fast as it can.
 
-Median of 5 rounds, 2026-12-21, on the same machine with nodenative at `b7aaf9b`. The machine was not quiet (load 4 to
-6, from other builds): rounds hit by them were up to 5 times slower, which the median of the rounds leaves out. The
-other rounds differ by about 10%.
+Median of 5 rounds, 2026-12-21, nodenative at `b7aaf9b`. The machine was not quiet (load 4 to 6, from other builds), so
+the numbers are indicative: rounds hit by the builds were up to 5 times slower, which the median of the rounds leaves
+out. The other rounds differ by about 10%. Raw results:
+[2026-12-21-i9-9980HK-all.tsv](../bench/results/2026-12-21-i9-9980HK-all.tsv).
 
 ### What it says
 
-**One publisher and one subscriber: the C++ engine doesn't use its Disruptor.** For one publisher and one subscriber,
-C++ `Disruptor::start()` picks its `SpscRing`, a ring of bytes with a head and a tail, and that ring is what the table
-measures there. Forced to use its slots (`start(memory)`, in a copy of the benchmark), the C++ Disruptor takes about 18
+**One publisher and one subscriber: the C++ engine of this run didn't use its Disruptor.** For one publisher and one
+subscriber, C++ `Disruptor::start()` picked its `SpscRing`, a ring of bytes with a head and a tail, and that ring is what
+the table measures there. Forced to use its slots (`start(memory)`, in a copy of the benchmark), the C++ Disruptor takes about 18
 ns for 1→1 and 140 ns for the round trip: the slots are faster than the SpscRing, in C++ too. The ring of bytes moves
 two counters between the cores, which share the cache line of each; a slot carries its own sequence, so the subscriber
-reads the frame and the proof that it is there in one line. That is why this crate has no SpscRing.
+reads the frame and the proof that it is there in one line. That is why this crate has no SpscRing. nodenative PR 40
+made C++ take its slots in that case too; built with `-DNNATIVE_DISRUPTOR_SPSC=ON`, it takes the `SpscRing`, to measure
+it. Both builds after it, in turns, 2 rounds at load 5 (indicative): 16 ns for 1→1 and 139 to 153 ns for the round trip
+with the slots, 42 to 43 and 231 to 244 with the `SpscRing`
+([2026-12-23-i9-9980HK-ring-cpp-spsc.txt](../bench/results/2026-12-23-i9-9980HK-ring-cpp-spsc.txt)).
 
 **Several threads: the same design, close times.** Rust is 10 to 25% faster with 3 subscribers or 3 publishers. Both
 cache the position of the slowest subscriber, and publishers of several threads claim with a compare-and-swap.
@@ -131,7 +149,7 @@ Subscribers here store their position once per poll, not once per frame.
 
 The time of one write or one read of a `LastValueCache`, with values of 32 bytes and 2 copies of each cell, in ns:
 [lvc.rs](../crates/channel/benches/lvc.rs) and [lvc.cpp](../bench/cpp/lvc.cpp). With several threads, it is the time of
-an operation as each thread sees it, while the others run as fast as they can.
+an operation as each thread sees it, while the others run as fast as they can. The design: [LVC](lvc.md#how).
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
@@ -144,7 +162,7 @@ an operation as each thread sees it, while the others run as fast as they can.
 | write a cell that 3 threads read | 37.1 | 35.4 | 38.6 | 42.0 |
 | 3 writers of 1 cell | 31.5 | 31.5 | 32.1 | 38.0 |
 
-Median of 5 rounds, 2026-12-22, on the same machine with nodenative at `d8a27bb` (its PR 14), load 2.5 to 2.7. Raw
+Median of 5 rounds, 2026-12-22, nodenative at `d8a27bb` (its PR 14), load 2.5 to 2.7. Raw
 results: [2026-12-22-i9-9980HK-lvc-read.tsv](../bench/results/2026-12-22-i9-9980HK-lvc-read.tsv). With several threads
 the rounds differ by up to 2 times: take the differences below 30% there as noise.
 
@@ -187,7 +205,7 @@ first: `CASE="read a cell"` alone read an empty cell before, 1.2 ns in both.
 ## Symbols
 
 The time of one operation of a table of symbols with room for 16384, in ns: [symbols.rs](../crates/core/benches/symbols.rs)
-and [symbols.cpp](../bench/cpp/symbols.cpp).
+and [symbols.cpp](../bench/cpp/symbols.cpp). The design: [symbols](symbols.md#threads).
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
@@ -197,9 +215,10 @@ and [symbols.cpp](../bench/cpp/symbols.cpp).
 | get_index of a new symbol | 39.2 | 36.2 | 32.9 | 29.2 |
 | find on 4 threads at once | 48.1 | 42.6 | 40.5 | 35.9 |
 
-The same run as the rings. Both hash the key and probe an open-addressing index; Rust hashes with
-[foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once show that readers don't slow each other
-down, in both.
+The same run as the rings, at load 4 to 6: indicative. Raw results:
+[2026-12-21-i9-9980HK-all.tsv](../bench/results/2026-12-21-i9-9980HK-all.tsv). Both hash the key and probe an
+open-addressing index; Rust hashes with [foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once
+show that readers don't slow each other down, in both.
 
 ### SymbolKey
 
@@ -222,7 +241,7 @@ The medians of the rounds. The same within the noise: the code of the hash didn'
 The cost of measuring a latency on the hot path, in ns: a read of the clock, and a record into the histogram of a
 `LatencyRecorder` (C++: `util::LatencyReporter`), alone and while another thread collects every millisecond.
 [latency.rs](../crates/core/benches/latency.rs) and [latency.cpp](../bench/cpp/latency.cpp), the cases of
-`samples/latency_benchmark.cpp` of the C++ nodenative.
+`samples/latency_benchmark.cpp` of the C++ nodenative. The design: [latency](latency.md#the-clock).
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
@@ -270,7 +289,8 @@ The round trip of a message over TCP on one machine, in µs: a Rust engine sends
 relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust engine receives it (a
 TcpSubscriber, then a node), which lets the first one send the next. One message is on the way at a time. The relay is a
 Rust engine, or the C++ sample engine (`out/cmake/engine_sample`) with the same config, in turns:
-[relay.rs](../crates/net/benches/relay.rs). Every thread spins: `wait: spin` in Rust, `io: busy` in C++.
+[relay.rs](../crates/net/benches/relay.rs). Every thread spins: `wait: spin` in Rust, `io: busy` in C++. The design:
+[network](network.md).
 
 | Relay | Fastest | Median | 99th percentile |
 |---|---:|---:|---:|
@@ -426,7 +446,8 @@ TCP 74 ns faster in each of the 10 rounds, UDP 5 ns, within the noise
 
 The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:
 [uri_template.rs](../crates/http/benches/uri_template.rs) and [uri_template.cpp](../bench/cpp/uri_template.cpp). With
-values, one `UriValue` serves all the calls, as a server keeps one per request. 2026-12-22, 5 rounds, load 2.4 to 2.3,
+values, one `UriValue` serves all the calls, as a server keeps one per request. The design:
+[HTTP](http.md#uri-templates). 2026-12-22, 5 rounds, load 2.4 to 2.3,
 C++ `a94d868`: [2026-12-22-i9-9980HK-uri-template-children.tsv](../bench/results/2026-12-22-i9-9980HK-uri-template-children.tsv).
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
@@ -464,6 +485,7 @@ The round trip of a GET to an HttpServer with a StaticFile, in µs: a hyper clie
 sends it and reads the whole response, one request at a time on one connection, which stays open. The server is a
 Rust engine, or the C++ sample engine (`out/cmake/engine_sample`) with the same config, in turns:
 [round_trip.rs](../crates/http/benches/round_trip.rs). Both servers have one thread, which sleeps until a request comes.
+The design: [HTTP](http.md).
 
 | Case | Rust fastest | Rust median | Rust p99 | C++ fastest | C++ median | C++ p99 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -628,11 +650,11 @@ in both: the laptop's interrupts. The ConflatedDisruptor cases came later: [Conf
 **On one thread, both engines are a function call.** 38 ns is mostly the clock read in the handler: the dispatcher of
 each language takes 5 to 6 ns a message, as the throughput shows, and as the [dispatcher](#dispatcher) bench measured.
 
-**Between threads, Rust takes half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node uses
-its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in both languages.
-The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in Rust. A change of
-nodenative in progress on 2026-12-23 takes the slots in that case too: its Disruptor then took 114 ns, Rust 121, in
-the run of [ConflatedDisruptor](#conflateddisruptor). This table gets the new C++ once it is merged.
+**Between threads, Rust took half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node of
+this run used its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in
+both languages. The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in
+Rust. nodenative PR 40 takes the slots in that case too: its Disruptor then took 114 ns, Rust 121, in the run of
+[ConflatedDisruptor](#conflateddisruptor). This table gets it at its next run.
 
 **A thread that sleeps when idle: two designs.** The C++ reader runs a libuv loop: when its ring is empty, it waits in
 the kernel, and the publisher wakes it up, about 13 µs a message here. A Rust thread with `wait: sleep` spins first,
@@ -684,8 +706,8 @@ latency, the reader gets every message; in the throughput, it skips those that a
 
 Median of 5 rounds, as above, 2026-12-23 11:14, at a load of 2.5 to 2.9:
 [results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-2.tsv). C++ is an `engine_benchmark` of 10:42, built
-from changes of nodenative in progress on `e045aad`: its Disruptor takes the ring of slots for one publisher and one
-subscriber, and its bench waits for the highest seq received (below). The p50 of the spinning readers move by up to 20%
+from changes of nodenative on `e045aad` that became its PR 40: its Disruptor takes the ring of slots for one publisher
+and one subscriber, and its bench waits for the highest seq received (below). The p50 of the spinning readers move by up to 20%
 from a round to the next (172 to 208 ns in Rust, 240 to 275 in C++); the throughput twice as much in a round of each
 (130 and 142 ns once): noise.
 
@@ -705,13 +727,14 @@ some runs. Not measured.
 Through a ConflatedDisruptor, an older message of another symbol may come after it: a key queued before that of the
 last message's cell, whose cell got the last message later. The bench then spun forever, once in about eight runs
 ([the run that stopped](../bench/results/2026-12-23-i9-9980HK-engine-conflated-sleep.txt)). It now waits for the
-highest seq received, as the C++ bench in progress does; 15 runs since, none stopped. The node is right: it promises
+highest seq received, as the C++ bench does since nodenative PR 40; 15 runs since, none stopped. The node is right: it promises
 the order of the messages of a symbol, not across symbols ([threads](threads.md#conflateddisruptor-node)).
 
 ## Tokio
 
 The same work with nodenative and with [tokio](https://tokio.rs) 1.55, the async runtime of Rust: an order of 24 bytes
-to handlers that add its price. In ns for one message: [tokio.rs](../crates/nodenative/benches/tokio.rs).
+to handlers that add its price. In ns for one message: [tokio.rs](../crates/nodenative/benches/tokio.rs). The design:
+[threads](threads.md#waiting).
 
 On one thread, `Dispatcher::publish()` calls each subscriber. With tokio, a task for each subscriber receives from a
 channel: the sender lets them take each message before the next (with `yield_now()`, or with channels of one message),
@@ -736,7 +759,8 @@ two threads, which puts the tasks where it wants, or on two runtimes of one thre
 | 1 to 1: ring, spinning | 17.4 |
 | 1 to 1: tokio mpsc, 2 runtimes of 1 thread | 157 |
 
-Median of 3 runs, 2026-12-21, on the same machine (load about 4). The runs differ by less than 10%. The ring here
+Median of 3 runs, 2026-12-21, load about 4: indicative. The runs differ by less than 10%. Raw results:
+[2026-12-21-i9-9980HK-tokio.tsv](../bench/results/2026-12-21-i9-9980HK-tokio.tsv). The ring here
 carries 24 bytes with the harness of this bench: compare it with the tokio lines, not with the [ring](#rings) table.
 
 ### What it says
@@ -759,22 +783,47 @@ there its cost per message doesn't matter, and the network and HTTP nodes of nod
 of a strategy, where a message must reach its handlers in a few nanoseconds, a function call and a spinning ring are
 what make it fast.
 
-## Run it
+## Run them
+
+On an idle machine (check `uptime` before and after), from the root of the repository. Each Rust bench alone:
 
 ```bash
-cargo bench                               # Rust only
-bench/compare.sh 7 bench/results/mine.tsv # both: 7 rounds
-BENCHES=ring bench/compare.sh             # only the rings: dispatcher, ring, lvc, symbols, latency
-bench/http_cpu.sh 3 100000                # the CPU of an HTTP request, Rust and C++
+cargo bench -p nodenative --bench dispatcher           # Dispatcher; CASE=book: the cases with this text
+cargo bench -p nodenative-channel --bench ring         # Rings
+cargo bench -p nodenative-channel --bench lvc          # LVC
+cargo bench -p nodenative-core --bench symbols         # Symbols
+cargo bench -p nodenative-core --bench latency         # Latency
+cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, symbols, tls or udp
+cargo bench -p nodenative-net --bench announce         # An announcement of the symbols
+cargo bench -p nodenative-net --bench announcing       # Messages during an announcement; CASE=announcing or quiet
+cargo bench -p nodenative-net --bench send             # The stage send; CASE=udp or tcp
+cargo bench -p nodenative-http --bench uri_template    # URI templates
+cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2 or h3
+cargo bench -p nodenative --bench engine -- 100000     # Engine: messages of each latency case
+cargo bench -p nodenative --bench tokio                # Tokio
 ```
 
-The relay and the HTTP round trip start the C++ sample engine when `NODENATIVE_CPP_ENGINE` names it: see
-[bench/README.md](../bench/README.md#run-them).
+`CASE` picks the cases whose name has the text; in `relay`, `announcing`, `send` and `round_trip`, the case of this
+name. `relay` and `round_trip` run the C++ sample engine in turns with the Rust one when `NODENATIVE_CPP_ENGINE` names
+it, e.g. `$PWD/../nodenative/out/cmake/engine_sample`.
+
+Against the C++ nodenative, in turns, with the median of the rounds:
+
+```bash
+bench/compare.sh 7 bench/results/mine.tsv  # rounds; BENCHES="dispatcher ring lvc symbols latency uri_template"
+bench/engine.sh 5 bench/results/mine.tsv   # MESSAGES=100000, CPP_ENGINE=../nodenative/out/cmake/engine_benchmark
+bench/http_cpu.sh 3 100000                 # rounds, requests: the CPU of an HTTP request
+```
 
 `bench/compare.sh` needs the sources of nodenative in `../nodenative`, or `NODENATIVE=folder`, and the headers of
-OpenSSL, `OPENSSL_ROOT_DIR=folder` if it doesn't find them. It refuses to run when the machine is busy: on a laptop,
-other programs also lower the speed of the CPU. `CASE=book` runs only the cases with this text.
+OpenSSL, `OPENSSL_ROOT_DIR=folder` if it doesn't find them. It refuses to run when the machine is busy (a load above
+3), and so does `engine.sh`: on a laptop, other programs also lower the speed of the CPU. `FORCE=1` runs anyway. More
+in [bench/README.md](../bench/README.md#run-them).
 
 The harness is the same code in both languages, e.g. [dispatcher.rs](../crates/nodenative/benches/dispatcher.rs) and
 [dispatcher.cpp](../bench/cpp/dispatcher.cpp). It measures batches of calls, so a p99 in the results is the one of
 batches, not of single calls.
+
+To compare two versions, run both in turns for several rounds, and keep the bench code, the raw results (with the load
+before and after) and what they say in `bench/results/`, with a line in [bench/README.md](../bench/README.md). Then
+update the section here.

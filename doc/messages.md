@@ -66,4 +66,5 @@ Publisher ──> Route { info, targets: [ {call, data, convert}, ... ], capacit
 - The list is in a `RefCell`, borrowed while its handlers run: two additions on memory that is in the cache anyway. It
   makes dropping an engine safe, even in one of its own handlers.
 
-The numbers are in [benchmarks.md](benchmarks.md).
+One `publish()` takes about 5 ns to one subscriber and 10 ns to four, as in C++
+([benchmarks](benchmarks.md#dispatcher)).

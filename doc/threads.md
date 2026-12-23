@@ -102,6 +102,9 @@ is the one of the [channel](../crates/channel) crate:
 
 `engine.disruptor(name)` gives the ring of a Disruptor node, its message names, and `full_count()`.
 
+From `publish()` to the handler of a node on a thread that spins, a message takes about 120 ns at p50 and 190 ns at
+p99 ([benchmarks](benchmarks.md#engine)).
+
 ### ThrottleDisruptor node
 
 A Disruptor node that forwards at most one message in an interval for each message name and symbol, and drops the
@@ -184,6 +187,10 @@ nodes:
 `conflated disruptor prices (main, 4 symbols, 3 copies): messages Books, Quotes; from io; to r; rings of 512 keys`
 (from `crates/engine/tests/conflated.rs`).
 
+To a thread that spins, a message takes about 200 ns at p50, 80 ns more than through a Disruptor node: it crosses three
+cache lines instead of one, the cell, the flag of its key and the slot of the key
+([benchmarks](benchmarks.md#conflateddisruptor)).
+
 ### The stop
 
 The engine stops the pollers of the nodes, runs the publish stop phases, then lets every thread take what is in the
@@ -216,7 +223,6 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | One subscriber of the ring for each node | One for each thread | A message crosses once, then the dispatcher of the thread calls its nodes |
 | A Disruptor node carries all the names that match | Only those that a thread needs | A message that no other thread wants costs nothing |
 | A Disruptor node takes a message name from one thread | From any number of threads | Each publishing thread has a publisher of the ring |
-| One publisher and one subscriber use an `SpscRing` | Always the ring of slots | The slots were faster in both languages, see [benchmarks](benchmarks.md#rings) |
 | A ThrottleDisruptor takes a message name from one thread | From any number of threads | Each compares and swaps the time of the next message that may pass |
 | A ConflatedDisruptor takes a message name from one thread, and its cells are not locked | From any number of threads: the cells are locked when there are several | The same as the other Disruptor nodes |
 | A ConflatedDisruptor has a queue of keys for each subscriber node | One ring of keys for each thread | A message crosses once, as in a Disruptor node |
