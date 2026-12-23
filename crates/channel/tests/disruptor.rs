@@ -62,6 +62,18 @@ fn every_subscriber_gets_every_frame() {
     }
 }
 
+/// `usize::MAX`: as many as there are. The end of a poll is its start plus the limit, which went past `u64::MAX` once
+/// the subscriber had read a frame: a panic in a debug build, no frame ever again in a release.
+#[test]
+fn a_limit_of_usize_max_takes_every_frame() {
+    let (_ring, mut p, mut s) = ring(8, 1, 1);
+    for round in 0..3 {
+        publish(&mut p[0], 1, round);
+        publish(&mut p[0], 2, round + 1);
+        assert_eq!(poll(&mut s[0], usize::MAX), [(1, round), (2, round + 1)], "round {round}");
+    }
+}
+
 #[test]
 fn a_full_ring_waits_for_the_slowest() {
     for publishers in [1, 2] {
