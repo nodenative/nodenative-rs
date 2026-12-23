@@ -222,15 +222,16 @@ threads:
 ```
 
 A pinned thread keeps its caches, and the scheduler doesn't move it: one source of latency spikes less. Give a thread
-that spins a CPU that nothing else uses (`isolcpus` or a cgroup on Linux). Only Linux can pin a thread: macOS has no
-call for it, and Apple Silicon ignores its affinity tags. A thread that can't be pinned, there or to a CPU that is not
-online, logs a warning and runs unpinned:
+that spins a CPU that nothing else uses (`isolcpus` or a cgroup on Linux). Linux and Windows can pin a thread, Windows
+to one of its first 64 CPUs (its first processor group). macOS has no call for it, and Apple Silicon ignores its
+affinity tags. A thread that can't be pinned, there or to a CPU that is not there, logs a warning and runs unpinned:
 
 ```text
-WARN thread feed runs unpinned: cpu 3: only Linux can pin a thread
+WARN thread feed runs unpinned: cpu 3: only Linux and Windows can pin a thread
 ```
 
-`pin_thread(cpu)` pins a thread of your own, and `current_cpu()` tells which CPU runs the calling thread, on Linux.
+`pin_thread(cpu)` pins a thread of your own, and `current_cpu()` tells which CPU runs the calling thread, on Linux and
+Windows.
 
 ## Panics
 

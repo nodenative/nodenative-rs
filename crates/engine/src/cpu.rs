@@ -7,18 +7,20 @@ use tracing::{info, warn};
 /// Pins the calling thread to one CPU: the scheduler doesn't move it to another, so it keeps its caches. Give a thread
 /// that spins a CPU that nothing else uses (`isolcpus` or a cgroup on Linux).
 ///
-/// Only Linux can pin a thread. macOS has no call for it (its affinity tags are a hint, which Apple Silicon ignores):
-/// there this returns an error of kind `Unsupported`, and the thread runs where the scheduler puts it.
+/// Linux and Windows can pin a thread; on Windows, to one of the first 64 CPUs (its first processor group). macOS has no
+/// call for it (its affinity tags are a hint, which Apple Silicon ignores): there this returns an error of kind
+/// `Unsupported`, and the thread runs where the scheduler puts it.
 ///
 /// # Errors
 ///
 /// `Unsupported` where threads can't be pinned, `InvalidInput` for a CPU number that no set can hold, or the error of
-/// the system: `EINVAL` (os error 22) for a CPU that is not online.
+/// the system for a CPU that is not there: `EINVAL` (os error 22) on Linux, `ERROR_INVALID_PARAMETER` (os error 87) on
+/// Windows.
 pub fn pin_thread(cpu: usize) -> io::Result<()> {
     pin(cpu)
 }
 
-/// The CPU that runs the calling thread now, where the system tells it (Linux); `None` elsewhere.
+/// The CPU that runs the calling thread now, where the system tells it (Linux, Windows); `None` elsewhere.
 pub fn current_cpu() -> Option<usize> {
     current()
 }
@@ -31,12 +33,17 @@ pub(crate) fn pin_or_warn(thread: &str, cpu: usize) {
     }
 }
 
+/// The error for a CPU beyond the `size` CPUs of a set
+#[cfg(any(target_os = "linux", windows))]
+fn beyond(size: usize) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("a set holds CPUs 0 to {}", size - 1))
+}
+
 #[cfg(target_os = "linux")]
 fn pin(cpu: usize) -> io::Result<()> {
     let size = usize::try_from(libc::CPU_SETSIZE).expect("a positive constant");
     if cpu >= size {
-        let error = format!("a set holds CPUs 0 to {}", size - 1);
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, error));
+        return Err(beyond(size));
     }
     // SAFETY: a `cpu_set_t` is an array of integers, for which all zeros is a valid value. `CPU_SET` writes the bit of
     // `cpu` inside it, which is below `CPU_SETSIZE`. `sched_setaffinity` reads `size_of::<cpu_set_t>()` bytes of the
@@ -49,9 +56,23 @@ fn pin(cpu: usize) -> io::Result<()> {
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn pin(cpu: usize) -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+    let size = usize::BITS as usize;
+    if cpu >= size {
+        return Err(beyond(size));
+    }
+    // SAFETY: `GetCurrentThread` returns a pseudo handle of the calling thread, which is valid while it runs and needs
+    // no closing. `SetThreadAffinityMask` takes the handle and a mask by value, and returns the previous mask, 0 on an
+    // error.
+    let previous = unsafe { SetThreadAffinityMask(GetCurrentThread(), 1 << cpu) };
+    if previous != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn pin(_cpu: usize) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "only Linux can pin a thread"))
+    Err(io::Error::new(io::ErrorKind::Unsupported, "only Linux and Windows can pin a thread"))
 }
 
 #[cfg(target_os = "linux")]
@@ -61,7 +82,14 @@ fn current() -> Option<usize> {
     usize::try_from(cpu).ok()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn current() -> Option<usize> {
+    // SAFETY: `GetCurrentProcessorNumber` takes no argument and only returns a number: the CPU in the thread's group.
+    let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() };
+    usize::try_from(cpu).ok()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn current() -> Option<usize> {
     None
 }
@@ -71,27 +99,32 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "linux")]
-    fn pins_on_linux() {
-        std::thread::spawn(|| {
+    #[cfg(any(target_os = "linux", windows))]
+    fn pins() {
+        let size = if cfg!(windows) { 64 } else { 1024 };
+        std::thread::spawn(move || {
             pin_thread(0).unwrap();
             if !cfg!(miri) {
                 assert_eq!(current_cpu(), Some(0));
             }
-            let error = pin_thread(1 << 20).unwrap_err();
+            let error = pin_thread(size).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            assert_eq!(error.to_string(), "a set holds CPUs 0 to 1023");
+            assert_eq!(error.to_string(), format!("a set holds CPUs 0 to {}", size - 1));
+            // On a machine with fewer CPUs, the last of a set is not there: the system refuses it
+            if std::thread::available_parallelism().map_or(1, usize::from) < size {
+                assert!(pin_thread(size - 1).is_err());
+            }
         })
         .join()
         .unwrap();
     }
 
     #[test]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn unsupported_elsewhere() {
         let error = pin_thread(0).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        assert_eq!(error.to_string(), "only Linux can pin a thread");
+        assert_eq!(error.to_string(), "only Linux and Windows can pin a thread");
         assert_eq!(current_cpu(), None);
     }
 }

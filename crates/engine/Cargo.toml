@@ -17,7 +17,6 @@ bytemuck.workspace = true
 crossbeam-utils.workspace = true
 clap = { workspace = true, optional = true }
 inventory.workspace = true
-libc.workspace = true
 nodenative-channel.workspace = true
 nodenative-config.workspace = true
 nodenative-core.workspace = true
@@ -28,6 +27,12 @@ signal-hook = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
-//! Threads pinned to CPUs: `cpu` of the threads of a config. Only Linux can pin a thread; elsewhere the engine warns
-//! and runs them unpinned.
+//! Threads pinned to CPUs: `cpu` of the threads of a config. Linux and Windows can pin a thread; elsewhere the engine
+//! warns and runs them unpinned.
 
 use std::io::Write;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -82,7 +82,7 @@ fn a_thread_and_the_engine_pinned() {
         "threads: [{ name: p, wait: spin, cpu: 0 }, { name: engine, cpu: 0 }]
 nodes: [{ type: Where, name: there, thread: p }, { type: Where, name: here }, { type: Where, name: free, thread: f }]",
     );
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", windows)) {
         assert_eq!(cpu_of(&mut engine, "there"), Some(0));
         assert_eq!(cpu_of(&mut engine, "here"), Some(0));
         assert_eq!(pinning(), ["thread p pinned to cpu 0", "thread engine pinned to cpu 0"]);
@@ -91,8 +91,8 @@ nodes: [{ type: Where, name: there, thread: p }, { type: Where, name: here }, { 
         assert_eq!(
             pinning(),
             [
-                "thread p runs unpinned: cpu 0: only Linux can pin a thread",
-                "thread engine runs unpinned: cpu 0: only Linux can pin a thread"
+                "thread p runs unpinned: cpu 0: only Linux and Windows can pin a thread",
+                "thread engine runs unpinned: cpu 0: only Linux and Windows can pin a thread"
             ]
         );
     }
@@ -111,10 +111,15 @@ nodes: [{ type: Where, name: there, thread: p }, { type: Where, name: further, t
             "thread p runs unpinned: cpu 1000: Invalid argument (os error 22)",
             "thread q runs unpinned: cpu 5000: a set holds CPUs 0 to 1023",
         ]
+    } else if cfg!(windows) {
+        [
+            "thread p runs unpinned: cpu 1000: a set holds CPUs 0 to 63",
+            "thread q runs unpinned: cpu 5000: a set holds CPUs 0 to 63",
+        ]
     } else {
         [
-            "thread p runs unpinned: cpu 1000: only Linux can pin a thread",
-            "thread q runs unpinned: cpu 5000: only Linux can pin a thread",
+            "thread p runs unpinned: cpu 1000: only Linux and Windows can pin a thread",
+            "thread q runs unpinned: cpu 5000: only Linux and Windows can pin a thread",
         ]
     };
     // The nodes run all the same
