@@ -621,40 +621,42 @@ mirror of `samples/engine_benchmark.cpp` of nodenative, and [engine.sh](../bench
 
 | Latency, ns | p50 | p99 | p99.9 |
 |---|---:|---:|---:|
-| same thread, C++ | 37 | 42 | 49 |
-| same thread, Rust | 39 | 43 | 45 |
-| Disruptor, reader thread spins, C++ (`busy`) | 225 | 273 | 471 |
-| Disruptor, reader thread spins, Rust (`spin`) | 119 | 193 | 214 |
-| Disruptor, reader thread yields, Rust (`yield`) | 116 | 296 | 815 |
-| Disruptor, reader thread sleeps when idle, C++ (`libuv`) | 13032 | 39368 | 78893 |
-| Disruptor, reader thread sleeps when idle, Rust (`sleep`) | 111 | 281 | 1035 |
+| same thread, C++ | 38 | 40 | 47 |
+| same thread, Rust | 39 | 46 | 51 |
+| Disruptor, reader thread spins, C++ (`busy`) | 111 | 243 | 288 |
+| Disruptor, reader thread spins, Rust (`spin`) | 111 | 185 | 193 |
+| Disruptor, reader thread yields, Rust (`yield`) | 113 | 281 | 306 |
+| Disruptor, reader thread sleeps when idle, C++ (`libuv`) | 13048 | 37183 | 75599 |
+| Disruptor, reader thread sleeps when idle, Rust (`sleep`) | 116 | 291 | 302 |
 
 | Throughput | ns/message | million/s |
 |---|---:|---:|
-| same thread, C++ | 6.0 | 166 |
+| same thread, C++ | 5.6 | 180 |
 | same thread, Rust | 5.7 | 176 |
-| Disruptor, reader thread spins, C++ | 54.0 | 18.5 |
-| Disruptor, reader thread spins, Rust | 41.4 | 24.2 |
-| Disruptor, reader thread sleeps when idle, C++ | 25.9 | 38.6 |
-| Disruptor, reader thread sleeps when idle, Rust | 37.9 | 26.4 |
+| Disruptor, reader thread spins, C++ | 35.4 | 28.2 |
+| Disruptor, reader thread spins, Rust | 36.3 | 27.6 |
+| Disruptor, reader thread sleeps when idle, C++ | 23.3 | 42.8 |
+| Disruptor, reader thread sleeps when idle, Rust | 37.4 | 26.7 |
 
-Median of 5 rounds, 100000 messages for the latency and 1 million for the throughput, 2026-12-22, the i9-9980HK laptop
-at a load of 2.9 to 3.3: [results](../bench/results/2026-12-22-i9-9980HK-engine.tsv). The p50 of the rounds agree
-within 15%, but for one round of each: C++ had 146 ns once through the Disruptor, Rust 167 once with `sleep`. The
-throughput varies more, 20 to 40% between rounds (75% once): read its differences under that as noise. A clock read costs 38 ns in both, and is in each latency. C++ is
-an `engine_benchmark` of nodenative of 20:36, between `4b0023d` and `ad05d32`. The maximums are tens of microseconds
-in both: the laptop's interrupts. The ConflatedDisruptor cases came later: [ConflatedDisruptor](#conflateddisruptor).
+Median of 5 rounds, 100000 messages for the latency and 1 million for the throughput, 2026-12-23 17:14, at a load of
+2.4 to 2.7 (10 to 11 over the 5 minutes before, from builds that had just ended):
+[results](../bench/results/2026-12-23-i9-9980HK-engine-f75a551.tsv), [log](../bench/results/2026-12-23-i9-9980HK-engine-f75a551.log).
+The p50 of the rounds move by up to 25% (Disruptor, spinning reader: Rust 108 to 132 ns, C++ 110 to 127); the
+throughput by up to 45%: read differences under that as noise. A clock read costs 38 ns in both, and is in each
+latency. C++ is nodenative `f75a551` (its master, after its PRs 40 and 43), built in a copy with its default build,
+RelWithDebInfo (`-O2`). The maximums are tens of microseconds in both: the laptop's interrupts.
 
 ### What it says
 
 **On one thread, both engines are a function call.** 38 ns is mostly the clock read in the handler: the dispatcher of
 each language takes 5 to 6 ns a message, as the throughput shows, and as the [dispatcher](#dispatcher) bench measured.
 
-**Between threads, Rust took half the time of C++.** For one publisher and one subscriber, the C++ Disruptor node of
-this run used its `SpscRing`, and Rust always the ring of slots: the [rings](#rings) bench found the slots faster in
-both languages. The handler of the reader also runs in a poller of the C++ engine, and in the loop of its thread in
-Rust. nodenative PR 40 takes the slots in that case too: its Disruptor then took 114 ns, Rust 121, in the run of
-[ConflatedDisruptor](#conflateddisruptor). This table gets it at its next run.
+**Between threads, the same: 111 ns.** Both take the ring of slots for one publisher and one subscriber, and the
+throughput is the same too (35 to 36 ns a message). The p99 is lower in Rust, 185 against 243 ns, where the handler of
+the reader runs in the loop of its thread; in C++ it runs in a poller of the engine. Before nodenative PR 40, the C++
+Disruptor node used its `SpscRing` in that case, and took 225 ns, twice as long
+([2026-12-22](../bench/results/2026-12-22-i9-9980HK-engine.tsv)): the [rings](#rings) bench found the slots faster in
+both languages.
 
 **A thread that sleeps when idle: two designs.** The C++ reader runs a libuv loop: when its ring is empty, it waits in
 the kernel, and the publisher wakes it up, about 13 µs a message here. A Rust thread with `wait: sleep` spins first,
@@ -666,9 +668,10 @@ measured.
 
 ### ThrottleDisruptor
 
-The ThrottleDisruptor added a check to each message that a thread forwards into a ring: whether it has a gate. The same
-run had the engine before it (`rust-before` in the results) and with it (`rust`), in turns; and a case of its own,
-a ThrottleDisruptor of 1 ns, which lets every message pass, so that each one goes through the gate.
+The ThrottleDisruptor added a check to each message that a thread forwards into a ring: whether it has a gate. The run
+of 2026-12-22 ([results](../bench/results/2026-12-22-i9-9980HK-engine.tsv)) had the engine before it (`rust-before`
+in the results) and with it (`rust`), in turns; and a case of its own, a ThrottleDisruptor of 1 ns, which lets every
+message pass, so that each one goes through the gate.
 
 | Reader thread spins | p50 | p99 | p99.9 | ns/message |
 |---|---:|---:|---:|---:|
@@ -689,36 +692,37 @@ latency, the reader gets every message; in the throughput, it skips those that a
 
 | Latency, ns | p50 | p99 | p99.9 |
 |---|---:|---:|---:|
-| Disruptor, reader thread spins, C++ (`busy`) | 114 | 235 | 264 |
-| Disruptor, reader thread spins, Rust (`spin`) | 121 | 199 | 298 |
-| ConflatedDisruptor, reader thread spins, C++ (`busy`) | 260 | 305 | 1425 |
-| ConflatedDisruptor, reader thread spins, Rust (`spin`) | 204 | 261 | 17488 |
-| ConflatedDisruptor, reader thread sleeps when idle, C++ (`libuv`) | 13205 | 41730 | 81659 |
-| ConflatedDisruptor, reader thread sleeps when idle, Rust (`sleep`) | 194 | 357 | 469 |
+| Disruptor, reader thread spins, C++ (`busy`) | 111 | 243 | 288 |
+| Disruptor, reader thread spins, Rust (`spin`) | 111 | 185 | 193 |
+| ConflatedDisruptor, reader thread spins, C++ (`busy`) | 246 | 285 | 14436 |
+| ConflatedDisruptor, reader thread spins, Rust (`spin`) | 177 | 250 | 281 |
+| ConflatedDisruptor, reader thread sleeps when idle, C++ (`libuv`) | 13053 | 35286 | 70331 |
+| ConflatedDisruptor, reader thread sleeps when idle, Rust (`sleep`) | 163 | 339 | 379 |
 
 | Throughput | ns/message | million/s | handled |
 |---|---:|---:|---:|
-| Disruptor, reader thread spins, C++ | 46.3 | 21.6 | 100% |
-| Disruptor, reader thread spins, Rust | 42.6 | 23.5 | 100% |
-| ConflatedDisruptor, reader thread spins, C++ | 83.0 | 12.1 | 91.3% |
-| ConflatedDisruptor, reader thread spins, Rust | 80.3 | 12.5 | 98.7% |
-| ConflatedDisruptor, reader thread sleeps when idle, Rust | 82.2 | 12.2 | 96.9% |
+| Disruptor, reader thread spins, C++ | 35.4 | 28.2 | 100% |
+| Disruptor, reader thread spins, Rust | 36.3 | 27.6 | 100% |
+| ConflatedDisruptor, reader thread spins, C++ | 92.3 | 10.8 | 93.4% |
+| ConflatedDisruptor, reader thread spins, Rust | 66.1 | 15.1 | 97.0% |
+| ConflatedDisruptor, reader thread sleeps when idle, Rust | 79.3 | 12.6 | 98.5% |
 
-Median of 5 rounds, as above, 2026-12-23 11:14, at a load of 2.5 to 2.9:
-[results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-2.tsv). C++ is an `engine_benchmark` of 10:42, built
-from changes of nodenative on `e045aad` that became its PR 40: its Disruptor takes the ring of slots for one publisher
-and one subscriber, and its bench waits for the highest seq received (below). The p50 of the spinning readers move by up to 20%
-from a round to the next (172 to 208 ns in Rust, 240 to 275 in C++); the throughput twice as much in a round of each
-(130 and 142 ns once): noise.
+The run of the tables above, 2026-12-23 17:14: C++ at `f75a551`, after its PR 43, whose LastValueCache always
+inlines its publish. The p50 of the spinning readers move by up to 25% from a round to the next (168 to 214 ns in
+Rust, 191 to 267 in C++); the throughput by up to 50% (C++ 87 to 141 ns): noise. The run before, at 11:14, with C++
+on its way to PR 40, gave 204 ns in Rust and 260 in C++
+([results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-2.tsv)).
 
-**The ConflatedDisruptor costs about 80 ns more than a Disruptor in Rust, 145 in C++.** A message crosses three cache
+**The ConflatedDisruptor costs about 65 ns more than a Disruptor in Rust, 135 in C++.** A message crosses three cache
 lines instead of one: the cell, the flag of its key, and the slot of the key. Rust's cell holds the symbol and the
 compact message, 40 bytes, and is read with atomic loads; the publisher queues a key only when the reader took the last
 one, so a reader that keeps up takes one key for each message.
 
 **The reader that sleeps when idle has two speeds.** Its p50 is 160 to 220 ns in some runs, and 300 to 350 in others:
-194 is the median of the rounds here, 298 in the [run before](../bench/results/2026-12-23-i9-9980HK-engine-conflated.tsv),
-and 15 runs of the two cases gave both ([results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-repeat.txt)).
+163 is the median of the rounds here (157 to 167, and 287 once), 194 and 298 in the two runs before
+([11:14](../bench/results/2026-12-23-i9-9980HK-engine-conflated-2.tsv),
+[11:00](../bench/results/2026-12-23-i9-9980HK-engine-conflated.tsv)), and 15 runs of the two cases gave both
+([results](../bench/results/2026-12-23-i9-9980HK-engine-conflated-repeat.txt)).
 The spinning reader stays at 170 to 210. Such a thread spins longer after each empty turn (its backoff), and the
 message of a ConflatedDisruptor comes later than that of a Disruptor: probably it finds the reader in a longer spin in
 some runs. Not measured.
