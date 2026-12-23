@@ -99,5 +99,4 @@ code under the same license. For use in a closed program, a commercial license i
 through the GitHub project.
 
 Until 2026-12-22 nodenative-rs was under the GNU General Public License version 3. The crates it uses keep their own
-licenses, all permissive: MIT, Apache-2.0, ISC, BSD-3-Clause, Zlib and Unicode-3.0 (`cargo metadata` lists them).
-Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
+licenses: see [THIRD_PARTY.md](./THIRD_PARTY.md). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).

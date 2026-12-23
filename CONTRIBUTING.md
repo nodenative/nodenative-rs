@@ -2,15 +2,24 @@
 
 Issues and pull requests are welcome.
 
+## Contributor License Agreement
+
 nodenative-rs is under the AGPLv3, and also offered under commercial licenses (see [README.md](README.md#license)). To
-keep both possible, a contribution of code is accepted only with a signed [Contributor License Agreement](CLA.md), which
-lets the maintainer license the contribution under both. Read it, then sign it once in your first pull request, with a
-comment:
+keep both possible, a contribution of code is accepted only with a signed Contributor License Agreement, which lets the
+maintainer license the contribution under both. You keep the copyright of your contribution, and may use it as you
+like: the license you grant is non-exclusive. In return, any non-free release of nodenative-rs must come with a free
+and open one.
 
-> I have read CLA.md version 1.0 and I agree to it.
+- **You contribute on your own:** [CLA.md](CLA.md). On your first pull request, the CLA check asks you to sign it:
+  read it, then post the comment `I have read the CLA Document and I hereby sign the CLA`. The check records your
+  GitHub account and the date, and lets your next pull requests pass. Post `recheck` to run it again.
+- **You contribute for a company, or your employer owns what you write:** the company signs
+  [CLA-entity.md](CLA-entity.md). Open an issue to arrange it.
 
-Add "for" and the name of your employer, or of the company you contribute for, when you sign for it. One signature
-covers your later contributions to the projects of nodenative: nodenative and nodenative-rs.
+The agreements are those of [nodenative](https://github.com/nodenative/nodenative), the C++ version, for this project:
+a contributor to both signs in each.
+
+## Changes
 
 Every change comes with its tests, and passes the CI. [README.md](README.md) tells how to build and test,
 [CLAUDE.md](CLAUDE.md) the rules of the code.
