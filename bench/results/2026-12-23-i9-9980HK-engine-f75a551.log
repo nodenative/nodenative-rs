@@ -1,0 +1,35 @@
+# start 2026-12-23 17:14, load 2.58 11.05 13.46, waited 60s
+building
+round 1 of 5, load 2.58
+round 2 of 5, load 2.69
+round 3 of 5, load 2.55
+round 4 of 5, load 2.51
+round 5 of 5, load 2.39
+
+latency                median of the rounds                           p50       p99     p99.9       max
+           rust        same thread (a dispatcher)                      39        46        51     14575
+           rust        Disruptor, reader thread spin                  111       185       193     26576
+           rust        Disruptor, reader thread yield                 113       281       306     29298
+           rust        Disruptor, reader thread sleep                 116       291       302     31568
+           rust        ThrottleDisruptor 1ns, reader thread spin       119       181       194     22341
+           rust        ConflatedDisruptor, reader thread spin         177       250       281     29821
+           rust        ConflatedDisruptor, reader thread sleep        163       339       379     29345
+           cpp         same thread (a dispatcher)                      38        40        47     32538
+           cpp         Disruptor, reader thread busy                  111       243       288     39145
+           cpp         Disruptor, reader thread libuv               13048     37183     75599    321598
+           cpp         ConflatedDisruptor, reader thread busy         246       285     14436     61332
+           cpp         ConflatedDisruptor, reader thread libuv      13053     35286     70331    353750
+
+throughput             median of the rounds                        ns/pub    ns/msg   M_msg/s  handled%
+           rust        same thread (a dispatcher)                     5.7       5.7     176.2       100
+           rust        Disruptor, reader thread spin                 36.3      36.3      27.6       100
+           rust        Disruptor, reader thread yield                37.7      37.7      26.5       100
+           rust        Disruptor, reader thread sleep                37.4      37.4      26.7       100
+           rust        ThrottleDisruptor 1ns, reader thread spin      38.8      38.8      25.8       100
+           rust        ConflatedDisruptor, reader thread spin        66.1      66.1      15.1        97
+           rust        ConflatedDisruptor, reader thread sleep       79.3      79.3      12.6      98.5
+           cpp         same thread (a dispatcher)                     5.6       5.6     179.9       100
+           cpp         Disruptor, reader thread busy                 35.4      35.4      28.2       100
+           cpp         Disruptor, reader thread libuv                23.3      23.3      42.8       100
+           cpp         ConflatedDisruptor, reader thread busy        92.3      92.3      10.8      93.4
+# exit 0, end 17:14, load 2.36 10.32 13.13

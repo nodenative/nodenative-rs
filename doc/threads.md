@@ -102,7 +102,7 @@ is the one of the [channel](../crates/channel) crate:
 
 `engine.disruptor(name)` gives the ring of a Disruptor node, its message names, and `full_count()`.
 
-From `publish()` to the handler of a node on a thread that spins, a message takes about 120 ns at p50 and 190 ns at
+From `publish()` to the handler of a node on a thread that spins, a message takes about 110 ns at p50 and 190 ns at
 p99 ([benchmarks](benchmarks.md#engine)).
 
 ### ThrottleDisruptor node
@@ -187,7 +187,7 @@ nodes:
 `conflated disruptor prices (main, 4 symbols, 3 copies): messages Books, Quotes; from io; to r; rings of 512 keys`
 (from `crates/engine/tests/conflated.rs`).
 
-To a thread that spins, a message takes about 200 ns at p50, 80 ns more than through a Disruptor node: it crosses three
+To a thread that spins, a message takes about 180 ns at p50, 65 ns more than through a Disruptor node: it crosses three
 cache lines instead of one, the cell, the flag of its key and the slot of the key
 ([benchmarks](benchmarks.md#conflateddisruptor)).
 
