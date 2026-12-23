@@ -39,7 +39,7 @@ jobs:
         run: cargo bench --workspace --no-run --locked
 
   lint:
-    name: Format, clippy, docs
+    name: Format, clippy, docs, crate licenses
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -52,6 +52,8 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -Dwarnings
+      - name: THIRD_PARTY.md lists the crates of Cargo.lock
+        run: scripts/third-party.sh | diff THIRD_PARTY.md -
 
   thread-sanitizer:
     name: ThreadSanitizer
