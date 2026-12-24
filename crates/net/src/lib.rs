@@ -8,6 +8,7 @@
 mod decode;
 mod params;
 mod publisher;
+mod quic;
 mod sockets;
 mod stream;
 mod subscriber;

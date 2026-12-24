@@ -4,9 +4,10 @@
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::{ErrorKind, Read};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+use nodenative_config::{ConfigError, Kind, Value, duration};
 use nodenative_core::latency::format_nanos;
 use nodenative_engine::{Node, NodeContext, NodeResult};
 use serde::Deserialize;
@@ -15,9 +16,10 @@ use socket2::Socket;
 use tracing::{info, warn};
 
 use crate::decode::{Decoder, Origin, Source};
-use crate::params::{address, bytes, interface, params, refuse_later, require_thread};
-use crate::sockets::{connected, tcp_connect, udp_receiver};
-use crate::wire;
+use crate::params::{address, bytes, interface, one_second, params, require_thread};
+use crate::quic::{self, Client};
+use crate::sockets::{connected, quic_socket, tcp_connect, udp_receiver};
+use crate::{tls, wire};
 
 /// Datagrams read in one step, before the other work of the thread
 const DATAGRAMS_PER_STEP: usize = 64;
@@ -45,10 +47,14 @@ struct Params {
     _interface: Option<IgnoredAny>,
     #[serde(rename = "receiveBuffer", default)]
     _receive_buffer: Option<IgnoredAny>,
+    #[serde(rename = "quic", default)]
+    _quic: Option<IgnoredAny>,
     #[serde(default)]
     recover: bool,
     #[serde(default)]
     snapshot: bool,
+    #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
+    reconnect: Duration,
 }
 
 /// Receives on `address`, a multicast group it joins or an address of the host, and publishes the messages of the
@@ -69,6 +75,12 @@ struct Params {
 /// with a value of each name and symbol published before it came. `snapshots()` counts them. A publisher without
 /// `recovery` has none: the subscriber says so once per session, and goes on.
 ///
+/// With `quic`, the TLS of a `TcpSubscriber` (`true`, or `{ca, cert, key, serverName}`), it connects to the publisher
+/// at `address`, which has `quic` too, and gets its frames in DATAGRAM frames. It counts as connected at the first
+/// frames: with TLS 1.3, the publisher checks the subscriber's certificate after the subscriber's part of the
+/// handshake. A connection that fails or ends is made again after `reconnect` (1 s). The subscriber acknowledges at
+/// most once a millisecond: a packet for many datagrams.
+///
 /// With `latency`, it measures the stage `publish`: from the read of a datagram to the publish of each message in it,
 /// its subscribers on the thread included.
 pub struct UdpSubscriber {
@@ -82,10 +94,33 @@ pub struct UdpSubscriber {
     recovers: bool,
     decoder: Decoder,
     receiving: RefCell<Option<Receiving>>,
+    /// With `quic`: the TLS of its connections, and the time between them
+    quic: Option<QuicParams>,
+    link: RefCell<Option<Link>>,
     port: Cell<u16>,
     invalid_datagrams: Cell<u64>,
     recoveries: Cell<u64>,
     snapshots: Cell<u64>,
+    connected: Cell<bool>,
+    connections: Cell<u64>,
+    packets_sent: Cell<u64>,
+}
+
+/// `quic` of a subscriber
+struct QuicParams {
+    config: quinn_proto::ClientConfig,
+    server_name: String,
+    reconnect: Duration,
+}
+
+/// The connection to a publisher with QUIC, and what it told
+struct Link {
+    client: Client,
+    source: Source,
+    /// Of a datagram: aligned to 8, as the records in it
+    buffer: Vec<u64>,
+    /// When not connecting: the next connection waits until then
+    next_attempt: Instant,
 }
 
 struct Receiving {
@@ -127,16 +162,19 @@ impl Node for UdpSubscriber {
         let info = ctx.info().clone();
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
-        refuse_later(&params, &["quic", "reconnect"])?;
         let address = address(&params, "address")?;
-        let Params { recover, snapshot, .. } = params.to()?;
+        let Params { recover, snapshot, reconnect, .. } = params.to()?;
+        let quic = match params.get("quic") {
+            Some(value) => quic_params(&params, value, address, reconnect)?,
+            None => None,
+        };
         let interface = interface(&params)?;
         let receive_buffer = bytes(&params, "receiveBuffer", i32::MAX as usize)?;
         let mut decoder = Decoder::new(ctx, &params, "udp subscriber")?;
         if recover || snapshot {
             decoder.track_keys(); // the latest values and the live messages meet
         }
-        ctx.poll(Self::step);
+        ctx.poll(if quic.is_some() { Self::step_quic } else { Self::step });
         Ok(Self {
             name: info.name.clone(),
             address,
@@ -147,15 +185,38 @@ impl Node for UdpSubscriber {
             recovers: recover || snapshot,
             decoder,
             receiving: RefCell::new(None),
+            quic,
+            link: RefCell::new(None),
             port: Cell::new(0),
             invalid_datagrams: Cell::new(0),
             recoveries: Cell::new(0),
             snapshots: Cell::new(0),
+            connected: Cell::new(false),
+            connections: Cell::new(0),
+            packets_sent: Cell::new(0),
         })
     }
 
     fn pre_start_publish(&self) -> NodeResult {
         self.decoder.start();
+        if let Some(quic) = &self.quic {
+            // Any address and port of the host, of the family of the publisher's
+            let any = match self.address.ip() {
+                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            };
+            let socket = quic_socket(SocketAddr::new(any, 0), None, self.receive_buffer)
+                .map_err(|e| format!("can't open a socket for {}: {e}", self.address))?;
+            let client = Client::new(socket, quic.config.clone(), self.address, quic.server_name.clone())?;
+            self.port.set(client.local_addr()?.port());
+            let now = Instant::now();
+            let mut link =
+                Link { client, source: Source::default(), buffer: vec![0; BUFFER_WORDS], next_attempt: now };
+            self.connect(&mut link, now); // the first attempt, before the start
+            *self.link.borrow_mut() = Some(link);
+            info!("{self}");
+            return Ok(());
+        }
         let socket = udp_receiver(self.address, self.interface, self.receive_buffer)
             .map_err(|e| format!("can't receive on {}: {e}", self.address))?;
         self.port.set(socket.local_addr()?.port());
@@ -167,8 +228,43 @@ impl Node for UdpSubscriber {
 
     fn pre_stop_publish(&self) -> NodeResult {
         self.receiving.borrow_mut().take();
+        if let Some(mut link) = self.link.borrow_mut().take() {
+            link.client.close(Instant::now()); // the publisher knows at once
+            self.packets_sent.set(link.client.packets_sent());
+            self.connected.set(false);
+        }
         Ok(())
     }
+}
+
+/// `quic` of a subscriber: the TLS of its connections, `None` for `false`. A multicast address and an interface are
+/// errors with it.
+fn quic_params(
+    params: &Value,
+    value: &Value,
+    address: SocketAddr,
+    reconnect: Duration,
+) -> Result<Option<QuicParams>, ConfigError> {
+    if matches!(value.kind, Kind::Bool(false)) {
+        return Ok(None); // plain UDP
+    }
+    if address.ip().is_multicast() {
+        let at = params.get("address").unwrap_or(params);
+        return Err(at.error("quic: address is the publisher's, not a multicast group"));
+    }
+    if let Some(value) = params.get("interface") {
+        return Err(value.error("interface is for multicast, not quic"));
+    }
+    // The certificate must be for the host of address, unless serverName says another name
+    let text: String = params.get("address").unwrap_or(params).to()?;
+    let Some(tls) = tls::client_config(value, tls::host_of(&text), "quic")? else { return Ok(None) };
+    for key in ["recover", "snapshot"] {
+        if let Some(value) = params.get(key) {
+            return Err(value.error(format!("{key} is not there yet with quic")));
+        }
+    }
+    let config = quic::client_config(tls.config).map_err(|e| value.error(format!("quic: {e}")))?;
+    Ok(Some(QuicParams { config, server_name: tls.server_name.to_str().into_owned(), reconnect }))
 }
 
 impl UdpSubscriber {
@@ -211,6 +307,92 @@ impl UdpSubscriber {
     /// Latest values published, which recoveries and snapshots brought
     pub fn conflated(&self) -> u64 {
         self.decoder.conflated.get()
+    }
+
+    /// Heartbeats received: a publisher had nothing to send for its `heartbeat`, or lost datagrams
+    pub fn heartbeats(&self) -> u64 {
+        self.decoder.heartbeats.get()
+    }
+
+    /// With `quic`: connected to the publisher, which sent the first frames
+    pub fn connected(&self) -> bool {
+        self.connected.get()
+    }
+
+    /// With `quic`: connections made, the first included
+    pub fn connections(&self) -> u64 {
+        self.connections.get()
+    }
+
+    /// With `quic`: packets sent to the publisher, on all connections: the handshakes, and the acknowledgements, at
+    /// most one a millisecond once connected
+    pub fn packets_sent(&self) -> u64 {
+        self.packets_sent.get()
+    }
+
+    /// One turn of its thread with `quic`: publishes the messages of the DATAGRAM frames that came, and sends what the
+    /// connection has to send. Without a connection, it makes one once `reconnect` passed.
+    fn step_quic(&self) -> bool {
+        let mut link = self.link.borrow_mut();
+        let Some(link) = link.as_mut() else { return false };
+        let now = Instant::now();
+        if !link.client.connecting() {
+            return now >= link.next_attempt && self.connect(link, now);
+        }
+        let Link { client, source, buffer, .. } = link;
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(buffer);
+        let result = client.step(now, |datagram| {
+            self.decoder.read_now();
+            if !self.connected.get() {
+                self.connected.set(true);
+                self.connections.set(self.connections.get() + 1);
+                info!("udp subscriber {}: connected to {} with QUIC, TLS 1.3", self.name, self.address);
+            }
+            let Some(copy) = bytes.get_mut(..datagram.len()) else {
+                self.invalid_datagrams.set(self.invalid_datagrams.get() + 1);
+                return;
+            };
+            copy.copy_from_slice(datagram); // aligned to 8: the records are read in place
+            if !self.handle(source, copy) {
+                self.invalid_datagrams.set(self.invalid_datagrams.get() + 1);
+            }
+        });
+        self.packets_sent.set(link.client.packets_sent());
+        match result {
+            Ok(came) => came,
+            Err(why) => {
+                self.lost(link, &why, now);
+                true
+            }
+        }
+    }
+
+    /// Starts a connection to the publisher. Returns whether it did.
+    #[cold]
+    fn connect(&self, link: &mut Link, now: Instant) -> bool {
+        match link.client.connect(now) {
+            Ok(()) => true,
+            Err(why) => {
+                self.lost(link, &why, now);
+                false
+            }
+        }
+    }
+
+    /// The connection failed, or ended: the next one after `reconnect`
+    #[cold]
+    fn lost(&self, link: &mut Link, why: &str, now: Instant) {
+        let reconnect = self.quic.as_ref().map_or(Duration::ZERO, |quic| quic.reconnect);
+        let again = format_nanos(reconnect.as_nanos());
+        if self.connected.replace(false) {
+            warn!(
+                "udp subscriber {}: connection to {} lost: {why}; again in {again}",
+                self.name, self.address
+            );
+        } else {
+            warn!("udp subscriber {}: can't connect to {}: {why}; again in {again}", self.name, self.address);
+        }
+        link.next_attempt = now + reconnect;
     }
 
     /// One turn of its thread: publishes the messages of the datagrams that are there, at most a few; with `recover`
@@ -428,6 +610,9 @@ impl fmt::Display for UdpSubscriber {
             write!(f, ", interface {interface}")?;
         }
         write!(f, ", port {}", self.port())?;
+        if self.quic.is_some() {
+            f.write_str(", quic")?;
+        }
         if self.recover {
             f.write_str(", recover")?;
         }

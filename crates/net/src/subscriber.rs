@@ -136,7 +136,7 @@ impl Node for TcpSubscriber {
         let tls = match params.get("tls") {
             Some(value) => {
                 let connect: String = params.get("connect").expect("address() read it").to()?;
-                tls::client_config(value, tls::host_of(&connect))?
+                tls::client_config(value, tls::host_of(&connect), "tls")?
             }
             None => None,
         };

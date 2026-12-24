@@ -180,7 +180,7 @@ impl Node for TcpPublisher {
                 ))
                 .into());
         }
-        let tls = params.get("tls").map(tls::server_config).transpose()?;
+        let tls = params.get("tls").map(|tls| tls::server_config(tls, "tls")).transpose()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
         let ring = if latency.is_some() {

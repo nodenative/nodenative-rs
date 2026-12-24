@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodenative_config::duration;
+use nodenative_config::{ConfigError, Value, duration};
 use nodenative_core::SymbolStore;
 use nodenative_core::latency::LatencyRecorder;
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
@@ -19,9 +19,10 @@ use tracing::{info, warn};
 use crate::params::{
     address, bytes, interface, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
-use crate::sockets::{udp_sender, write_some};
+use crate::quic::{self, Change, Server};
+use crate::sockets::{quic_socket, udp_sender, write_some};
 use crate::stream::{Feed, Latest, PART, Snapshot, Stream};
-use crate::wire;
+use crate::{tls, wire};
 
 /// How often the announcement and the heartbeat are checked
 const CHECK: Duration = Duration::from_millis(1);
@@ -29,6 +30,11 @@ const CHECK: Duration = Duration::from_millis(1);
 const MAX_DATAGRAM: usize = 65507;
 /// The smallest `maxDatagram`: a Part frame carries at least 32 bytes of a frame
 const MIN_DATAGRAM: usize = 64;
+/// QUIC: subscribers connected at most, the handshakes included
+const MAX_CLIENTS: usize = 1024;
+/// QUIC: the next Symbols of an announcement go once less than this waits for a subscriber: its congestion window
+/// paces them
+const ANNOUNCE_SLICE: usize = 64 << 10;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -49,6 +55,8 @@ struct Params {
     _send_buffer: Option<IgnoredAny>,
     #[serde(rename = "recovery", default)]
     _recovery: Option<IgnoredAny>,
+    #[serde(rename = "quic", default)]
+    _quic: Option<IgnoredAny>,
     #[serde(default = "one_hop")]
     ttl: u8,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
@@ -93,6 +101,12 @@ fn default_capacity() -> usize {
 /// symbol with the flag [`CONFLATED`](crate::wire::CONFLATED), in parts of 64 KiB, and a Heartbeat with the flag and
 /// the number of the last message sent when it connected; then the connection closes. `recoveries()` counts them.
 ///
+/// With `quic`, the certificate and key of TLS (`{cert, key, clientCa}`, as `tls` of a `TcpPublisher`), it listens on
+/// `address`, and each subscriber connects to it with QUIC: the frames go in DATAGRAM frames, encrypted, a stream of
+/// its own for each subscriber, with its own announcements and heartbeats. A datagram is lost rather than sent again,
+/// as with plain UDP, and the congestion window of the connection paces them: what waits beyond 1 MiB is dropped, and
+/// the subscriber sees a gap.
+///
 /// With `latency`, it measures the stage `send`: from the publish of a message to its datagram.
 pub struct UdpPublisher {
     name: String,
@@ -106,6 +120,9 @@ pub struct UdpPublisher {
     heartbeat: Duration,
     /// The TCP address that sends the latest values
     recovery: Option<SocketAddr>,
+    /// With `quic`: the TLS of the subscribers' connections, and whether they need a certificate
+    quic: Option<Arc<quinn_proto::ServerConfig>>,
+    client_certificates: bool,
     symbols: Option<Arc<SymbolStore>>,
     ring: NodeRing,
     latency: Option<Rc<LatencyRecorder>>,
@@ -117,25 +134,44 @@ pub struct UdpPublisher {
     heartbeat_due: Cell<bool>,
     recovery_port: Cell<u16>,
     recoveries: Cell<u64>,
+    /// With `quic`: the port it listens on
+    port: Cell<u16>,
+    clients: Cell<u64>,
+    refused_clients: Cell<u64>,
 }
 
 struct Running {
     feed: Feed,
+    sending: Sending,
+    /// With `recovery`: the latest message of each name and symbol
+    latest: Option<Latest>,
+    session: u64,
+    last_send: Instant,
+    last_announce: Instant,
+    next_check: Instant,
+}
+
+/// Where the frames go
+#[expect(clippy::large_enum_variant, reason = "one for a node: a Box would cost a load in each step")]
+enum Sending {
+    /// To an address or a group, in datagrams
+    Udp(Udp),
+    /// To each subscriber connected with QUIC, in a stream of its own
+    Quic(Server<Stream>),
+}
+
+/// The datagrams to an address or a group
+struct Udp {
     socket: UdpSocket,
     stream: Stream,
     /// The Part frame being sent, of the frame numbered `part_id`
     part: Vec<u8>,
     part_id: u64,
-    /// With `recovery`: the latest message of each name and symbol, the listener, and the subscribers that recover
-    latest: Option<Latest>,
+    /// With `recovery`: the listener, and the subscribers that recover
     listener: Option<TcpListener>,
     recoveries: Vec<Recovery>,
-    session: u64,
-    last_send: Instant,
-    last_announce: Instant,
     /// Of the next part of the announcement
     next_part: Instant,
-    next_check: Instant,
 }
 
 /// A subscriber that gets the latest values
@@ -156,9 +192,13 @@ impl Node for UdpPublisher {
         let info = ctx.info().clone();
         require_thread(&info, "sends from a thread of its own, not one that publishes its messages")?;
         let params = params(&info);
-        refuse_later(&params, &["quic", "fullDisruptorReport", "fullDisruptorInterval"])?;
-        let recovery = params.get("recovery").map(|_| address(&params, "recovery")).transpose()?;
+        refuse_later(&params, &["fullDisruptorReport", "fullDisruptorInterval"])?;
         let address = address(&params, "address")?;
+        let quic = params.get("quic").map(|value| quic_params(&params, value, address)).transpose()?;
+        let recovery = match quic {
+            Some(_) => None,
+            None => params.get("recovery").map(|_| self::address(&params, "recovery")).transpose()?,
+        };
         let Params { ttl, announce, announce_gap, capacity, heartbeat, .. } = params.to()?;
         let max_datagram = bytes(&params, "maxDatagram", MAX_DATAGRAM)?.unwrap_or(1400);
         if let Some(value) = params.get("maxDatagram").filter(|_| max_datagram < MIN_DATAGRAM) {
@@ -177,7 +217,7 @@ impl Node for UdpPublisher {
             ctx.ring(messages, capacity)?
         };
         let symbols = symbol_store(ctx, &params)?;
-        ctx.poll_input(Self::step);
+        ctx.poll_input(if quic.is_some() { Self::step_quic } else { Self::step });
         Ok(Self {
             name: info.name.clone(),
             address,
@@ -189,6 +229,8 @@ impl Node for UdpPublisher {
             announce_gap,
             heartbeat,
             recovery,
+            client_certificates: params.get("quic").and_then(|quic| quic.get("clientCa")).is_some(),
+            quic,
             symbols,
             ring,
             latency,
@@ -199,31 +241,53 @@ impl Node for UdpPublisher {
             heartbeat_due: Cell::new(false),
             recovery_port: Cell::new(0),
             recoveries: Cell::new(0),
+            port: Cell::new(0),
+            clients: Cell::new(0),
+            refused_clients: Cell::new(0),
         })
     }
 
     fn pre_start_receive(&self) -> NodeResult {
         let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?)?;
-        let socket = udp_sender(self.address, self.interface, self.ttl, self.send_buffer)
-            .map_err(|e| format!("can't send to {}: {e}", self.address))?;
-        let listener = self.recovery.map(|address| self.listen(address)).transpose()?;
         let session = random_session();
-        let recovery_port = self.recovery_port.get();
-        let stream = Stream::with_announcements(feed.messages.len(), session, &self.name, recovery_port);
         let now = Instant::now();
+        let mut latest = None;
+        let sending = match &self.quic {
+            Some(config) => {
+                let socket = quic_socket(self.address, self.send_buffer, None)
+                    .map_err(|e| format!("can't listen on {}: {e}", self.address))?;
+                let server = Server::new(socket, config.clone(), MAX_CLIENTS)?;
+                self.port.set(server.local_addr()?.port());
+                Sending::Quic(server)
+            }
+            None => {
+                let socket = udp_sender(self.address, self.interface, self.ttl, self.send_buffer)
+                    .map_err(|e| format!("can't send to {}: {e}", self.address))?;
+                let listener = self.recovery.map(|address| self.listen(address)).transpose()?;
+                if listener.is_some() {
+                    latest = Some(Latest::new(feed.messages.len()));
+                }
+                let recovery_port = self.recovery_port.get();
+                let stream =
+                    Stream::with_announcements(feed.messages.len(), session, &self.name, recovery_port);
+                Sending::Udp(Udp {
+                    socket,
+                    stream,
+                    part: Vec::new(),
+                    part_id: 0,
+                    listener,
+                    recoveries: Vec::new(),
+                    next_part: now,
+                })
+            }
+        };
         *self.running.borrow_mut() = Some(Running {
-            latest: listener.as_ref().map(|_| Latest::new(feed.messages.len())),
             feed,
-            socket,
-            stream,
-            part: Vec::new(),
-            part_id: 0,
-            listener,
-            recoveries: Vec::new(),
+            sending,
+            latest,
             session,
             last_send: now,
             last_announce: now,
-            next_part: now,
             next_check: now,
         });
         info!("{self}");
@@ -231,17 +295,63 @@ impl Node for UdpPublisher {
     }
 
     fn stop_receive(&self) -> NodeResult {
-        self.step(); // what the publishers put in before they stopped
-        if let Some(running) = self.running.borrow_mut().take() {
-            for recovery in &running.recoveries {
-                warn!(
-                    "udp publisher {}: recovery of subscriber {} failed: the node stops",
-                    self.name, recovery.peer
-                );
+        // What the publishers put in before they stopped
+        if self.quic.is_some() {
+            self.step_quic();
+        } else {
+            self.step();
+        }
+        let Some(running) = self.running.borrow_mut().take() else { return Ok(()) };
+        match running.sending {
+            Sending::Udp(udp) => {
+                for recovery in &udp.recoveries {
+                    warn!(
+                        "udp publisher {}: recovery of subscriber {} failed: the node stops",
+                        self.name, recovery.peer
+                    );
+                }
+            }
+            Sending::Quic(mut server) => {
+                server.close(Instant::now(), |address, stats| {
+                    info!("udp publisher {}: subscriber {address}: {stats}", self.name);
+                });
+                self.clients.set(0);
             }
         }
         Ok(())
     }
+}
+
+/// `quic` of a publisher: the TLS of its subscribers' connections. The params of multicast and of the datagrams'
+/// size are errors with it.
+fn quic_params(
+    params: &Value,
+    value: &Value,
+    address: SocketAddr,
+) -> Result<Arc<quinn_proto::ServerConfig>, ConfigError> {
+    if address.ip().is_multicast() {
+        let at = params.get("address").unwrap_or(params);
+        return Err(at.error("quic: address is where the publisher listens, not a multicast group"));
+    }
+    let tls = tls::server_config(value, "quic")?;
+    let config = quic::server_config(tls).map_err(|e| value.error(format!("quic: {e}")))?;
+    if let Some(recovery) = params.get("recovery") {
+        return Err(recovery.error("recovery is not there yet with quic"));
+    }
+    for key in ["interface", "ttl"] {
+        if let Some(value) = params.get(key) {
+            return Err(value.error(format!("{key} is for multicast, not quic")));
+        }
+    }
+    if let Some(value) = params.get("maxDatagram") {
+        let message =
+            "maxDatagram is not for quic: the connection sets the size of its datagrams (about 1.3 KB)";
+        return Err(value.error(message));
+    }
+    if let Some(value) = params.get("announceGap") {
+        return Err(value.error("announceGap is not for quic: the connection paces the announcement"));
+    }
+    Ok(config)
 }
 
 impl UdpPublisher {
@@ -271,6 +381,22 @@ impl UdpPublisher {
         self.recoveries.get()
     }
 
+    /// With `quic`, once started: the port it listens on, also when the system chose it; 0 without `quic`
+    pub fn port(&self) -> u16 {
+        self.port.get()
+    }
+
+    /// With `quic`: the subscribers connected now
+    pub fn clients(&self) -> u64 {
+        self.clients.get()
+    }
+
+    /// With `quic`: the handshakes that failed: a certificate refused, another protocol, too many subscribers, a
+    /// timeout
+    pub fn refused_clients(&self) -> u64 {
+        self.refused_clients.get()
+    }
+
     /// The listener of `recovery`, whose port goes in the Hello
     fn listen(&self, address: SocketAddr) -> std::io::Result<TcpListener> {
         let listener = TcpListener::bind(address).map_err(|e| {
@@ -287,8 +413,19 @@ impl UdpPublisher {
     /// announcement. They go at the next step, which comes at once: the step is busy.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
-        let Some(running) = running.as_mut() else { return false };
-        let Running { feed, stream, latest, .. } = &mut *running;
+        let Some(Running {
+            feed,
+            sending: Sending::Udp(udp),
+            latest,
+            session,
+            last_send,
+            last_announce,
+            next_check,
+        }) = running.as_mut()
+        else {
+            return false;
+        };
+        let stream = &mut udp.stream;
         let symbols = self.symbols.as_deref();
         let taken = feed.take(|taken, buffer| {
             if let Some(latest) = latest {
@@ -298,38 +435,138 @@ impl UdpPublisher {
         });
         self.sent.set(self.sent.get() + taken as u64);
         // The messages go before the clock is read: about 30 ns
-        let sent = self.flush(running);
-        running.feed.sent(self.latency.as_deref());
-        let recovering = !running.recoveries.is_empty() && self.flush_recoveries(running);
+        let sent = self.flush(udp);
+        feed.sent(self.latency.as_deref());
+        let recovering = !udp.recoveries.is_empty() && self.flush_recoveries(udp, feed, latest);
         let now = Instant::now();
         let mut accepted = false;
-        if now >= running.next_check {
-            running.next_check = now + CHECK;
-            if !running.stream.announcing() && now.duration_since(running.last_announce) >= self.announce {
-                let mut names = running.feed.names(symbols);
-                running.stream.announce(running.session, &self.name, self.recovery_port.get(), &mut names);
-                running.last_announce = now;
+        if now >= *next_check {
+            *next_check = now + CHECK;
+            if !udp.stream.announcing() && now.duration_since(*last_announce) >= self.announce {
+                let mut names = feed.names(symbols);
+                udp.stream.announce(*session, &self.name, self.recovery_port.get(), &mut names);
+                *last_announce = now;
             }
-            accepted = self.accept(running);
+            accepted = self.accept(udp, feed, *session);
             let due = self.heartbeat_due.replace(false); // a loss: now
-            if due || (!sent && now.duration_since(running.last_send) >= self.heartbeat) {
-                wire::append_heartbeat(&mut running.stream.out, running.feed.sequence, 0);
+            if due || (!sent && now.duration_since(*last_send) >= self.heartbeat) {
+                wire::append_heartbeat(&mut udp.stream.out, feed.sequence, 0);
             }
         }
-        if running.stream.announcing() && now >= running.next_part {
-            running.stream.announce_more(self.max_datagram);
-            running.next_part = now + self.announce_gap;
+        if udp.stream.announcing() && now >= udp.next_part {
+            udp.stream.announce_more(self.max_datagram);
+            udp.next_part = now + self.announce_gap;
         }
         if sent {
-            running.last_send = now;
+            *last_send = now;
         }
-        taken != 0 || sent || recovering || accepted || !running.stream.out.is_empty()
+        taken != 0 || sent || recovering || accepted || !udp.stream.out.is_empty()
+    }
+
+    /// One turn of its thread with `quic`: the messages of the ring into the frames of each subscriber, and the frames
+    /// into DATAGRAM frames, as many as its connection takes; then the packets that came, and those the connections
+    /// send. Every millisecond the start of an announcement and the heartbeat when it is time.
+    fn step_quic(&self) -> bool {
+        let mut running = self.running.borrow_mut();
+        let Some(Running {
+            feed,
+            sending: Sending::Quic(server),
+            session,
+            last_send,
+            last_announce,
+            next_check,
+            ..
+        }) = running.as_mut()
+        else {
+            return false;
+        };
+        let symbols = self.symbols.as_deref();
+        let taken = feed.take(|taken, buffer| {
+            for (_, stream) in server.ready() {
+                stream.encode(&taken, symbols, buffer);
+            }
+        });
+        self.sent.set(self.sent.get() + taken as u64);
+        let (mut given, mut lost, mut waiting) = (0, 0, false);
+        for (link, stream) in server.ready() {
+            if stream.announcing() && link.waiting(&stream.out) < ANNOUNCE_SLICE {
+                stream.announce_more(ANNOUNCE_SLICE);
+            }
+            if stream.out.is_empty() {
+                continue;
+            }
+            let sent = link.send(&mut stream.out);
+            given += sent.datagrams;
+            if sent.lost != 0 {
+                // What waited is lost, with the Names and Symbols in it: they go again
+                lost += sent.lost;
+                stream.announce(*session, &self.name, 0, &mut feed.names(symbols));
+            }
+            waiting |= !stream.out.is_empty();
+        }
+        if lost != 0 {
+            self.lost_datagrams.set(self.lost_datagrams.get() + lost);
+            self.heartbeat_due.set(true);
+        }
+        let now = Instant::now();
+        let check = now >= *next_check;
+        // The acknowledgements open the congestion window: read at once when frames wait for it
+        let received = (check || waiting || server.handshaking()) && server.receive(now);
+        let names = feed.messages.len();
+        server.drive(
+            now,
+            given != 0 || received,
+            || Stream::with_announcements(names, *session, &self.name, 0),
+            |address, change| self.change(address, change),
+        );
+        feed.sent(self.latency.as_deref());
+        if check {
+            *next_check = now + CHECK;
+            let announce = now.duration_since(*last_announce) >= self.announce;
+            let idle = self.heartbeat_due.replace(false) || now.duration_since(*last_send) >= self.heartbeat;
+            for (_, stream) in server.ready() {
+                if announce && !stream.announcing() {
+                    stream.announce(*session, &self.name, 0, &mut feed.names(symbols));
+                }
+                if idle {
+                    wire::append_heartbeat(&mut stream.out, feed.sequence, 0); // also keeps the connection open
+                }
+            }
+            if announce {
+                *last_announce = now;
+            }
+            if idle {
+                *last_send = now;
+            }
+        }
+        if taken != 0 {
+            *last_send = now;
+        }
+        taken != 0 || given != 0 || received || waiting
+    }
+
+    /// What happened to a subscriber with `quic`: logged, and counted
+    fn change(&self, address: SocketAddr, change: Change) {
+        match change {
+            Change::Ready(how) => {
+                self.clients.set(self.clients.get() + 1);
+                info!("udp publisher {}: subscriber {address}: {how}", self.name);
+            }
+            Change::Left(why) => {
+                self.clients.set(self.clients.get() - 1);
+                info!("udp publisher {}: subscriber {address} left: {why}", self.name);
+            }
+            Change::Refused(why) => {
+                self.refused_clients.set(self.refused_clients.get() + 1);
+                warn!("udp publisher {}: subscriber {address} refused: {why}", self.name);
+            }
+        }
     }
 
     /// The subscribers that connect to `recovery`: each gets the latest values up to the last message sent now.
     /// Returns whether any connected.
-    fn accept(&self, running: &mut Running) -> bool {
-        let Some(listener) = &running.listener else { return false };
+    fn accept(&self, udp: &mut Udp, feed: &Feed, session: u64) -> bool {
+        let Some(listener) = &udp.listener else { return false };
         let mut any = false;
         loop {
             let (stream, peer) = match listener.accept() {
@@ -345,22 +582,17 @@ impl UdpPublisher {
                 warn!("udp publisher {}: recovery of subscriber {peer} failed: {e}", self.name);
                 continue;
             }
-            let frames = Stream::new(
-                running.feed.messages.len(),
-                running.session,
-                &self.name,
-                self.recovery_port.get(),
-            );
-            let snapshot = Snapshot::new(running.feed.sequence);
-            running.recoveries.push(Recovery { stream, peer, frames, sent: 0, snapshot, encoded: false });
+            let frames = Stream::new(feed.messages.len(), session, &self.name, self.recovery_port.get());
+            let snapshot = Snapshot::new(feed.sequence);
+            udp.recoveries.push(Recovery { stream, peer, frames, sent: 0, snapshot, encoded: false });
         }
     }
 
     /// Writes the latest values to the subscribers that recover, as much as their sockets take: the next part once all
     /// but a part was sent, so that the datagrams never wait for all of them. Closes a connection once all went.
     /// Returns whether it appended or wrote anything.
-    fn flush_recoveries(&self, running: &mut Running) -> bool {
-        let Running { feed, latest: Some(latest), recoveries, .. } = running else { return false };
+    fn flush_recoveries(&self, udp: &mut Udp, feed: &mut Feed, latest: &mut Option<Latest>) -> bool {
+        let (Some(latest), recoveries) = (latest, &mut udp.recoveries) else { return false };
         let mut busy = false;
         let mut at = 0;
         while at < recoveries.len() {
@@ -409,8 +641,8 @@ impl UdpPublisher {
 
     /// Sends the frames in datagrams: whole frames in each, at most `maxDatagram` bytes, a larger frame in Part
     /// frames, each in a datagram. Returns whether it sent any.
-    fn flush(&self, running: &mut Running) -> bool {
-        let out = &mut running.stream.out;
+    fn flush(&self, udp: &mut Udp) -> bool {
+        let out = &mut udp.stream.out;
         if out.is_empty() {
             return false;
         }
@@ -425,10 +657,10 @@ impl UdpPublisher {
                 end += size;
             }
             if end - start <= self.max_datagram {
-                self.send(&running.socket, &out[start..end]);
+                self.send(&udp.socket, &out[start..end]);
             } else {
-                running.part_id += 1;
-                self.send_parts(running.part_id, &out[start..end], &mut running.part, &running.socket);
+                udp.part_id += 1;
+                self.send_parts(udp.part_id, &out[start..end], &mut udp.part, &udp.socket);
             }
             start = end;
         }
@@ -475,10 +707,14 @@ impl UdpPublisher {
     }
 }
 
-/// `udp publisher out (239.1.1.1:9001, recovery 0.0.0.0:9002): messages Books, Quotes; symbols main`
+/// `udp publisher out (239.1.1.1:9001, recovery 0.0.0.0:9002): messages Books, Quotes; symbols main`, and `; QUIC`
+/// with `quic`
 impl fmt::Display for UdpPublisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "udp publisher {} ({}", self.name, self.address)?;
+        if self.port() != 0 {
+            write!(f, ", port {}", self.port())?;
+        }
         if let Some(interface) = self.interface {
             write!(f, ", interface {interface}")?;
         }
@@ -495,8 +731,13 @@ impl fmt::Display for UdpPublisher {
             write!(f, ": messages {}", names.join(", "))?;
         }
         match &self.symbols {
-            Some(table) => write!(f, "; symbols {}", table.info().name),
-            None => f.write_str("; symbols as they are"),
+            Some(table) => write!(f, "; symbols {}", table.info().name)?,
+            None => f.write_str("; symbols as they are")?,
+        }
+        match (&self.quic, self.client_certificates) {
+            (None, _) => Ok(()),
+            (Some(_), false) => f.write_str("; QUIC"),
+            (Some(_), true) => f.write_str("; QUIC, subscribers with a certificate"),
         }
     }
 }

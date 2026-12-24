@@ -37,6 +37,8 @@ pub(crate) struct Decoder {
     pub(crate) dropped: Cell<u64>,
     pub(crate) gaps: Cell<u64>,
     pub(crate) conflated: Cell<u64>,
+    /// Heartbeats that came with the live messages: not those that end latest values
+    pub(crate) heartbeats: Cell<u64>,
     /// With `snapshot` or `recover`: the latest values and the live messages meet, and only a newer message of a name
     /// and symbol is published
     track_keys: bool,
@@ -144,6 +146,7 @@ impl Decoder {
             dropped: Cell::new(0),
             gaps: Cell::new(0),
             conflated: Cell::new(0),
+            heartbeats: Cell::new(0),
             track_keys: false,
         })
     }
@@ -273,11 +276,13 @@ impl Decoder {
                         source.next_sequence = source.next_sequence.max(last + 1); // TCP: they go on after it
                         source.latest_runs += 1;
                     }
-                } else if origin == Origin::Live && source.next_sequence != 0 && last >= source.next_sequence
-                {
-                    self.gaps.set(self.gaps.get() + last - source.next_sequence + 1);
-                    source.lost_up_to = last;
-                    source.next_sequence = last + 1;
+                } else if origin == Origin::Live {
+                    self.heartbeats.set(self.heartbeats.get() + 1);
+                    if source.next_sequence != 0 && last >= source.next_sequence {
+                        self.gaps.set(self.gaps.get() + last - source.next_sequence + 1);
+                        source.lost_up_to = last;
+                        source.next_sequence = last + 1;
+                    }
                 }
             }
             wire::Kind::Snapshot => {
@@ -521,6 +526,7 @@ mod tests {
             dropped: Cell::new(0),
             gaps: Cell::new(0),
             conflated: Cell::new(0),
+            heartbeats: Cell::new(0),
             track_keys: false,
         }
     }
