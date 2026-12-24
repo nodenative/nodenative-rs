@@ -947,6 +947,17 @@ fn config_errors() {
         "{}",
         config_error(&taken)
     );
+    // The port of another subscriber: Linux and Windows would let a second one take it with SO_REUSEADDR, and only one
+    // gets the datagrams. It is for a multicast group only.
+    let mut first = engine(&subscribing("127.0.0.1:0", 1, ""));
+    let port = first.with_node("in", |node: &UdpSubscriber| node.port()).unwrap();
+    assert!(
+        config_error(&subscribing(&format!("127.0.0.1:{port}"), 1, ""))
+            .starts_with(&format!("node in, pre_start_publish: can't receive on 127.0.0.1:{port}: bind: ")),
+        "{}",
+        config_error(&subscribing(&format!("127.0.0.1:{port}"), 1, ""))
+    );
+    first.stop().unwrap();
     let in_use = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = in_use.local_addr().unwrap().port();
     let params = format!("address: '127.0.0.1:9', messages: [Quotes], recovery: '127.0.0.1:{port}'");

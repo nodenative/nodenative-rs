@@ -459,7 +459,10 @@ fn acknowledgements_in_batches() {
 #[test]
 fn large_messages_in_parts() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut a, mut b) = pair("levels: 16384", 16384, (SERVER, ""), (CLIENT, ""));
+    // Buffers that hold a book: once the congestion window is open, it goes at once. Windows lost datagrams of it with
+    // the buffers of the system.
+    let buffers = (", sendBuffer: 1048576", ", receiveBuffer: 1048576");
+    let (mut a, mut b) = pair("levels: 16384", 16384, (SERVER, buffers.0), (CLIENT, buffers.1));
     wait_connected(&mut a, &mut b);
     // 10 quotes and a book of 128 KB at a time: what waits for the congestion window stays below 1 MiB
     for round in 1..=10 {
@@ -647,7 +650,7 @@ fn column(config: &str, line: usize, text: &str) -> usize {
 fn config_errors() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Paths without the folder of the certificates, where the config is
-    let folder = format!("{}/", certificates().display());
+    let folder = format!("{}{}", certificates().display(), std::path::MAIN_SEPARATOR);
     let error = |config: &str| try_engine(config).expect_err("an error").replace(&folder, "");
     let node = |node_type: &str, name: &str, params: &str| {
         format!(
