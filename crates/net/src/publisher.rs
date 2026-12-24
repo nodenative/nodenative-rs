@@ -20,7 +20,7 @@ use tracing::{info, warn};
 use crate::params::{
     address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
-use crate::stream::{Changes, Feed, Latest, Stream};
+use crate::stream::{Changes, Feed, Latest, PART, Snapshot, Stream};
 use crate::{tls, wire};
 
 /// How often new and closed connections are checked
@@ -55,6 +55,8 @@ struct Params {
     conflate: bool,
     #[serde(default = "default_conflate_after")]
     conflate_after: usize,
+    #[serde(default)]
+    snapshot: bool,
 }
 
 fn default_capacity() -> usize {
@@ -93,6 +95,10 @@ fn five_seconds() -> Duration {
 /// for gets no more messages: the publisher notes which names and symbols changed. Once the subscriber has taken all
 /// but a quarter of `conflateAfter`, it gets the latest message of each, with the flag
 /// [`CONFLATED`](crate::wire::CONFLATED), then every message again. `conflations()` counts the times.
+///
+/// With `snapshot` (or `conflate`), a subscriber that asks for the latest values when it connects (its `snapshot`) gets
+/// the latest message of each name and symbol, with the flag, in parts of 64 KiB: the next one once it has taken the
+/// last, so that the other subscribers never wait for a whole snapshot. `snapshots()` counts those sent.
 pub struct TcpPublisher {
     name: String,
     address: SocketAddr,
@@ -101,6 +107,8 @@ pub struct TcpPublisher {
     max_client_buffer: usize,
     /// With `conflate`: `conflateAfter`
     conflate_after: Option<usize>,
+    /// With `conflate` or `snapshot`: the latest message of each name and symbol is kept
+    keep_latest: bool,
     tls: Option<Arc<ServerConfig>>,
     handshake_timeout: Duration,
     ring: NodeRing,
@@ -112,11 +120,12 @@ pub struct TcpPublisher {
     slow_clients: Cell<u64>,
     refused_clients: Cell<u64>,
     conflations: Cell<u64>,
+    snapshots: Cell<u64>,
 }
 
 struct Running {
     feed: Feed,
-    /// With `conflate`
+    /// With `conflate` or `snapshot`
     latest: Option<Latest>,
     listener: TcpListener,
     clients: Vec<Client>,
@@ -138,6 +147,10 @@ struct Client {
     /// `conflateAfter` bytes behind: gets the latest values of `changes` when it catches up
     conflating: bool,
     changes: Changes,
+    /// The start of a frame the subscriber sends
+    received: Vec<u8>,
+    /// The latest values it asked for, the parts not sent yet
+    snapshot: Option<Snapshot>,
 }
 
 impl Node for TcpPublisher {
@@ -154,6 +167,7 @@ impl Node for TcpPublisher {
             handshake_timeout,
             conflate,
             conflate_after,
+            snapshot,
             ..
         } = params.to()?;
         if conflate && conflate_after >= max_client_buffer {
@@ -182,6 +196,7 @@ impl Node for TcpPublisher {
             heartbeat,
             max_client_buffer,
             conflate_after: conflate.then_some(conflate_after),
+            keep_latest: conflate || snapshot,
             tls,
             handshake_timeout,
             ring,
@@ -193,6 +208,7 @@ impl Node for TcpPublisher {
             slow_clients: Cell::new(0),
             refused_clients: Cell::new(0),
             conflations: Cell::new(0),
+            snapshots: Cell::new(0),
         })
     }
 
@@ -204,7 +220,7 @@ impl Node for TcpPublisher {
         self.port.set(listener.local_addr()?.port());
         let now = Instant::now();
         *self.running.borrow_mut() = Some(Running {
-            latest: self.conflate_after.map(|_| Latest::new(feed.messages.len())),
+            latest: self.keep_latest.then(|| Latest::new(feed.messages.len())),
             feed,
             listener,
             clients: Vec::new(),
@@ -260,6 +276,35 @@ impl TcpPublisher {
         self.conflations.get()
     }
 
+    /// With `snapshot` or `conflate`: snapshots sent whole to the subscribers that asked for them
+    pub fn snapshots(&self) -> u64 {
+        self.snapshots.get()
+    }
+
+    /// For the benches: encodes the snapshot into a stream of its own, on the node's thread, in parts of `part` bytes
+    /// (`usize::MAX`: at once), each cleared before the next. Returns its bytes, and the nanoseconds of each part. None
+    /// before the start, or without `snapshot` or `conflate`.
+    #[doc(hidden)]
+    pub fn time_snapshot(&self, part: usize) -> Option<(usize, Vec<u64>)> {
+        let mut running = self.running.borrow_mut();
+        let Running { feed, latest, .. } = running.as_mut()?;
+        let latest = latest.as_ref()?;
+        let mut stream = Stream::new(feed.messages.len(), 0, &self.name, 0);
+        stream.out.clear();
+        let mut snapshot = Snapshot::new(feed.sequence);
+        let mut names = feed.names(self.symbols.as_deref());
+        let mut times = Vec::new();
+        loop {
+            let start = Instant::now();
+            let done = latest.encode_part(&mut stream, &mut snapshot, part, &mut names);
+            times.push(start.elapsed().as_nanos() as u64);
+            stream.out.clear();
+            if done {
+                return Some((snapshot.bytes, times));
+            }
+        }
+    }
+
     /// One turn of its thread: the messages of the ring into the buffers of the subscribers, the buffers into the
     /// sockets. Then the clock: every millisecond the new and closed connections, and a heartbeat when nothing was sent
     /// for `heartbeat`. What they add goes at the next step, which comes at once: the step is busy.
@@ -289,7 +334,7 @@ impl TcpPublisher {
         if now >= running.next_check {
             running.next_check = now + CHECK;
             busy |= self.accept(running);
-            busy |= self.check_closed(running);
+            busy |= self.receive(running);
             busy |= self.check_handshakes(running, now);
             if now.duration_since(running.last_send) >= self.heartbeat {
                 for client in running.clients.iter_mut().filter(|client| !client.conflating) {
@@ -311,7 +356,13 @@ impl TcpPublisher {
         let mut at = 0;
         while at < clients.len() {
             let client = &mut clients[at];
-            let error = match client.handshake(&self.name).and_then(|()| client.write()) {
+            let handshake = client.handshake(&self.name);
+            if handshake.is_ok()
+                && let Some(latest) = latest
+            {
+                sent |= self.send_snapshot(client, latest, feed);
+            }
+            let error = match handshake.and_then(|()| client.write()) {
                 Ok(count) => {
                     sent |= count != 0;
                     if let (Some(latest), Some(after)) = (latest.as_ref(), self.conflate_after) {
@@ -355,17 +406,37 @@ impl TcpPublisher {
         if pending > after / 4 {
             return false;
         }
-        let symbols = self.symbols.as_deref();
-        let Feed { messages, sequence, symbol: buffer, .. } = feed;
+        let sequence = feed.sequence;
         let keys = client.changes.drain();
-        let count = latest.encode(&mut client.frames, keys, messages, symbols, buffer, *sequence);
+        let count =
+            latest.encode(&mut client.frames, keys, &mut feed.names(self.symbols.as_deref()), sequence);
         info!(
             "tcp publisher {}: subscriber {} caught up: {count} latest values, then from message {}",
             self.name,
             client.peer,
-            *sequence + 1
+            sequence + 1
         );
         client.conflating = false;
+        true
+    }
+
+    /// The next part of the snapshot a subscriber asked for, once it has taken all but a part: the live messages of the
+    /// other subscribers never wait for a whole snapshot. Not during its TLS handshake, nor while it conflates. Returns
+    /// whether it appended a part.
+    fn send_snapshot(&self, client: &mut Client, latest: &Latest, feed: &mut Feed) -> bool {
+        if client.conflating || client.frames.out.len() - client.sent >= PART || client.handshaking() {
+            return false;
+        }
+        let Some(snapshot) = &mut client.snapshot else { return false };
+        if !latest.encode_part(&mut client.frames, snapshot, PART, &mut feed.names(self.symbols.as_deref())) {
+            return true;
+        }
+        info!(
+            "tcp publisher {}: subscriber {}: {} latest values sent, {} bytes, up to message {}",
+            self.name, client.peer, snapshot.values, snapshot.bytes, snapshot.up_to
+        );
+        self.snapshots.set(self.snapshots.get() + 1);
+        client.snapshot = None;
         true
     }
 
@@ -407,31 +478,71 @@ impl TcpPublisher {
                 accepted: Instant::now(),
                 conflating: false,
                 changes: Changes::default(),
+                received: Vec::new(),
+                snapshot: None,
             });
             self.clients.set(running.clients.len());
         }
     }
 
-    /// Subscribers send nothing: a socket that reads is closed
-    fn check_closed(&self, running: &mut Running) -> bool {
+    /// Subscribers send Snapshot frames, or nothing: reads them, and finds the connections they closed. Returns
+    /// whether it found any of them.
+    fn receive(&self, running: &mut Running) -> bool {
+        let Running { feed, latest, clients, .. } = running;
         let mut any = false;
         let mut at = 0;
-        while at < running.clients.len() {
-            let client = &mut running.clients[at];
-            match client.read() {
-                Ok(true) => {
-                    self.drop_client(&mut running.clients, at, "closed by the subscriber");
+        while at < clients.len() {
+            let client = &mut clients[at];
+            let why = match client.read() {
+                Ok(true) => Some("closed by the subscriber".to_string()),
+                Err(e) => Some(self.failure(client, &e)),
+                Ok(false) => match self.requests(client, latest.is_some(), feed.sequence) {
+                    Ok(asked) => {
+                        any |= asked;
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+            };
+            match why {
+                Some(why) => {
+                    self.drop_client(clients, at, &why);
                     any = true;
                 }
-                Err(e) => {
-                    let why = self.failure(client, &e);
-                    self.drop_client(&mut running.clients, at, &why);
-                    any = true;
-                }
-                Ok(false) => at += 1,
+                None => at += 1,
             }
         }
         any
+    }
+
+    /// The whole frames a subscriber sent: each a Snapshot, which asks for the latest values up to the message
+    /// `sequence`; a second one while a snapshot goes on asks for the same. Anything else is wrong data. Returns
+    /// whether it asked.
+    fn requests(&self, client: &mut Client, kept: bool, sequence: u64) -> Result<bool, String> {
+        let wrong = |what: String| format!("wrong data from the subscriber: {what}");
+        let mut offset = 0;
+        let mut asked = false;
+        while let Some(frame) = wire::read_frame(&client.received, &mut offset).map_err(|e| wrong(e.0))? {
+            if frame.kind != wire::Kind::Snapshot {
+                return Err(wrong(format!("a {:?} frame", frame.kind)));
+            }
+            asked = true;
+            if !kept {
+                warn!(
+                    "tcp publisher {}: subscriber {} asks for the latest values: none kept (snapshot: true or \
+                     conflate: true)",
+                    self.name, client.peer
+                );
+            } else if client.snapshot.is_none() {
+                client.snapshot = Some(Snapshot::new(sequence));
+            }
+        }
+        client.received.drain(..offset);
+        if client.received.len() >= size_of::<wire::Header>() {
+            // A whole header, and not a whole frame: a Snapshot is only a header
+            return Err(wrong("a frame larger than a Snapshot".into()));
+        }
+        Ok(asked)
     }
 
     /// Disconnects the subscribers whose TLS handshake didn't end in time
@@ -516,7 +627,7 @@ impl Client {
         if !tls.is_handshaking() {
             return Ok(());
         }
-        if receive_tls(tls, &mut self.stream)? {
+        if receive_tls(tls, &mut self.stream, &mut self.received)? {
             return Err(ErrorKind::UnexpectedEof.into());
         }
         send_tls(tls, &mut self.stream)?;
@@ -527,17 +638,21 @@ impl Client {
         Ok(())
     }
 
-    /// Subscribers send nothing, except for TLS: whether the subscriber closed the connection
+    /// Reads what the subscriber sent into `received`: Snapshot frames, or nothing. Returns whether it closed the
+    /// connection.
     fn read(&mut self) -> std::io::Result<bool> {
         if let Some(tls) = &mut self.tls {
-            return receive_tls(tls, &mut self.stream);
+            return receive_tls(tls, &mut self.stream, &mut self.received);
         }
         let mut scratch = [0; 256];
-        match self.stream.read(&mut scratch) {
-            Ok(0) => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => Ok(false),
-            Err(e) => Err(e),
+        loop {
+            match self.stream.read(&mut scratch) {
+                Ok(0) => return Ok(true),
+                Ok(count) => self.received.extend_from_slice(&scratch[..count]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
         }
     }
 
@@ -560,8 +675,12 @@ fn send_tls(tls: &mut ServerConnection, stream: &mut TcpStream) -> std::io::Resu
     Ok(true)
 }
 
-/// Reads what the socket has for TLS, and drops what the subscriber sends in it. Returns whether it closed.
-fn receive_tls(tls: &mut ServerConnection, stream: &mut TcpStream) -> std::io::Result<bool> {
+/// Reads what the socket has for TLS, and what the subscriber sends in it into `received`. Returns whether it closed.
+fn receive_tls(
+    tls: &mut ServerConnection,
+    stream: &mut TcpStream,
+    received: &mut Vec<u8>,
+) -> std::io::Result<bool> {
     loop {
         match tls.read_tls(stream) {
             Ok(0) => return Ok(true),
@@ -578,7 +697,7 @@ fn receive_tls(tls: &mut ServerConnection, stream: &mut TcpStream) -> std::io::R
         loop {
             match tls.reader().read(&mut scratch) {
                 Ok(0) => return Ok(true), // close_notify
-                Ok(_) => {}
+                Ok(count) => received.extend_from_slice(&scratch[..count]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             }

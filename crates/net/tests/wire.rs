@@ -5,7 +5,7 @@ use std::mem::offset_of;
 use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo};
 use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, WireError};
 
-/// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d
+/// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d; the Snapshot at d9aa34a
 const CPP: &str = "
 hello 300000000100000000000000000000004e4e57570100040008070605040302012a230000000000006665656400000000
 name 4000000002000000000000000000000003000000020000008392b372f45de1f128000000020000000800000005000700426f6f6b736d642e426f6f6b00000000
@@ -13,6 +13,7 @@ symbol 480000000300000000000000000000000c000000000000008392b372f45de1f1020000002
 message 3800000004000100e80300000000000003000000180000000c00000000000000070000000000000008000000000000000900000000000000
 message-no-symbol 2800000004000000e9030000000000000300000004000000ffffffffffffffff0700000000000000
 heartbeat 18000000050000000000000000000000e903000000000000
+snapshot 10000000060000000000000000000000
 ";
 
 fn cpp(what: &str) -> Vec<u8> {
@@ -71,11 +72,14 @@ fn the_same_bytes_as_cpp() {
     out.clear();
     wire::append_heartbeat(&mut out, 1001, 0);
     assert_eq!(out, cpp("heartbeat"));
+    out.clear();
+    wire::append_snapshot(&mut out);
+    assert_eq!(out, cpp("snapshot"));
 }
 
 #[test]
 fn reads_what_cpp_writes() {
-    let data: Vec<u8> = ["hello", "name", "symbol", "message", "message-no-symbol", "heartbeat"]
+    let data: Vec<u8> = ["hello", "name", "symbol", "message", "message-no-symbol", "heartbeat", "snapshot"]
         .into_iter()
         .flat_map(cpp)
         .collect();
@@ -113,6 +117,8 @@ fn reads_what_cpp_writes() {
 
     let heartbeat = next();
     assert_eq!((heartbeat.kind, heartbeat.heartbeat().unwrap().last_sequence), (Kind::Heartbeat, 1001));
+    let snapshot = next();
+    assert_eq!((snapshot.kind, snapshot.body.len()), (Kind::Snapshot, 0));
     assert_eq!(offset, data.len());
     assert!(wire::read_frame(&data, &mut offset).unwrap().is_none(), "nothing more");
 }
@@ -146,7 +152,7 @@ fn wrong_frames() {
     let mut huge = frame(16, 1);
     huge[..4].copy_from_slice(&((64u32 << 20) + 8).to_le_bytes());
     assert_eq!(error(&huge), "a frame of 67108872 bytes: from 16 to 64 MiB, a multiple of 8");
-    assert_eq!(error(&frame(16, 6)), "a frame of unknown kind 6");
+    assert_eq!(error(&frame(16, 7)), "a frame of unknown kind 7");
     assert_eq!(error(&frame(16, 0)), "a frame of unknown kind 0");
 
     // Bodies that don't hold what their header says
@@ -159,6 +165,7 @@ fn wrong_frames() {
             Kind::Symbol => frame.symbol().map(drop),
             Kind::Message => frame.message().map(drop),
             Kind::Heartbeat => frame.heartbeat().map(drop),
+            Kind::Snapshot => Ok(()),
         }
     };
     assert_eq!(body(16, 5).unwrap_err().0, "Heartbeat frame of 16 bytes: too small");

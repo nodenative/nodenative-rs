@@ -35,6 +35,7 @@ nodes:
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
       conflateAfter: 1048576         # optional: with conflate, bytes waiting before it falls behind (1 MiB)
+      snapshot: true                 # optional: keeps the latest values for the subscribers that ask (false)
       symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
       latency: true                  # optional: measures the stage send (see Latency)
       tls: { cert: out.pem, key: out-key.pem }   # optional: TLS, see below
@@ -74,6 +75,28 @@ Conflation gives the latest value of each name and symbol, not the messages betw
 message (orders, trades) needs no conflation, and sees what it lost in `gaps()`. Symbols from 2^24 - 1 on have no latest
 value kept: their messages go as usual, as in C++.
 
+### Snapshot at connect
+
+A subscriber gets the messages published after it connected. With `snapshot` on both nodes, it also gets the latest
+message of every name and symbol published before, so that it starts with a value for each.
+
+1. After each connect, the TcpSubscriber sends a Snapshot frame: the only frame a subscriber sends.
+2. The TcpPublisher answers with the latest values if it keeps them (`snapshot` or `conflate`), with the flag
+   `CONFLATED`, then a Heartbeat with the flag. Without them, it logs a warning, and the subscriber logs one when no
+   snapshot came within 5 seconds.
+3. Live messages keep coming meanwhile: the TcpSubscriber publishes a message only if it is newer than the last one
+   it published of that name and symbol. The newest value wins, whichever way it came, and a symbol never goes back to
+   an older value.
+
+The publisher encodes a snapshot in parts of 64 KiB, the next one when the subscriber has taken all but 64 KiB of what
+was sent: its thread never stops for the whole table, and the live messages of the other subscribers go out between
+two parts ([benchmarks](benchmarks.md#snapshots)). The Heartbeat that ends a snapshot has the number of the last
+message published when the subscriber asked, not when it ended: a message lost after it is a gap.
+
+`snapshots()` of the TcpSubscriber counts the snapshots it received, `snapshots()` of the TcpPublisher those it sent.
+The publisher reads what subscribers send every millisecond, with the new connections: anything but a Snapshot frame
+disconnects the subscriber.
+
 ## TcpSubscriber
 
 ```yaml
@@ -91,6 +114,7 @@ nodes:
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
       latency: { publish: true }       # optional: measures the stage publish (see Latency)
       tls: { ca: out-ca.pem }          # optional: TLS, the authorities of the publisher's certificate, see below
+      snapshot: true                   # optional: the latest values at each connect, see Snapshot at connect (false)
   - type: Strategy
     name: strategy
     thread: net                        # on the thread that publishes Quotes, or behind a Disruptor node
@@ -112,7 +136,8 @@ What it checks:
 
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (a record that is wrong or too large,
 a name without its Name frame, a symbol that is not in the table, a late one) and those lost; `conflated()` the latest
-values received from a publisher with `conflate`; `connected()` and `connections()` give its state.
+values received from a publisher with `conflate` or `snapshot`, and `snapshots()` the snapshots; `connected()` and
+`connections()` give its state.
 
 It counts as connected at the first frame of the publisher, its Hello, which the publisher sends when it accepts the
 connection: from then on, every message it publishes comes. The system makes the TCP connection before the publisher
@@ -277,6 +302,7 @@ engine and back (`crates/net/tests/cpp.rs`).
 | Symbol | a symbol: the publisher's index, its type, version and record, before the first message about it |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
+| Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values; only a header |
 
 Records are as they are in memory (little endian), each frame with a header of 16 bytes, padded to 8 bytes so the
 records stay aligned. A reader refuses a frame with a size that isn't a multiple of 8, under 16 bytes or above 64 MiB,
@@ -301,7 +327,8 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | An announcement goes at once, and encodes the Symbols again | Its Symbols go a datagram at a time, at most one every `announceGap` (10 µs), between the messages; their frames are kept | The messages that come during an announcement don't wait for all of it ([benchmarks](benchmarks.md#messages-during-an-announcement)) |
 | A heartbeat goes to every TCP subscriber, also one that conflates | Not to one that conflates | Its sequence would make the subscriber count the messages it skips as lost |
 | `conflateAfter` at or above `maxClientBuffer` disconnects a subscriber before it conflates | Refused by the config | A conflation that never happens is a mistake in the config |
+| The TcpPublisher reads a subscriber when its socket is readable, and waits for a whole frame | Every millisecond, with the new connections; a frame larger than a header disconnects at once | A Snapshot is only a header: nothing waits for a frame a subscriber shouldn't send |
 
 Not there yet, refused by the config: `fullDisruptorReport`; `recovery` of the UdpPublisher and `recover` of the
-UdpSubscriber; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and `receiveBuffer` of the TCP nodes;
-`snapshot` of the TCP nodes.
+UdpSubscriber, and their `snapshot`; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and
+`receiveBuffer` of the TCP nodes.

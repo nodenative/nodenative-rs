@@ -36,6 +36,9 @@ pub(crate) struct Decoder {
     pub(crate) dropped: Cell<u64>,
     pub(crate) gaps: Cell<u64>,
     pub(crate) conflated: Cell<u64>,
+    /// With `snapshot`: the latest values and the live messages meet, and only a newer message of a name and symbol
+    /// is published
+    track_keys: bool,
 }
 
 struct Started {
@@ -49,7 +52,7 @@ struct Started {
 #[derive(Default)]
 pub(crate) struct Source {
     session: u64,
-    publisher: String,
+    pub(crate) publisher: String,
     /// By the publisher's number
     names: Vec<RemoteName>,
     /// Of the next message, 0 before the first
@@ -60,6 +63,13 @@ pub(crate) struct Source {
     symbol_key: Vec<u64>,
     /// A symbol was refused: said once
     refused_symbol: bool,
+    /// Runs of latest values received, which a Heartbeat with the flag CONFLATED ends
+    pub(crate) latest_runs: u64,
+    /// The latest values are up to this message
+    pub(crate) latest_up_to: u64,
+    /// With `track_keys`: by the publisher's number of a name, then its symbol's index + 1 (0 without symbol), the
+    /// sequence of the last message published
+    last: Vec<Vec<u64>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -96,7 +106,14 @@ impl Decoder {
             dropped: Cell::new(0),
             gaps: Cell::new(0),
             conflated: Cell::new(0),
+            track_keys: false,
         })
+    }
+
+    /// Publishes a message only if it is newer than the last one of its name and symbol: for `snapshot`, whose latest
+    /// values meet the live messages
+    pub(crate) fn track_keys(&mut self) {
+        self.track_keys = true;
     }
 
     /// At the start: the versions and capacities of the dispatchers are known
@@ -193,10 +210,15 @@ impl Decoder {
                 if frame.header.flags & CONFLATED != 0 {
                     // The end of latest values: the messages go on after it
                     source.next_sequence = source.next_sequence.max(last + 1);
+                    source.latest_runs += 1;
+                    source.latest_up_to = source.latest_up_to.max(last);
                 } else if source.next_sequence != 0 && last >= source.next_sequence {
                     self.gaps.set(self.gaps.get() + last - source.next_sequence + 1);
                     source.next_sequence = last + 1;
                 }
+            }
+            wire::Kind::Snapshot => {
+                return Err(WireError("a Snapshot frame, which only subscribers send".into()));
             }
         }
         Ok(())
@@ -260,6 +282,16 @@ impl Decoder {
                 }
             },
         };
+        if self.track_keys {
+            let index = view.message.symbol;
+            if index != wire::NO_SYMBOL && index >= MAX_SYMBOLS {
+                drop(); // beyond the symbols whose last message is kept
+                return Ok(());
+            }
+            if !source.newest(view.message.name_id, index, sequence) {
+                return Ok(()); // we have this message, or a newer one of its name and symbol
+            }
+        }
         let mut locals = self.locals.borrow_mut();
         let Started { info, converted, .. } = &mut locals[at];
         let record = view.record;
@@ -295,6 +327,27 @@ impl Decoder {
             }
         }
         Ok(())
+    }
+}
+
+impl Source {
+    /// Whether a message is newer than the last one published of its name and symbol, which it then is. A name number
+    /// below `MAX_NAMES`, whose Name frame came, and an index below `MAX_SYMBOLS`, or `NO_SYMBOL`.
+    fn newest(&mut self, name: u32, symbol: u64, sequence: u64) -> bool {
+        let slot = if symbol == wire::NO_SYMBOL { 0 } else { symbol as usize + 1 };
+        let name = name as usize;
+        if self.last.len() <= name {
+            self.last.resize_with(name + 1, Vec::new);
+        }
+        let last = &mut self.last[name];
+        if last.len() <= slot {
+            last.resize((slot + 1).max(last.len() * 2), 0);
+        }
+        if sequence <= last[slot] {
+            return false;
+        }
+        last[slot] = sequence;
+        true
     }
 }
 

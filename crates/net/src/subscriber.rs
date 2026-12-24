@@ -2,11 +2,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use nodenative_config::duration;
+use nodenative_core::latency::format_nanos;
 use nodenative_engine::{Node, NodeContext, NodeResult};
 use rustls::ClientConnection;
 use serde::Deserialize;
@@ -22,6 +23,8 @@ use crate::wire;
 
 /// The first size of the buffer of a connection; it doubles for a larger frame
 const BUFFER: usize = 1 << 20;
+/// With `snapshot`: the latest values come within this time, or it says why
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -40,6 +43,8 @@ struct Params {
     reconnect: Duration,
     #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
     timeout: Duration,
+    #[serde(default)]
+    snapshot: bool,
 }
 
 fn five_seconds() -> Duration {
@@ -61,15 +66,21 @@ fn five_seconds() -> Duration {
 /// With `tls`, it speaks TLS, and checks the publisher's certificate: it must be for the host of `connect` (or
 /// `serverName`), within its dates, and signed by one of the authorities of `ca` (or of the system). It counts as
 /// connected at the first frames through TLS.
+///
+/// With `snapshot`, it asks the publisher for the latest message of each name and symbol after each connect, which it
+/// gets after the messages published meanwhile: it publishes a message only if it is newer than the last one of its
+/// name and symbol. `snapshots()` counts those received; without one in 5 seconds, it says why.
 pub struct TcpSubscriber {
     name: String,
     address: SocketAddr,
     tls: Option<ClientTls>,
     reconnect: Duration,
     timeout: Duration,
+    snapshot: bool,
     decoder: Decoder,
     state: RefCell<State>,
     connections: Cell<u64>,
+    snapshots: Cell<u64>,
 }
 
 #[derive(Default)]
@@ -87,6 +98,20 @@ struct Connection {
     buffer: Vec<u64>,
     filled: usize,
     last_receive: Instant,
+    /// With `snapshot`: the latest values asked for
+    request: Request,
+}
+
+/// The request of the latest values on a connection
+enum Request {
+    None,
+    /// What is left to send of its Snapshot frame
+    ToSend(Vec<u8>),
+    /// Sent then, when that many runs of latest values had come
+    Sent {
+        at: Instant,
+        runs: u64,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,8 +139,11 @@ impl Node for TcpSubscriber {
             }
             None => None,
         };
-        let Params { reconnect, timeout, .. } = params.to()?;
-        let decoder = Decoder::new(ctx, &params, "tcp subscriber")?;
+        let Params { reconnect, timeout, snapshot, .. } = params.to()?;
+        let mut decoder = Decoder::new(ctx, &params, "tcp subscriber")?;
+        if snapshot {
+            decoder.track_keys();
+        }
         ctx.poll(Self::step);
         Ok(Self {
             name: info.name.clone(),
@@ -123,9 +151,11 @@ impl Node for TcpSubscriber {
             tls,
             reconnect,
             timeout,
+            snapshot,
             decoder,
             state: RefCell::default(),
             connections: Cell::new(0),
+            snapshots: Cell::new(0),
         })
     }
 
@@ -188,14 +218,20 @@ impl TcpSubscriber {
         self.connections.get()
     }
 
+    /// With `snapshot`: the latest values received after a connect
+    pub fn snapshots(&self) -> u64 {
+        self.snapshots.get()
+    }
+
     /// One turn of its thread: connects when it is time, and publishes the frames that are there
     fn step(&self) -> bool {
         let mut state = self.state.borrow_mut();
+        let state = &mut *state; // its fields borrowed apart
         let now = Instant::now();
         let Some(connection) = &mut state.connection else {
             if state.next_attempt.is_some_and(|at| now >= at) {
                 state.next_attempt = None;
-                self.connect(&mut state);
+                self.connect(state);
                 return true;
             }
             return false;
@@ -206,20 +242,30 @@ impl TcpSubscriber {
                 Ok(true) => {
                     connection.phase = Phase::Opening; // and with TLS the first message of the handshake now
                     connection.last_receive = now;
+                    if self.snapshot {
+                        let mut frame = Vec::new();
+                        wire::append_snapshot(&mut frame);
+                        connection.request = Request::ToSend(frame);
+                    }
                 }
                 Err(e) => {
-                    self.disconnect(&mut state, &e.to_string());
+                    self.disconnect(state, &e.to_string());
                     return true;
                 }
             }
         }
+        if let Err(e) = connection.send_request(now, state.source.latest_runs) {
+            self.disconnect(state, &e.to_string());
+            return true;
+        }
+        self.check_request(connection, &state.source, now);
         let opening = connection.phase == Phase::Opening;
-        match self.receive(&mut state) {
+        match self.receive(state) {
             Received::Nothing => {
                 let connection = state.connection.as_ref().expect("connected");
                 if now.duration_since(connection.last_receive) > self.timeout {
                     let why = format!("nothing received for {:?}", self.timeout);
-                    self.disconnect(&mut state, &why);
+                    self.disconnect(state, &why);
                     return true;
                 }
                 false
@@ -241,9 +287,35 @@ impl TcpSubscriber {
                     Phase::Opening if connection.tls.is_some() => format!("TLS handshake failed: {why}"),
                     _ => why,
                 };
-                self.disconnect(&mut state, &why);
+                self.disconnect(state, &why);
                 true
             }
+        }
+    }
+
+    /// Whether the latest values asked for came: a run of them ended since the request. Says why after
+    /// `SNAPSHOT_TIMEOUT` without them.
+    fn check_request(&self, connection: &mut Connection, source: &Source, now: Instant) {
+        match connection.request {
+            Request::Sent { runs, .. } if source.latest_runs != runs => {
+                self.snapshots.set(self.snapshots.get() + 1);
+                info!(
+                    "tcp subscriber {}: latest values of publisher {} received, up to message {}",
+                    self.name, source.publisher, source.latest_up_to
+                );
+                connection.request = Request::None;
+            }
+            Request::Sent { at, .. } if now.duration_since(at) > SNAPSHOT_TIMEOUT => {
+                warn!(
+                    "tcp subscriber {}: no latest values from {} after {}: the TcpPublisher keeps them with snapshot \
+                     or conflate",
+                    self.name,
+                    self.address,
+                    format_nanos(SNAPSHOT_TIMEOUT.as_nanos())
+                );
+                connection.request = Request::None;
+            }
+            _ => {}
         }
     }
 
@@ -287,6 +359,7 @@ impl TcpSubscriber {
             buffer: vec![0; BUFFER / 8],
             filled: 0,
             last_receive: Instant::now(),
+            request: Request::None,
         });
     }
 
@@ -361,6 +434,30 @@ impl TcpSubscriber {
         bytes.copy_within(offset..connection.filled, 0);
         connection.filled -= offset;
         Received::Frames(frames)
+    }
+}
+
+impl Connection {
+    /// Sends what is left of the request of the latest values, as much as the socket takes; with TLS, rustls keeps it
+    /// until the handshake ends. Once all of it went, it waits for a run of them that ends after `runs`.
+    fn send_request(&mut self, now: Instant, runs: u64) -> std::io::Result<()> {
+        let Request::ToSend(rest) = &mut self.request else { return Ok(()) };
+        match &mut self.tls {
+            Some(tls) => tls.writer().write_all(rest)?,
+            None => {
+                while !rest.is_empty() {
+                    match (&self.socket).write(rest) {
+                        Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                        Ok(count) => drop(rest.drain(..count)),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+        self.request = Request::Sent { at: now, runs };
+        Ok(())
     }
 }
 

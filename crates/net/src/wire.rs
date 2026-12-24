@@ -12,9 +12,11 @@
 //! | Symbol | a symbol of the publisher's table: its index there and its record |
 //! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
 //! | Heartbeat | the sequence of the last Message, sent when there is nothing else to send |
+//! | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values. Only a header. |
 //!
 //! A Message with the flag [`CONFLATED`] is the latest message of its name and symbol, with the sequence it had: its
-//! sequence is not checked for gaps. A Heartbeat with the flag ends such a run.
+//! sequence is not checked for gaps. A Heartbeat with the flag ends such a run. The answer to a Snapshot is such a run,
+//! in the stream of the connection.
 
 use std::fmt;
 
@@ -43,6 +45,7 @@ pub enum Kind {
     Symbol = 3,
     Message = 4,
     Heartbeat = 5,
+    Snapshot = 6,
 }
 
 impl Kind {
@@ -53,6 +56,7 @@ impl Kind {
             3 => Self::Symbol,
             4 => Self::Message,
             5 => Self::Heartbeat,
+            6 => Self::Snapshot,
             _ => return None,
         })
     }
@@ -233,6 +237,11 @@ pub fn append_message(
 
 pub fn append_heartbeat(out: &mut Vec<u8>, last_sequence: u64, flags: u16) {
     append(out, Kind::Heartbeat, 0, flags, &[bytemuck::bytes_of(&Heartbeat { last_sequence })]);
+}
+
+/// A Snapshot frame: a subscriber asks for the latest values
+pub fn append_snapshot(out: &mut Vec<u8>) {
+    append(out, Kind::Snapshot, 0, 0, &[]);
 }
 
 // Reading

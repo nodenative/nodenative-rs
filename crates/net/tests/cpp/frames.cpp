@@ -53,5 +53,9 @@ int main() {
   out.clear();
   wire::appendHeartbeat(out, 1001);
   print("heartbeat", out);
+
+  out.clear();
+  wire::appendSnapshot(out);
+  print("snapshot", out);
   return 0;
 }

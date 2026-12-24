@@ -1,0 +1,192 @@
+Snapshot of the latest values: encoded at once, or in parts of 64 KiB (crates/net/benches/snapshot.rs, and
+samples/snapshot_benchmark.cpp of nodenative at d9aa34a, built in a clone by its CMake: RelWithDebInfo, -O2 -g).
+Intel Core i9-9980HK, macOS, 2026-12-24 11:50. Rust with the workspace profile (fat LTO, one codegen unit).
+5 runs in turns, Rust then C++, 30 rounds per size each (ROUNDS=30, and `snapshot_benchmark 30`); the copies of
+the two programs ran from <scratch>/. Load 3.4 to 3.9: indicative. The C++ program logs its engine's start and stop.
+
+run 1 rust 11:50  up 7 days, 14:19, 2 users, load averages: 3.89 3.62 4.48
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           56.5        3           19.1           72.9
+10000           1760096          630.7       27           18.9           35.1
+100000         17600096        10890.0      269           19.4           35.5
+run 1 cpp 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+11:50:15.347062 INFO     engine       starting 2 nodes
+11:50:15.347286 INFO     engine       thread feed (libuv)
+11:50:15.347632 INFO     engine       thread io (libuv)
+11:50:15.347755 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:15.348120 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 2048 slots of 40 bytes
+11:50:15.348178 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:15.348438 INFO     engine       started
+11:50:15.349659 INFO     engine       stopping
+11:50:15.349844 INFO     engine       stopped
+1000             176096           55.3        3           18.2           56.9
+11:50:15.365768 INFO     engine       starting 2 nodes
+11:50:15.365768 INFO     engine       thread feed (libuv)
+11:50:15.365824 INFO     engine       thread io (libuv)
+11:50:15.365899 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:15.366721 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 32768 slots of 40 bytes
+11:50:15.366761 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:15.366822 INFO     engine       started
+11:50:15.368376 INFO     engine       stopping
+11:50:15.368598 INFO     engine       stopped
+10000           1760096          754.9       27           16.9           95.9
+11:50:15.432556 INFO     engine       starting 2 nodes
+11:50:15.432557 INFO     engine       thread feed (libuv)
+11:50:15.432649 INFO     engine       thread io (libuv)
+11:50:15.432806 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:15.439421 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 262144 slots of 40 bytes
+11:50:15.439480 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:15.439634 INFO     engine       started
+11:50:15.450108 INFO     engine       stopping
+11:50:15.450422 INFO     engine       stopped
+100000         17600096         9706.2      269           20.5           50.7
+run 2 rust 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           55.0        3           19.0           53.1
+10000           1760096          592.4       27           18.4           54.8
+100000         17600096        11450.0      269           19.1           24.3
+run 2 cpp 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+11:50:16.667748 INFO     engine       starting 2 nodes
+11:50:16.667750 INFO     engine       thread feed (libuv)
+11:50:16.667873 INFO     engine       thread io (libuv)
+11:50:16.668059 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:16.668225 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 2048 slots of 40 bytes
+11:50:16.668289 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:16.668477 INFO     engine       started
+11:50:16.669782 INFO     engine       stopping
+11:50:16.670010 INFO     engine       stopped
+1000             176096           63.3        3           20.2           37.9
+11:50:16.685617 INFO     engine       starting 2 nodes
+11:50:16.685618 INFO     engine       thread feed (libuv)
+11:50:16.685698 INFO     engine       thread io (libuv)
+11:50:16.685853 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:16.686839 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 32768 slots of 40 bytes
+11:50:16.686892 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:16.686984 INFO     engine       started
+11:50:16.688541 INFO     engine       stopping
+11:50:16.688790 INFO     engine       stopped
+10000           1760096          855.7       27           19.2          104.0
+11:50:16.753048 INFO     engine       starting 2 nodes
+11:50:16.753049 INFO     engine       thread feed (libuv)
+11:50:16.753139 INFO     engine       thread io (libuv)
+11:50:16.753274 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:16.759677 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 262144 slots of 40 bytes
+11:50:16.759738 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:16.759865 INFO     engine       started
+11:50:16.769658 INFO     engine       stopping
+11:50:16.770116 INFO     engine       stopped
+100000         17600096         9677.0      269           20.5           52.1
+run 3 rust 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           56.1        3           19.1          109.0
+10000           1760096          599.5       27           18.8           31.9
+100000         17600096        11139.2      269           19.4           26.3
+run 3 cpp 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+11:50:18.011371 INFO     engine       starting 2 nodes
+11:50:18.011373 INFO     engine       thread feed (libuv)
+11:50:18.011479 INFO     engine       thread io (libuv)
+11:50:18.011653 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:18.011817 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 2048 slots of 40 bytes
+11:50:18.011877 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:18.011989 INFO     engine       started
+11:50:18.013301 INFO     engine       stopping
+11:50:18.013527 INFO     engine       stopped
+1000             176096           61.5        3           19.7           45.2
+11:50:18.028312 INFO     engine       starting 2 nodes
+11:50:18.028312 INFO     engine       thread feed (libuv)
+11:50:18.028441 INFO     engine       thread io (libuv)
+11:50:18.028556 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:18.029424 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 32768 slots of 40 bytes
+11:50:18.029485 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:18.029588 INFO     engine       started
+11:50:18.031119 INFO     engine       stopping
+11:50:18.031628 INFO     engine       stopped
+10000           1760096          868.1       27           19.3          112.1
+11:50:18.099573 INFO     engine       starting 2 nodes
+11:50:18.099574 INFO     engine       thread feed (libuv)
+11:50:18.099660 INFO     engine       thread io (libuv)
+11:50:18.099755 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:18.106143 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 262144 slots of 40 bytes
+11:50:18.106204 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:18.106298 INFO     engine       started
+11:50:18.116230 INFO     engine       stopping
+11:50:18.116652 INFO     engine       stopped
+100000         17600096         9614.7      269           20.5           51.1
+run 4 rust 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           73.6        3           23.0          142.8
+10000           1760096          606.6       27           18.9           34.0
+100000         17600096        12283.4      269           19.4           29.0
+run 4 cpp 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+11:50:19.359335 INFO     engine       starting 2 nodes
+11:50:19.359338 INFO     engine       thread feed (libuv)
+11:50:19.359454 INFO     engine       thread io (libuv)
+11:50:19.359573 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:19.359720 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 2048 slots of 40 bytes
+11:50:19.359773 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:19.359841 INFO     engine       started
+11:50:19.360904 INFO     engine       stopping
+11:50:19.361176 INFO     engine       stopped
+1000             176096           52.9        3           16.9           66.6
+11:50:19.377450 INFO     engine       starting 2 nodes
+11:50:19.377450 INFO     engine       thread feed (libuv)
+11:50:19.377615 INFO     engine       thread io (libuv)
+11:50:19.377962 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:19.379122 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 32768 slots of 40 bytes
+11:50:19.379176 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:19.379312 INFO     engine       started
+11:50:19.380922 INFO     engine       stopping
+11:50:19.381290 INFO     engine       stopped
+10000           1760096          897.7       27           19.7          110.4
+11:50:19.458913 INFO     engine       starting 2 nodes
+11:50:19.458915 INFO     engine       thread feed (libuv)
+11:50:19.459007 INFO     engine       thread io (libuv)
+11:50:19.459142 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:19.466727 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 262144 slots of 40 bytes
+11:50:19.466801 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:19.466958 INFO     engine       started
+11:50:19.478846 INFO     engine       stopping
+11:50:19.479055 INFO     engine       stopped
+100000         17600096         9874.0      269           20.5           52.1
+run 5 rust 11:50  up 7 days, 14:19, 2 users, load averages: 3.66 3.58 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           55.9        3           19.0          108.5
+10000           1760096          597.3       27           18.3           46.8
+100000         17600096        11127.7      269           19.4           29.6
+run 5 cpp 11:50  up 7 days, 14:19, 2 users, load averages: 3.44 3.53 4.43
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+11:50:20.692725 INFO     engine       starting 2 nodes
+11:50:20.692727 INFO     engine       thread feed (libuv)
+11:50:20.692841 INFO     engine       thread io (libuv)
+11:50:20.693029 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:20.693209 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 2048 slots of 40 bytes
+11:50:20.693269 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:20.693405 INFO     engine       started
+11:50:20.694701 INFO     engine       stopping
+11:50:20.694907 INFO     engine       stopped
+1000             176096           63.6        3           20.6           52.0
+11:50:20.710614 INFO     engine       starting 2 nodes
+11:50:20.710614 INFO     engine       thread feed (libuv)
+11:50:20.710684 INFO     engine       thread io (libuv)
+11:50:20.710811 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:20.711747 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 32768 slots of 40 bytes
+11:50:20.711803 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:20.711898 INFO     engine       started
+11:50:20.713456 INFO     engine       stopping
+11:50:20.713689 INFO     engine       stopped
+10000           1760096          742.5       27           16.5          101.6
+11:50:20.778051 INFO     engine       starting 2 nodes
+11:50:20.778051 INFO     engine       thread feed (libuv)
+11:50:20.778143 INFO     engine       thread io (libuv)
+11:50:20.778249 INFO     engine       message Quotes (bench.Quote v1): published by feed; subscribed by out
+11:50:20.784501 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv), 262144 slots of 40 bytes
+11:50:20.784569 INFO     out          tcp publisher out (127.0.0.1:0): messages Quotes; symbols main; thread io (libuv)
+11:50:20.784708 INFO     engine       started
+11:50:20.794807 INFO     engine       stopping
+11:50:20.795167 INFO     engine       stopped
+100000         17600096         9983.5      269           20.5           48.7
+end 11:50  up 7 days, 14:19, 2 users, load averages: 3.44 3.53 4.43
