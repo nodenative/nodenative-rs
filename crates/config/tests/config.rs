@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use nodenative_config::{Interpolation, Kind, Value, duration, load, parse_json, parse_yaml, scalar};
@@ -197,6 +198,7 @@ fn enums_and_paths() {
     assert!(error.starts_with("a.yaml:1:2: unknown variant `slow`"), "{error}");
 
     let config = parse_yaml("a: ref/x.csv\nb: /tmp/x.csv", "conf/a.yaml").unwrap();
-    assert_eq!(config.get("a").unwrap().path().unwrap().to_str(), Some("conf/ref/x.csv"));
-    assert_eq!(config.get("b").unwrap().path().unwrap().to_str(), Some("/tmp/x.csv"));
+    // In the folder of the config, joined with the separator of the system: `conf\ref/x.csv` on Windows
+    assert_eq!(config.get("a").unwrap().path().unwrap(), Path::new("conf").join("ref/x.csv"));
+    assert_eq!(config.get("b").unwrap().path().unwrap(), Path::new("/tmp/x.csv"));
 }
