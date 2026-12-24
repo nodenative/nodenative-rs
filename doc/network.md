@@ -224,6 +224,12 @@ all. With `symbols` on both sides, the symbols go with the messages, and each pr
   ([symbols](symbols.md#filling-the-levels)), and keeps its arrays. One of another version is converted: fields
   that its version doesn't have are 0, those that it has in addition are dropped, arrays are cut to the capacities of
   the table. It publishes each message with the ID of its symbol in its own table.
+- A symbol goes with the bytes of its struct that the publisher's table [filled](symbols.md#filling-the-levels): a
+  feed that adds a symbol by its name sends its name only, and the subscriber fills no more. When a node of the
+  publisher fills more of it, the Symbol frame goes again before the next message of the symbol, on each connection;
+  the UdpPublisher also puts it in its next announcement. The subscriber fills the rest in its own table, once.
+- A symbol sent whole costs the publisher nothing more per message; one sent partly filled costs a hash lookup and a load
+  of its filled bytes, until it is sent whole. Older publishers send 0 there, which means all of it.
 
 What it refuses, and then drops the messages about that symbol: a symbol of another type, a record whose arrays go past
 its end, or one that doesn't fit in a full table. The first refusal of a connection is logged as an error. A message
@@ -300,7 +306,7 @@ engine and back (`crates/net/tests/cpp.rs`).
 |---|---|
 | Hello | the session (random, new at each start) and the publisher's name: first on a connection, and in each UDP announcement |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
-| Symbol | a symbol: the publisher's index, its type, version and record, before the first message about it |
+| Symbol | a symbol: the publisher's index, its type, version and record, and the bytes of its struct that are filled (0: all), before the first message about it, and again when more is filled |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values; only a header |
@@ -325,7 +331,7 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | The log of a handshake names the peer's certificate (`CN=...`) | It says whether there is one | rustls doesn't parse the names of certificates |
 | Linux: a batch of datagrams in one `sendmmsg()` or `recvmmsg()` | One call per datagram, as C++ on macOS | Later, with a measure on Linux |
 | `sendError()`: an `errno`, 0 for none | `send_error()`: `Option<i32>` | |
-| An announcement goes at once, and encodes the Symbols again | Its Symbols go a datagram at a time, at most one every `announceGap` (10 µs), between the messages; their frames are kept | The messages that come during an announcement don't wait for all of it ([benchmarks](benchmarks.md#messages-during-an-announcement)) |
+| An announcement goes at once, and encodes the Symbols again | Its Symbols go a datagram at a time, at most one every `announceGap` (10 µs), between the messages; their frames are kept, and the frame of a symbol filled more is encoded again in its place | The messages that come during an announcement don't wait for all of it ([benchmarks](benchmarks.md#messages-during-an-announcement)) |
 | A heartbeat goes to every TCP subscriber, also one that conflates | Not to one that conflates | Its sequence would make the subscriber count the messages it skips as lost |
 | `conflateAfter` at or above `maxClientBuffer` disconnects a subscriber before it conflates | Refused by the config | A conflation that never happens is a mistake in the config |
 | The TcpPublisher reads a subscriber when its socket is readable, and waits for a whole frame | Every millisecond, with the new connections; a frame larger than a header disconnects at once | A Snapshot is only a header: nothing waits for a frame a subscriber shouldn't send |

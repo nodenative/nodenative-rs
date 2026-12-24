@@ -1,0 +1,214 @@
+# Before (symbol-fill 746542a, with the send bench of symbol-fill-net) and after (symbol-fill-net), in turns, the order
+# swapped each round, 8 rounds, 2026-12-24 15:30 to 15:43, each round started at a 1-minute load under 3 (the load
+# column): send (tcp-burst, tcp-burst-symbols, ns per message) and announce (µs), default builds and builds with every
+# function aligned to 64 (-a64; RUSTFLAGS="-C llvm-args=-align-all-functions=6"); relay CASE=symbols (µs), aligned only
+build	round	load	bench	columns of the bench
+before	1	2.83	send	tcp-burst: 5000000 messages of 1000 symbols	42.60
+before	1	2.83	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	43.68
+before	1	2.83	announce	case	fastest	median	p99	ns per symbol
+before	1	2.83	announce	an announcement of 10000 known symbols	1398.2	1499.0	2687.0	149.9
+after	1	2.83	send	tcp-burst: 5000000 messages of 1000 symbols	39.04
+after	1	2.83	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	38.29
+after	1	2.83	announce	case	fastest	median	p99	ns per symbol
+after	1	2.83	announce	an announcement of 10000 known symbols	1410.6	1492.1	2716.2	149.2
+before-a64	1	2.83	send	tcp-burst: 5000000 messages of 1000 symbols	45.63
+before-a64	1	2.83	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	47.99
+before-a64	1	2.83	announce	case	fastest	median	p99	ns per symbol
+before-a64	1	2.83	announce	an announcement of 10000 known symbols	1386.9	1523.7	2839.8	152.4
+before-a64	1	2.83	relay	rust	symbols	1	12.5	20.5	94.9
+before-a64	1	2.83	relay	rust	symbols	2	12.6	21.0	96.4
+before-a64	1	2.83	relay	rust	symbols	3	12.4	21.5	104.7
+before-a64	1	2.83	relay	rust	symbols	4	12.6	21.4	109.5
+before-a64	1	2.83	relay	rust	symbols	5	12.4	21.5	91.0
+after-a64	1	2.83	send	tcp-burst: 5000000 messages of 1000 symbols	36.83
+after-a64	1	2.83	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	37.37
+after-a64	1	2.83	announce	case	fastest	median	p99	ns per symbol
+after-a64	1	2.83	announce	an announcement of 10000 known symbols	1410.3	1531.1	2896.8	153.1
+after-a64	1	2.83	relay	rust	symbols	1	12.5	21.2	92.0
+after-a64	1	2.83	relay	rust	symbols	2	13.3	22.0	86.0
+after-a64	1	2.83	relay	rust	symbols	3	12.6	20.9	87.5
+after-a64	1	2.83	relay	rust	symbols	4	13.1	21.8	74.0
+after-a64	1	2.83	relay	rust	symbols	5	12.3	21.2	75.0
+after-a64	2	2.76	send	tcp-burst: 5000000 messages of 1000 symbols	35.48
+after-a64	2	2.76	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	36.49
+after-a64	2	2.76	announce	case	fastest	median	p99	ns per symbol
+after-a64	2	2.76	announce	an announcement of 10000 known symbols	1409.0	1499.7	2415.3	150.0
+after-a64	2	2.76	relay	rust	symbols	1	12.6	21.0	92.7
+after-a64	2	2.76	relay	rust	symbols	2	12.3	21.5	99.0
+after-a64	2	2.76	relay	rust	symbols	3	12.6	21.1	90.4
+after-a64	2	2.76	relay	rust	symbols	4	12.5	20.8	91.9
+after-a64	2	2.76	relay	rust	symbols	5	12.6	21.6	90.3
+before-a64	2	2.76	send	tcp-burst: 5000000 messages of 1000 symbols	36.80
+before-a64	2	2.76	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.89
+before-a64	2	2.76	announce	case	fastest	median	p99	ns per symbol
+before-a64	2	2.76	announce	an announcement of 10000 known symbols	1433.0	1538.4	3165.8	153.8
+before-a64	2	2.76	relay	rust	symbols	1	12.4	20.8	90.9
+before-a64	2	2.76	relay	rust	symbols	2	12.6	21.5	89.8
+before-a64	2	2.76	relay	rust	symbols	3	12.9	21.7	91.0
+before-a64	2	2.76	relay	rust	symbols	4	12.8	21.9	82.0
+before-a64	2	2.76	relay	rust	symbols	5	12.5	21.9	96.8
+after	2	2.76	send	tcp-burst: 5000000 messages of 1000 symbols	38.05
+after	2	2.76	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	38.56
+after	2	2.76	announce	case	fastest	median	p99	ns per symbol
+after	2	2.76	announce	an announcement of 10000 known symbols	1418.5	1553.2	2857.2	155.3
+before	2	2.76	send	tcp-burst: 5000000 messages of 1000 symbols	41.58
+before	2	2.76	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.30
+before	2	2.76	announce	case	fastest	median	p99	ns per symbol
+before	2	2.76	announce	an announcement of 10000 known symbols	1397.9	1556.7	2686.1	155.7
+before	3	2.55	send	tcp-burst: 5000000 messages of 1000 symbols	45.40
+before	3	2.55	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	44.39
+before	3	2.55	announce	case	fastest	median	p99	ns per symbol
+before	3	2.55	announce	an announcement of 10000 known symbols	1468.4	1625.1	3747.9	162.5
+after	3	2.55	send	tcp-burst: 5000000 messages of 1000 symbols	42.14
+after	3	2.55	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	44.65
+after	3	2.55	announce	case	fastest	median	p99	ns per symbol
+after	3	2.55	announce	an announcement of 10000 known symbols	1446.5	1675.5	4125.7	167.6
+before-a64	3	2.55	send	tcp-burst: 5000000 messages of 1000 symbols	37.95
+before-a64	3	2.55	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	37.11
+before-a64	3	2.55	announce	case	fastest	median	p99	ns per symbol
+before-a64	3	2.55	announce	an announcement of 10000 known symbols	1410.8	1546.7	2376.9	154.7
+before-a64	3	2.55	relay	rust	symbols	1	12.4	21.0	95.3
+before-a64	3	2.55	relay	rust	symbols	2	12.5	21.2	87.6
+before-a64	3	2.55	relay	rust	symbols	3	12.6	21.4	90.8
+before-a64	3	2.55	relay	rust	symbols	4	12.7	20.8	93.3
+before-a64	3	2.55	relay	rust	symbols	5	12.4	20.9	93.7
+after-a64	3	2.55	send	tcp-burst: 5000000 messages of 1000 symbols	42.13
+after-a64	3	2.55	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.81
+after-a64	3	2.55	announce	case	fastest	median	p99	ns per symbol
+after-a64	3	2.55	announce	an announcement of 10000 known symbols	1419.0	1606.5	3153.3	160.7
+after-a64	3	2.55	relay	rust	symbols	1	12.7	22.1	84.2
+after-a64	3	2.55	relay	rust	symbols	2	12.7	22.2	94.2
+after-a64	3	2.55	relay	rust	symbols	3	12.8	22.2	107.4
+after-a64	3	2.55	relay	rust	symbols	4	12.5	23.3	96.2
+after-a64	3	2.55	relay	rust	symbols	5	12.5	22.5	70.3
+after-a64	4	2.73	send	tcp-burst: 5000000 messages of 1000 symbols	39.04
+after-a64	4	2.73	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	38.18
+after-a64	4	2.73	announce	case	fastest	median	p99	ns per symbol
+after-a64	4	2.73	announce	an announcement of 10000 known symbols	1442.8	1662.6	2981.1	166.3
+after-a64	4	2.73	relay	rust	symbols	1	13.1	22.0	73.6
+after-a64	4	2.73	relay	rust	symbols	2	12.8	22.3	70.6
+after-a64	4	2.73	relay	rust	symbols	3	13.0	22.7	74.2
+after-a64	4	2.73	relay	rust	symbols	4	12.7	22.6	68.3
+after-a64	4	2.73	relay	rust	symbols	5	12.3	21.9	72.9
+before-a64	4	2.73	send	tcp-burst: 5000000 messages of 1000 symbols	38.19
+before-a64	4	2.73	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.78
+before-a64	4	2.73	announce	case	fastest	median	p99	ns per symbol
+before-a64	4	2.73	announce	an announcement of 10000 known symbols	1392.8	1573.5	3388.8	157.4
+before-a64	4	2.73	relay	rust	symbols	1	13.1	22.3	88.4
+before-a64	4	2.73	relay	rust	symbols	2	14.0	29.9	6981.4
+before-a64	4	2.73	relay	rust	symbols	3	24.8	50.7	13731.9
+before-a64	4	2.73	relay	rust	symbols	4	27.4	51.9	15524.2
+before-a64	4	2.73	relay	rust	symbols	5	28.6	52.1	12285.3
+after	4	2.73	send	tcp-burst: 5000000 messages of 1000 symbols	141.48
+after	4	2.73	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	182.46
+after	4	2.73	announce	case	fastest	median	p99	ns per symbol
+after	4	2.73	announce	an announcement of 10000 known symbols	2539.2	3699.7	5220.7	370.0
+before	4	2.73	send	tcp-burst: 5000000 messages of 1000 symbols	74.09
+before	4	2.73	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	66.75
+before	4	2.73	announce	case	fastest	median	p99	ns per symbol
+before	4	2.73	announce	an announcement of 10000 known symbols	2261.1	2678.6	4216.8	267.9
+before	5	2.02	send	tcp-burst: 5000000 messages of 1000 symbols	42.88
+before	5	2.02	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	40.69
+before	5	2.02	announce	case	fastest	median	p99	ns per symbol
+before	5	2.02	announce	an announcement of 10000 known symbols	1402.0	1483.7	3037.0	148.4
+after	5	2.02	send	tcp-burst: 5000000 messages of 1000 symbols	38.83
+after	5	2.02	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	37.73
+after	5	2.02	announce	case	fastest	median	p99	ns per symbol
+after	5	2.02	announce	an announcement of 10000 known symbols	1400.3	1501.1	2086.0	150.1
+before-a64	5	2.02	send	tcp-burst: 5000000 messages of 1000 symbols	36.39
+before-a64	5	2.02	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	44.34
+before-a64	5	2.02	announce	case	fastest	median	p99	ns per symbol
+before-a64	5	2.02	announce	an announcement of 10000 known symbols	1424.2	1526.5	2624.4	152.7
+before-a64	5	2.02	relay	rust	symbols	1	12.4	20.6	94.5
+before-a64	5	2.02	relay	rust	symbols	2	12.5	21.3	90.4
+before-a64	5	2.02	relay	rust	symbols	3	12.4	21.3	95.2
+before-a64	5	2.02	relay	rust	symbols	4	12.4	20.8	86.3
+before-a64	5	2.02	relay	rust	symbols	5	12.5	21.0	87.4
+after-a64	5	2.02	send	tcp-burst: 5000000 messages of 1000 symbols	45.08
+after-a64	5	2.02	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	40.08
+after-a64	5	2.02	announce	case	fastest	median	p99	ns per symbol
+after-a64	5	2.02	announce	an announcement of 10000 known symbols	1416.2	1560.8	2161.0	156.1
+after-a64	5	2.02	relay	rust	symbols	1	12.7	20.8	88.0
+after-a64	5	2.02	relay	rust	symbols	2	12.3	21.2	82.7
+after-a64	5	2.02	relay	rust	symbols	3	12.6	20.6	93.5
+after-a64	5	2.02	relay	rust	symbols	4	12.8	21.8	90.6
+after-a64	5	2.02	relay	rust	symbols	5	12.6	21.9	82.6
+after-a64	6	2.25	send	tcp-burst: 5000000 messages of 1000 symbols	38.82
+after-a64	6	2.25	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	38.55
+after-a64	6	2.25	announce	case	fastest	median	p99	ns per symbol
+after-a64	6	2.25	announce	an announcement of 10000 known symbols	1400.9	1587.2	2217.7	158.7
+after-a64	6	2.25	relay	rust	symbols	1	12.6	22.5	90.4
+after-a64	6	2.25	relay	rust	symbols	2	12.6	22.0	80.9
+after-a64	6	2.25	relay	rust	symbols	3	12.8	21.6	71.6
+after-a64	6	2.25	relay	rust	symbols	4	12.5	21.3	85.8
+after-a64	6	2.25	relay	rust	symbols	5	13.9	23.5	70.3
+before-a64	6	2.25	send	tcp-burst: 5000000 messages of 1000 symbols	39.02
+before-a64	6	2.25	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	48.05
+before-a64	6	2.25	announce	case	fastest	median	p99	ns per symbol
+before-a64	6	2.25	announce	an announcement of 10000 known symbols	1445.2	1587.2	2899.6	158.7
+before-a64	6	2.25	relay	rust	symbols	1	12.4	20.9	77.0
+before-a64	6	2.25	relay	rust	symbols	2	12.4	22.7	71.3
+before-a64	6	2.25	relay	rust	symbols	3	12.6	22.2	84.4
+before-a64	6	2.25	relay	rust	symbols	4	13.0	23.5	71.3
+before-a64	6	2.25	relay	rust	symbols	5	12.8	22.5	71.5
+after	6	2.25	send	tcp-burst: 5000000 messages of 1000 symbols	40.27
+after	6	2.25	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	39.26
+after	6	2.25	announce	case	fastest	median	p99	ns per symbol
+after	6	2.25	announce	an announcement of 10000 known symbols	1436.9	1592.0	2986.4	159.2
+before	6	2.25	send	tcp-burst: 5000000 messages of 1000 symbols	41.61
+before	6	2.25	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.31
+before	6	2.25	announce	case	fastest	median	p99	ns per symbol
+before	6	2.25	announce	an announcement of 10000 known symbols	1427.4	1683.9	2967.0	168.4
+before	7	2.64	send	tcp-burst: 5000000 messages of 1000 symbols	41.31
+before	7	2.64	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.80
+before	7	2.64	announce	case	fastest	median	p99	ns per symbol
+before	7	2.64	announce	an announcement of 10000 known symbols	1408.5	1595.2	2705.9	159.5
+after	7	2.64	send	tcp-burst: 5000000 messages of 1000 symbols	41.23
+after	7	2.64	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	42.24
+after	7	2.64	announce	case	fastest	median	p99	ns per symbol
+after	7	2.64	announce	an announcement of 10000 known symbols	1465.4	1665.1	2571.2	166.5
+before-a64	7	2.64	send	tcp-burst: 5000000 messages of 1000 symbols	42.94
+before-a64	7	2.64	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.77
+before-a64	7	2.64	announce	case	fastest	median	p99	ns per symbol
+before-a64	7	2.64	announce	an announcement of 10000 known symbols	1427.6	1578.3	2040.2	157.8
+before-a64	7	2.64	relay	rust	symbols	1	12.4	22.2	77.0
+before-a64	7	2.64	relay	rust	symbols	2	12.6	21.9	70.6
+before-a64	7	2.64	relay	rust	symbols	3	12.8	22.3	71.0
+before-a64	7	2.64	relay	rust	symbols	4	13.5	22.3	67.0
+before-a64	7	2.64	relay	rust	symbols	5	12.6	23.9	77.5
+after-a64	7	2.64	send	tcp-burst: 5000000 messages of 1000 symbols	39.38
+after-a64	7	2.64	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	39.75
+after-a64	7	2.64	announce	case	fastest	median	p99	ns per symbol
+after-a64	7	2.64	announce	an announcement of 10000 known symbols	1480.9	1598.9	2658.9	159.9
+after-a64	7	2.64	relay	rust	symbols	1	13.2	23.2	84.1
+after-a64	7	2.64	relay	rust	symbols	2	13.5	23.4	80.8
+after-a64	7	2.64	relay	rust	symbols	3	13.5	23.5	78.8
+after-a64	7	2.64	relay	rust	symbols	4	12.6	23.5	72.0
+after-a64	7	2.64	relay	rust	symbols	5	13.2	23.3	74.1
+after-a64	8	2.70	send	tcp-burst: 5000000 messages of 1000 symbols	40.12
+after-a64	8	2.70	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	39.59
+after-a64	8	2.70	announce	case	fastest	median	p99	ns per symbol
+after-a64	8	2.70	announce	an announcement of 10000 known symbols	1502.3	1823.3	2878.3	182.3
+after-a64	8	2.70	relay	rust	symbols	1	13.2	22.6	75.1
+after-a64	8	2.70	relay	rust	symbols	2	12.6	23.3	81.9
+after-a64	8	2.70	relay	rust	symbols	3	14.9	26.6	84.4
+after-a64	8	2.70	relay	rust	symbols	4	14.3	23.7	75.2
+after-a64	8	2.70	relay	rust	symbols	5	13.8	23.7	74.6
+before-a64	8	2.70	send	tcp-burst: 5000000 messages of 1000 symbols	42.05
+before-a64	8	2.70	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	41.51
+before-a64	8	2.70	announce	case	fastest	median	p99	ns per symbol
+before-a64	8	2.70	announce	an announcement of 10000 known symbols	1468.0	1856.5	2357.9	185.7
+before-a64	8	2.70	relay	rust	symbols	1	12.4	22.7	72.8
+before-a64	8	2.70	relay	rust	symbols	2	15.7	26.8	84.0
+before-a64	8	2.70	relay	rust	symbols	3	14.0	24.7	79.8
+before-a64	8	2.70	relay	rust	symbols	4	14.4	25.3	77.0
+before-a64	8	2.70	relay	rust	symbols	5	15.6	28.5	92.6
+after	8	2.70	send	tcp-burst: 5000000 messages of 1000 symbols	67.60
+after	8	2.70	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	55.95
+after	8	2.70	announce	case	fastest	median	p99	ns per symbol
+after	8	2.70	announce	an announcement of 10000 known symbols	1816.3	2003.9	4219.3	200.4
+before	8	2.70	send	tcp-burst: 5000000 messages of 1000 symbols	47.64
+before	8	2.70	send	tcp-burst-symbols: 5000000 messages of 1000 symbols	49.62
+before	8	2.70	announce	case	fastest	median	p99	ns per symbol
+before	8	2.70	announce	an announcement of 10000 known symbols	1771.4	1892.2	5408.3	189.2
+# end load { 3.95 8.36 11.17 }

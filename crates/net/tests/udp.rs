@@ -12,7 +12,7 @@ use nodenative::config::parse_yaml;
 use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes, wire};
 use nodenative::{
     Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
-    message,
+    message, symbol,
 };
 use serde::Deserialize;
 
@@ -37,6 +37,14 @@ struct Level {
 #[message("md.Book", version = 1, arrays(levels: Level))]
 struct BookMsg {
     seq: u64,
+}
+
+/// A symbol of two levels: the feed adds it by its name, the test fills the currency
+#[symbol("test.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u64,
 }
 
 /// The tests share TO_SEND, and ports
@@ -145,6 +153,7 @@ impl Node for RecorderNode {
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry.add_message::<QuoteV2Msg>().unwrap().add_message::<Flex<BookMsg>>().unwrap();
+    registry.add_symbol::<StockSym>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<RecorderNode>("Recorder").unwrap();
     add_nodes(&mut registry).unwrap();
     registry
@@ -284,6 +293,60 @@ fn a_late_subscriber_gets_the_names_and_symbols() {
     b.stop().unwrap();
 }
 
+/// A symbol that the publisher's table fills after it was sent goes again with its next message, and in the next
+/// announcement even without one; a subscriber that starts later gets it filled from the announcements
+#[test]
+fn symbols_filled_later_go_again() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // free once dropped
+    let address = format!("127.0.0.1:{port}");
+    let stocks = |config: String| config.replace("main", "test.Stock");
+    let mut b = engine(&stocks(subscribing(&address, 4, ", symbols: main")));
+    let mut a = engine(&stocks(publishing(&address, "table: true", ", symbols: main, announce: 20ms")));
+    let filled = |engine: &mut Engine| -> Vec<(bool, u64)> {
+        let table = engine.symbol_table::<StockSym>().unwrap();
+        (0..5)
+            .map(|k| {
+                let name = MainSymbol::new(&format!("S{k}")).unwrap();
+                let key = StockSym { h: name, currency: 0 };
+                table.find(&key).map_or((false, 0), |id| (table.filled(id), table.at(id).currency))
+            })
+            .collect()
+    };
+    send_up_to(&mut a, 5, 5);
+    wait_for("the quotes", || counts(&mut b).0 == 5);
+    assert_eq!(filled(&mut b), [(false, 0); 5], "their names only");
+
+    // S1 is filled, then quoted; S3 is filled, and not quoted
+    let table = a.symbol_table::<StockSym>().unwrap();
+    let fill = |k: u64| {
+        table.get_index(&StockSym { h: MainSymbol::new(&format!("S{k}")).unwrap(), currency: 100 + k })
+    };
+    fill(1).unwrap();
+    send_up_to(&mut a, 6, 6);
+    wait_for("the quote", || counts(&mut b).0 == 6);
+    assert_eq!(filled(&mut b)[1], (true, 101));
+    fill(3).unwrap();
+    wait_for("the next announcement", || filled(&mut b)[3] == (true, 103));
+    let expected = [(false, 0), (true, 101), (false, 0), (true, 103), (false, 0)];
+    assert_eq!(filled(&mut b), expected);
+    b.stop().unwrap();
+
+    // Another subscriber on the same port: the frames of the announcements
+    let mut c = engine(&stocks(subscribing(&address, 4, ", symbols: main")));
+    let mut last = 6;
+    wait_for("the quotes", || {
+        last += 1;
+        send_up_to(&mut a, last, last);
+        std::thread::sleep(Duration::from_millis(5));
+        quotes(&mut c).len() >= 5
+    });
+    assert_eq!(filled(&mut c), expected);
+    a.stop().unwrap();
+    c.stop().unwrap();
+}
+
 fn quote(out: &mut Vec<u8>, sequence: u64, seq: u64) {
     let record = QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 0 };
     wire::append_message(out, sequence, 0, seq % 5, bytemuck::bytes_of(&record), 0);
@@ -362,7 +425,7 @@ fn a_symbol_index_keeps_its_symbol_for_the_session() {
         wire::append_hello(&mut out, session, "one", 0);
         wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
         let symbol = MainSymbol::new(name).unwrap();
-        wire::append_symbol(&mut out, 0, MainSymbol::INFO, bytemuck::bytes_of(&symbol));
+        wire::append_symbol(&mut out, 0, MainSymbol::INFO, bytemuck::bytes_of(&symbol), 0);
         let quote = QuoteV2Msg { seq: sequence, bid: 0, ask: 0 };
         wire::append_message(&mut out, sequence, 0, 0, bytemuck::bytes_of(&quote), 0);
         one.send_to(&out, &to).unwrap();

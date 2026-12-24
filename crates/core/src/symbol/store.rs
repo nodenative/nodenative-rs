@@ -467,13 +467,16 @@ impl SymbolStore {
 
     /// The ID of a symbol of the type of the table that comes from another process, added if there is none.
     /// [`check_received`](RecordInfo::check_received) of [`info`](Self::info) accepted `record`: a struct of
-    /// `from_size` bytes, maybe of another version, then its arrays. Fields the table's version doesn't have are dropped,
-    /// those `record` doesn't have are 0 and not filled. The arrays of a new symbol are copied up to the capacities of
+    /// `from_size` bytes, maybe of another version, then its arrays. The first `filled` bytes of the struct are set
+    /// (`from_size` for all of them): they fill the symbol, as a key of [`get_index`](super::SymbolTable::get_index)
+    /// does, and the identity counts as set. Fields the table's version doesn't have are dropped, those `record`
+    /// doesn't have or didn't set are 0 and not filled. The arrays of a new symbol are copied up to the capacities of
     /// the table; a symbol that is there keeps its own.
     /// `key` is a buffer for the struct in the table's version. As `internRecord` of the C++ nodenative.
     pub fn intern_received(
         &self,
         from_size: u32,
+        filled: u32,
         record: &[u8],
         key: &mut Vec<u64>,
     ) -> Result<SymbolId, TableFull> {
@@ -486,9 +489,10 @@ impl SymbolStore {
         key[..copied].copy_from_slice(&record[..copied]);
         let key = &*key;
         let hash = self.key.hash(key);
+        // The fields that the record has and set: the others are not filled
+        let filled = (filled as usize).max(self.identity_size as usize).min(copied);
         self.intern(
-            // The fields that the record has: the others are 0, and not filled
-            &key[..copied],
+            &key[..filled],
             hash,
             |raw| self.key.equal(raw.bytes(), key),
             |slot, len| {

@@ -84,7 +84,7 @@ fn announcement(n: u64) -> Vec<Vec<u8>> {
     for index in 0..SYMBOLS {
         let mut symbol = Vec::new();
         let record = MainSymbol::new(&format!("S{index}")).unwrap();
-        wire::append_symbol(&mut symbol, index, MainSymbol::INFO, bytemuck::bytes_of(&record));
+        wire::append_symbol(&mut symbol, index, MainSymbol::INFO, bytemuck::bytes_of(&record), 0);
         if frames.len() + symbol.len() > MAX_DATAGRAM {
             datagrams.push(std::mem::take(&mut frames));
         }

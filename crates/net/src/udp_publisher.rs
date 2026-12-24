@@ -216,7 +216,8 @@ impl UdpPublisher {
         if now >= running.next_check {
             running.next_check = now + CHECK;
             if !running.stream.announcing() && now.duration_since(running.last_announce) >= self.announce {
-                running.stream.announce(running.session, &self.name, 0, &running.feed.messages);
+                let mut names = running.feed.names(symbols);
+                running.stream.announce(running.session, &self.name, 0, &mut names);
                 running.last_announce = now;
             }
             if !sent && now.duration_since(running.last_send) >= self.heartbeat {

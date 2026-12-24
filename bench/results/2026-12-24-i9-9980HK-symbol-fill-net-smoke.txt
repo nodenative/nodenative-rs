@@ -1,0 +1,8 @@
+# send bench, CASE=tcp-burst-symbols and tcp-burst, ns per message, right after the builds of before (symbol-fill
+# 746542a with the send bench of symbol-fill-net) and after (symbol-fill-net), default builds, 2026-12-24 15:29 to 15:30,
+# load 9 to 20: the numbers say only that the new case runs
+after	tcp-burst-symbols: 5000000 messages of 1000 symbols	1447.45
+before	tcp-burst-symbols: 5000000 messages of 1000 symbols	1496.27
+before	tcp-burst: 5000000 messages of 1000 symbols	1092.95
+after	tcp-burst-symbols: 5000000 messages of 1000 symbols	135.45
+after	tcp-burst: 5000000 messages of 1000 symbols	186.55

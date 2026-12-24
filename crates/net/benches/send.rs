@@ -14,7 +14,8 @@
 //! Then the throughput: `tcp-burst` and `tcp-burst-conflate`, the same TcpPublishers without `latency`, and a feed
 //! that publishes 5 million messages of 1000 symbols as fast as the ring takes them. Prints the ns per message, from
 //! the start of the feed to the last message taken from the ring. With `conflate`, `conflateAfter` is 32 MiB: the
-//! subscriber keeps up, and gets every message.
+//! subscriber keeps up, and gets every message. `tcp-burst-symbols`: the symbols are in a table, `S0` to `S999`, and
+//! the publisher sends them (`symbols: main`).
 
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -27,8 +28,9 @@ use nodenative::config::parse_yaml;
 use nodenative::latency::LatencyMsg;
 use nodenative::net::{TcpPublisher, UdpPublisher, add_nodes};
 use nodenative::{
-    Engine, LatencyMonitor, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message,
+    Engine, LatencyMonitor, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message,
 };
+use serde::Deserialize;
 
 #[message("bench.Tick", version = 1)]
 struct TickMsg {
@@ -68,8 +70,22 @@ struct BurstNode {
     ticks: Publisher<TickMsg>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BurstParams {
+    /// Its symbols are `S0`... of the table, IDs 0 to SYMBOLS - 1
+    table: bool,
+}
+
 impl Node for BurstNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let BurstParams { table } = ctx.params()?;
+        if table {
+            let table = ctx.symbol_table::<MainSymbol>()?;
+            for k in 0..SYMBOLS {
+                assert_eq!(table.get_index(&MainSymbol::new(&format!("S{k}")).unwrap())?, SymbolId(k));
+            }
+        }
         ctx.poll(Self::poll);
         Ok(Self { sent: Cell::new(0), symbol: Cell::new(0), ticks: ctx.publisher("Ticks", &[])? })
     }
@@ -229,20 +245,26 @@ fn finish(mut engine: Engine, reader: std::thread::JoinHandle<()>) {
 }
 
 fn tcp_burst() -> f64 {
-    burst("listen: '127.0.0.1:0'")
+    burst("listen: '127.0.0.1:0'", false)
 }
 
 fn tcp_burst_conflate() -> f64 {
-    burst(CONFLATE)
+    burst(CONFLATE, false)
+}
+
+fn tcp_burst_symbols() -> f64 {
+    burst("listen: '127.0.0.1:0', symbols: main", true)
 }
 
 /// ns per message of a burst
-fn burst(params: &str) -> f64 {
+fn burst(params: &str, table: bool) -> f64 {
+    let symbols = if table { "symbols: [{ type: main, capacity: 1024 }]" } else { "" };
     let mut engine = configured(&format!(
         "
+{symbols}
 threads: [{{ name: feed, wait: spin }}, {{ name: out, wait: spin }}]
 nodes:
-  - {{ type: Burst, name: feed, thread: feed }}
+  - {{ type: Burst, name: feed, thread: feed, params: {{ table: {table} }} }}
   - {{ type: TcpPublisher, name: out, thread: out, params: {{ {params}, messages: [Ticks] }} }}
 "
     ));
@@ -282,7 +304,11 @@ fn main() {
             );
         }
     }
-    let bursts: [Case<f64>; 2] = [("tcp-burst", tcp_burst), ("tcp-burst-conflate", tcp_burst_conflate)];
+    let bursts: [Case<f64>; 3] = [
+        ("tcp-burst", tcp_burst),
+        ("tcp-burst-conflate", tcp_burst_conflate),
+        ("tcp-burst-symbols", tcp_burst_symbols),
+    ];
     if bursts.iter().any(|(name, _)| chosen(name)) {
         println!("case\tns per message");
     }

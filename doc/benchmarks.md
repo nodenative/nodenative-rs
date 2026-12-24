@@ -807,6 +807,33 @@ built with every function aligned to 64 bytes, 8 rounds from 12:32, load 2.0 to 
   modulo 32 after. With every function aligned to 64 bytes (`RUSTFLAGS="-C llvm-args=-align-all-functions=6"`), the
   stage differs by 16 ns (0.5%, less than a round spreads), and the burst is 2.0 ns faster after (6 rounds of 8).
 - The relay round trip, through a TcpSubscriber that decodes each message, is the same: 0.2 µs less, then 0.35 more.
+### Symbols filled later
+
+A symbol goes with the bytes of its struct that the publisher's table filled, and goes again once a node filled more
+([Network](network.md#symbols)). The publisher checks a byte for each message of a symbol, as before, and now
+compares its ID with the size of the table rather than loading the symbol; the subscriber reads the filled bytes of
+each Symbol frame. The same benches before and after, the branch of the fill (`746542a`) with the `send` bench of this
+one and this one, in turns, the order swapped each round, 8 rounds, 2026-12-24 15:30, load 2.0 to 2.8 at the start of
+the rounds:
+[2026-12-24-i9-9980HK-symbol-fill-net.tsv](../bench/results/2026-12-24-i9-9980HK-symbol-fill-net.tsv). Medians of
+the rounds.
+
+| Case | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| `tcp-burst-symbols`, ns per message | default | 42.7 | 40.8 | 4 of 8 |
+| `tcp-burst-symbols`, ns per message | aligned to 64 | 41.8 | 39.1 | 1 of 8 |
+| `tcp-burst`, ns per message (no table) | aligned to 64 | 38.6 | 39.2 | 3 of 8 |
+| an announcement of 10000 known symbols, µs | default | 1610 | 1629 | 5 of 8 |
+| an announcement of 10000 known symbols, µs | aligned to 64 | 1560 | 1593 | 5 of 8 |
+| relay round trip with symbols, µs | aligned to 64 | 22.0 | 22.1 | 3 of 8 |
+
+- A burst of a TcpPublisher with a table, 5 million messages of 1000 symbols (`tcp-burst-symbols`, a new case of
+  [send.rs](../crates/net/benches/send.rs)), is as fast, or 3 ns faster: the symbol isn't loaded anymore.
+- An announcement takes 1 to 2% more, within the spread of the rounds (-39 to +89 µs with the aligned builds): each
+  Symbol frame of a known symbol now reads its filled bytes, and whether the source has symbols received in part.
+  C++ measured 3 to 4% more for the same change (its PR 63).
+- The round trip through a relay with symbols is the same.
+
 ## URI templates
 
 The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:

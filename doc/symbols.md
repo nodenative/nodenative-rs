@@ -99,8 +99,8 @@ assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150));
 An ID is an index in the table of one process. Between processes, a symbol goes with its record, and the other process
 finds it in its own table by its identity: `SymbolStore::intern_received`, which the TcpSubscriber uses (see
 [Network](network.md#symbols)). The record may be of another version, as for messages: the fields of an older version
-are not filled, and a later key fills them. A symbol that a node fills after it was sent doesn't reach the other
-processes yet.
+are not filled, and a later key fills them. A symbol goes with the bytes that its table filled, and goes again once a
+node filled more ([Network](network.md#symbols)).
 
 Code that has only the bytes of a symbol finds its identity in `RecordInfo::key`, a `SymbolKey` that `#[symbol]` makes:
 the `Hash` and `Eq` of the identity, as functions of the bytes. Its hash is the one of `SymbolTable`, so a symbol added

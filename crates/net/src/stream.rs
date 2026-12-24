@@ -1,6 +1,7 @@
 //! What the publishers share: the messages they take from their ring, and the frames of a stream, which go to one TCP
 //! subscriber or into the datagrams of UDP
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use nodenative_channel as channel;
@@ -94,13 +95,35 @@ pub(crate) struct Stream {
     pub(crate) out: Vec<u8>,
     /// By kind of the ring: its Name frame was sent
     names: Vec<bool>,
-    /// By symbol of the table: its Symbol frame was sent
-    symbols: Vec<bool>,
-    /// With announcements: the Symbol frames sent, in their order. A symbol never changes once in its table, and its
-    /// frame neither.
+    /// By symbol of the table: what its Symbol frame had
+    symbols: Vec<Sent>,
+    /// The symbols sent partly filled, which go again once their table filled more
+    partly: HashMap<u64, Partly>,
+    /// With announcements: the Symbol frames sent, in their order. The frame of a symbol sent partly filled is
+    /// replaced when it goes again: its size stays, as the arrays of a symbol don't change.
     symbol_frames: Option<Vec<u8>>,
     /// The Symbol frames of the announcement that goes on, in `symbol_frames`
     announcing: Range<usize>,
+}
+
+/// What a stream sent of a symbol
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Sent {
+    #[default]
+    Nothing,
+    /// Its Symbol frame, with all of its struct filled
+    Whole,
+    /// Its Symbol frame, partly filled: in `partly`
+    Part,
+}
+
+/// A symbol sent partly filled
+#[derive(Clone, Copy, Debug)]
+struct Partly {
+    /// Bytes of its struct that were filled
+    filled: u32,
+    /// With announcements: where its frame is in `symbol_frames`
+    frame: usize,
 }
 
 impl Stream {
@@ -144,21 +167,47 @@ impl Stream {
     }
 
     /// Starts an announcement, for the UDP subscribers that started later, or lost frames: the Hello and the Names
-    /// sent so far, now, then the Symbols sent so far, a part at each `announce_more`
+    /// sent so far, now, then the Symbols sent so far, a part at each `announce_more`. Those sent partly filled that
+    /// `names.table` filled more since go as they are now.
     pub(crate) fn announce(
         &mut self,
         session: u64,
         publisher: &str,
         recovery_port: u16,
-        messages: &[RingMessage],
+        names: &mut Names<'_>,
     ) {
         wire::append_hello(&mut self.out, session, publisher, recovery_port);
-        for (kind, message) in messages.iter().enumerate() {
+        for (kind, message) in names.messages.iter().enumerate() {
             if self.names[kind] {
                 wire::append_name(&mut self.out, kind as u32, &message.name, message.info);
             }
         }
+        if let Some(table) = names.table {
+            self.refresh(table, names.buffer);
+        }
         self.announcing = 0..self.symbol_frames.as_ref().map_or(0, Vec::len);
+    }
+
+    /// The kept frames of the symbols sent partly filled that `table` filled more since: encoded again, in place
+    fn refresh(&mut self, table: &SymbolStore, buffer: &mut Vec<u64>) {
+        let Self { out, symbols, partly, symbol_frames: Some(frames), .. } = self else { return };
+        partly.retain(|&symbol, sent| {
+            let filled = table.filled(SymbolId(symbol)).unwrap_or(0); // symbols stay in their table
+            if filled <= sent.filled {
+                return true;
+            }
+            // Through `out`, which keeps what it had
+            let start = out.len();
+            append_symbol(out, table, SymbolId(symbol), filled, buffer);
+            frames[sent.frame..sent.frame + out.len() - start].copy_from_slice(&out[start..]);
+            out.truncate(start);
+            sent.filled = filled;
+            let whole = filled >= table.info().size;
+            if whole {
+                symbols[symbol as usize] = Sent::Whole;
+            }
+            !whole
+        });
     }
 
     /// The announcement goes on: its Symbols are not all sent yet
@@ -183,38 +232,74 @@ impl Stream {
         self.announcing.start = end;
     }
 
-    /// The symbol of a message on the wire. With a table, its Symbol frame goes first, the first time: the symbol is
-    /// in the table before a message about it goes into the ring. Not one of the table: `NO_SYMBOL`.
+    /// The symbol of a message on the wire. With a table, its Symbol frame goes first, the first time, and again
+    /// when it was sent partly filled and the table filled more: the symbol is in the table, and the fields filled,
+    /// before a message about it goes into the ring. Not one of the table: `NO_SYMBOL`.
     fn symbol(&mut self, table: Option<&SymbolStore>, symbol: SymbolId, buffer: &mut Vec<u64>) -> u64 {
         let Some(table) = table else { return symbol.0 }; // as it is; SymbolId::UNDEFINED is NO_SYMBOL
-        if table.get(symbol).is_none() {
+        if symbol.0 >= table.len() {
             return wire::NO_SYMBOL;
         }
-        let at = symbol.0 as usize; // less than the capacity of the table, which is in memory
-        if self.symbols.get(at) != Some(&true) {
-            if self.symbols.len() <= at {
-                self.symbols.resize(at + 1, false);
-            }
-            let start = self.out.len();
-            append_symbol(&mut self.out, table, symbol, buffer);
-            if let Some(frames) = &mut self.symbol_frames {
-                frames.extend_from_slice(&self.out[start..]);
-            }
-            self.symbols[at] = true;
+        if self.symbols.get(symbol.0 as usize) != Some(&Sent::Whole) {
+            self.send_symbol(table, symbol, buffer);
         }
         symbol.0
     }
+
+    /// Appends the Symbol frame of a symbol of the table that wasn't sent, or was sent partly filled and was filled
+    /// more since
+    #[inline(never)]
+    fn send_symbol(&mut self, table: &SymbolStore, symbol: SymbolId, buffer: &mut Vec<u64>) {
+        let at = symbol.0 as usize; // less than the capacity of the table, which is in memory
+        if self.symbols.len() <= at {
+            self.symbols.resize(at + 1, Sent::Nothing);
+        }
+        let partly = (self.symbols[at] == Sent::Part).then(|| self.partly[&symbol.0]);
+        let filled = table.filled(symbol).unwrap_or(0); // symbols stay in their table
+        if partly.is_some_and(|sent| filled <= sent.filled) {
+            return;
+        }
+        let start = self.out.len();
+        append_symbol(&mut self.out, table, symbol, filled, buffer);
+        let frame = match (&mut self.symbol_frames, partly) {
+            (None, _) => 0,
+            (Some(frames), None) => {
+                frames.extend_from_slice(&self.out[start..]);
+                frames.len() - (self.out.len() - start)
+            }
+            (Some(frames), Some(sent)) => {
+                frames[sent.frame..sent.frame + self.out.len() - start].copy_from_slice(&self.out[start..]);
+                sent.frame
+            }
+        };
+        if filled >= table.info().size {
+            self.symbols[at] = Sent::Whole;
+            if partly.is_some() {
+                self.partly.remove(&symbol.0);
+            }
+        } else {
+            self.symbols[at] = Sent::Part;
+            self.partly.insert(symbol.0, Partly { filled, frame });
+        }
+    }
 }
 
-/// The Symbol frame of a symbol of the table, with its arrays compacted
-fn append_symbol(out: &mut Vec<u8>, table: &SymbolStore, symbol: SymbolId, buffer: &mut Vec<u64>) {
+/// The Symbol frame of a symbol of the table, with its arrays compacted, and `filled`, read before its record: the
+/// record may have more filled, which the frame doesn't tell
+fn append_symbol(
+    out: &mut Vec<u8>,
+    table: &SymbolStore,
+    symbol: SymbolId,
+    filled: u32,
+    buffer: &mut Vec<u64>,
+) {
     let Some(record) = table.get(symbol) else { return }; // symbols stay in their table
     let info = table.info();
     let size = info.compact_size(record.bytes());
     buffer.resize(size.div_ceil(8), 0);
     let compact = &mut bytemuck::cast_slice_mut::<u64, u8>(buffer)[..size];
     info.compact(record.bytes(), compact);
-    wire::append_symbol(out, symbol.0, info, compact);
+    wire::append_symbol(out, symbol.0, info, compact, filled);
 }
 
 /// A name and a symbol, whose latest message is kept: the kind of the name, and the slot of the symbol, 0 without

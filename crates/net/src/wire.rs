@@ -9,7 +9,7 @@
 //! |---|---|
 //! | Hello | the session (random, new at each start of the publisher) and the publisher's name: first on a connection; UDP: with each announcement |
 //! | Name | a message name and its type: the publisher's number for it, the type ID and version, the sizes |
-//! | Symbol | a symbol of the publisher's table: its index there and its record |
+//! | Symbol | a symbol of the publisher's table: its index there, its record, and the bytes of its struct that the table filled (0: all); sent again when more is filled |
 //! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
 //! | Heartbeat | the sequence of the last Message, sent when there is nothing else to send |
 //! | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values. Only a header. |
@@ -119,7 +119,9 @@ pub struct Symbol {
     pub fixed_size: u32,
     /// Of the record that follows, its arrays compacted
     pub size: u32,
-    pub _pad0: u32,
+    /// Bytes of the struct that the publisher's table filled (`SymbolStore::filled`): the rest is 0, and not set. 0:
+    /// all of them, as older publishers send.
+    pub filled: u32,
 }
 
 #[repr(C)]
@@ -209,15 +211,15 @@ pub fn append_name(out: &mut Vec<u8>, name_id: u32, name: &str, info: &RecordInf
     append(out, Kind::Name, 0, 0, &[bytemuck::bytes_of(&header), name.as_bytes(), info.name.as_bytes()]);
 }
 
-/// `record` has the layout of `info`, with its arrays compacted
-pub fn append_symbol(out: &mut Vec<u8>, index: u64, info: &RecordInfo, record: &[u8]) {
+/// `record` has the layout of `info`, with its arrays compacted; `filled` bytes of its struct are set
+pub fn append_symbol(out: &mut Vec<u8>, index: u64, info: &RecordInfo, record: &[u8], filled: u32) {
     let header = Symbol {
         index,
         type_id: info.id.0,
         version: info.version,
         fixed_size: info.size,
         size: record.len() as u32,
-        _pad0: 0,
+        filled,
     };
     append(out, Kind::Symbol, 0, 0, &[bytemuck::bytes_of(&header), record]);
 }
@@ -306,6 +308,16 @@ pub struct NameView<'a> {
 pub struct SymbolView<'a> {
     pub symbol: Symbol,
     pub record: &'a [u8],
+}
+
+impl SymbolView<'_> {
+    /// Bytes of the publisher's struct that are set: all of them for 0, at most the struct
+    pub fn filled(&self) -> u32 {
+        match self.symbol.filled {
+            0 => self.symbol.fixed_size,
+            filled => filled.min(self.symbol.fixed_size),
+        }
+    }
 }
 
 /// A Message frame
