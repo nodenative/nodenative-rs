@@ -3,23 +3,32 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
 
+use nodenative_core::latency::format_nanos;
 use nodenative_engine::{Node, NodeContext, NodeResult};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use socket2::Socket;
 use tracing::{info, warn};
 
-use crate::decode::{Decoder, Source};
+use crate::decode::{Decoder, Origin, Source};
 use crate::params::{address, bytes, interface, params, refuse_later, require_thread};
-use crate::sockets::udp_receiver;
+use crate::sockets::{connected, tcp_connect, udp_receiver};
 use crate::wire;
 
 /// Datagrams read in one step, before the other work of the thread
 const DATAGRAMS_PER_STEP: usize = 64;
 /// The largest UDP datagram, in words: aligned to 8, as the records in it
 const BUFFER_WORDS: usize = 65536 / 8;
+/// With `recover`: a recovery that failed is tried again after this time
+const RECOVERY_RETRY: Duration = Duration::from_secs(1);
+/// A recovery that receives nothing for this time is given up
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The first size of the buffer of a recovery, in words; it doubles for a larger frame
+const RECOVERY_WORDS: usize = (64 << 10) / 8;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -36,6 +45,8 @@ struct Params {
     _interface: Option<IgnoredAny>,
     #[serde(rename = "receiveBuffer", default)]
     _receive_buffer: Option<IgnoredAny>,
+    #[serde(default)]
+    recover: bool,
 }
 
 /// Receives on `address`, a multicast group it joins or an address of the host, and publishes the messages of the
@@ -46,6 +57,12 @@ struct Params {
 /// announcement of the publisher. `gaps()` counts the messages lost; a datagram that doesn't hold whole and valid
 /// frames is counted by `invalid_datagrams()`.
 ///
+/// With `recover`, after a gap it connects to the `recovery` of the publisher, at the address of its datagrams and the
+/// port of its Hello, and gets the latest message of each name and symbol. Live messages keep coming meanwhile: a
+/// message is published only if it is newer than the last one published of its name and symbol. A recovery that fails
+/// is tried again after 1 s; one that receives nothing for 5 s is given up, and tried again. `recoveries()` counts
+/// those that ended, `conflated()` the latest values they published.
+///
 /// With `latency`, it measures the stage `publish`: from the read of a datagram to the publish of each message in it,
 /// its subscribers on the thread included.
 pub struct UdpSubscriber {
@@ -53,19 +70,44 @@ pub struct UdpSubscriber {
     address: SocketAddr,
     interface: Option<Ipv4Addr>,
     receive_buffer: Option<usize>,
+    recover: bool,
     decoder: Decoder,
     receiving: RefCell<Option<Receiving>>,
     port: Cell<u16>,
     invalid_datagrams: Cell<u64>,
+    recoveries: Cell<u64>,
 }
 
 struct Receiving {
     socket: UdpSocket,
     buffer: Vec<u64>,
-    /// By address of a publisher
-    sources: Vec<(SocketAddr, Source)>,
+    sources: Vec<Sender>,
     /// The index in `sources` of the last datagram's: a publisher sends many in a row
     last: usize,
+}
+
+/// A publisher: the address its datagrams come from, what it told, and its recovery
+struct Sender {
+    address: SocketAddr,
+    source: Source,
+    /// With `recover`: the latest values that come after a gap
+    recovery: Option<Recovery>,
+    /// After a recovery failed: the next one waits until then
+    next_attempt: Option<Instant>,
+    /// It lost messages, and has no recovery: said once
+    told: bool,
+}
+
+/// The connection that brings the latest values of a publisher
+struct Recovery {
+    socket: Socket,
+    /// Until the connection is made
+    connecting: bool,
+    /// Of the connect, then of the last bytes received
+    last_receive: Instant,
+    /// What came and is not handled yet: the start of a frame. Aligned to 8, as the records in it.
+    buffer: Vec<u64>,
+    filled: usize,
 }
 
 impl Node for UdpSubscriber {
@@ -73,22 +115,27 @@ impl Node for UdpSubscriber {
         let info = ctx.info().clone();
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
-        refuse_later(&params, &["recover", "snapshot", "quic", "reconnect"])?;
+        refuse_later(&params, &["snapshot", "quic", "reconnect"])?;
         let address = address(&params, "address")?;
-        let Params { .. } = params.to()?;
+        let Params { recover, .. } = params.to()?;
         let interface = interface(&params)?;
         let receive_buffer = bytes(&params, "receiveBuffer", i32::MAX as usize)?;
-        let decoder = Decoder::new(ctx, &params, "udp subscriber")?;
+        let mut decoder = Decoder::new(ctx, &params, "udp subscriber")?;
+        if recover {
+            decoder.track_keys(); // the latest values and the live messages meet
+        }
         ctx.poll(Self::step);
         Ok(Self {
             name: info.name.clone(),
             address,
             interface,
             receive_buffer,
+            recover,
             decoder,
             receiving: RefCell::new(None),
             port: Cell::new(0),
             invalid_datagrams: Cell::new(0),
+            recoveries: Cell::new(0),
         })
     }
 
@@ -136,7 +183,18 @@ impl UdpSubscriber {
         self.invalid_datagrams.get()
     }
 
-    /// One turn of its thread: publishes the messages of the datagrams that are there, at most a few
+    /// With `recover`: the recoveries that ended, each with all the latest values of its publisher
+    pub fn recoveries(&self) -> u64 {
+        self.recoveries.get()
+    }
+
+    /// Latest values published, which recoveries brought
+    pub fn conflated(&self) -> u64 {
+        self.decoder.conflated.get()
+    }
+
+    /// One turn of its thread: publishes the messages of the datagrams that are there, at most a few; with `recover`,
+    /// those of the recoveries
     fn step(&self) -> bool {
         let mut receiving = self.receiving.borrow_mut();
         let Some(Receiving { socket, buffer, sources, last }) = receiving.as_mut() else { return false };
@@ -154,20 +212,112 @@ impl UdpSubscriber {
             };
             read += 1;
             self.decoder.read_now();
-            if sources.get(*last).is_none_or(|(address, _)| *address != from) {
-                *last = match sources.iter().position(|(address, _)| *address == from) {
+            if sources.get(*last).is_none_or(|sender| sender.address != from) {
+                *last = match sources.iter().position(|sender| sender.address == from) {
                     Some(at) => at,
                     None => {
-                        sources.push((from, Source::default()));
+                        let source = Source::default();
+                        sources.push(Sender {
+                            address: from,
+                            source,
+                            recovery: None,
+                            next_attempt: None,
+                            told: false,
+                        });
                         sources.len() - 1
                     }
                 };
             }
-            if !self.handle(&mut sources[*last].1, &bytes[..size]) {
+            if !self.handle(&mut sources[*last].source, &bytes[..size]) {
                 self.invalid_datagrams.set(self.invalid_datagrams.get() + 1);
             }
         }
-        read != 0
+        let mut busy = read != 0;
+        if self.recover {
+            for sender in sources.iter_mut() {
+                busy |= match sender.recovery {
+                    Some(_) => self.go_on(sender),
+                    None if sender.source.lost_up_to > sender.source.latest_up_to => {
+                        self.start_recovery(sender)
+                    }
+                    None => false,
+                };
+            }
+        }
+        busy
+    }
+
+    /// Messages of a publisher were lost since its latest values: connects to its recovery, unless one failed less
+    /// than `RECOVERY_RETRY` ago. Returns whether it did.
+    #[cold]
+    fn start_recovery(&self, sender: &mut Sender) -> bool {
+        let Sender { address, source, recovery, next_attempt, told } = sender;
+        if source.recovery_port == 0 {
+            if !*told && !source.publisher.is_empty() {
+                // Not before its Hello, which gives the port
+                warn!(
+                    "udp subscriber {}: messages of publisher {} lost up to {}: it keeps no latest values (no \
+                     recovery)",
+                    self.name, source.publisher, source.lost_up_to
+                );
+                *told = true;
+            }
+            return false;
+        }
+        let now = Instant::now();
+        if next_attempt.is_some_and(|at| now < at) {
+            return false;
+        }
+        let mut from = *address;
+        from.set_port(source.recovery_port);
+        let socket = match tcp_connect(from) {
+            Ok(socket) => socket,
+            Err(e) => {
+                warn!("udp subscriber {}: recovery from {from}: {e}", self.name);
+                *next_attempt = Some(now + RECOVERY_RETRY);
+                return false;
+            }
+        };
+        info!(
+            "udp subscriber {}: messages of publisher {} lost up to {}: gets the latest values from {from}",
+            self.name, source.publisher, source.lost_up_to
+        );
+        source.recovered = false;
+        *recovery = Some(Recovery {
+            socket,
+            connecting: true,
+            last_receive: now,
+            buffer: vec![0; RECOVERY_WORDS],
+            filled: 0,
+        });
+        true
+    }
+
+    /// Goes on with the recovery of a publisher: until its connection is made, then reads what came. Ends it once the
+    /// latest values came, or why it failed. Returns whether it did anything.
+    fn go_on(&self, sender: &mut Sender) -> bool {
+        let Sender { source, recovery, next_attempt, .. } = sender;
+        let Some(connection) = recovery else { return false };
+        let now = Instant::now();
+        let why = match connection.step(&self.decoder, source, now) {
+            Ok(_) if source.recovered => {
+                info!(
+                    "udp subscriber {}: latest values of publisher {} received, up to message {}",
+                    self.name, source.publisher, source.latest_up_to
+                );
+                self.recoveries.set(self.recoveries.get() + 1);
+                *recovery = None;
+                return true;
+            }
+            Ok(true) => return true,
+            Ok(false) if now.duration_since(connection.last_receive) <= RECOVERY_TIMEOUT => return false,
+            Ok(false) => format!("nothing received for {}", format_nanos(RECOVERY_TIMEOUT.as_nanos())),
+            Err(why) => why,
+        };
+        warn!("udp subscriber {}: recovery from publisher {} failed: {why}", self.name, source.publisher);
+        *recovery = None;
+        *next_attempt = Some(now + RECOVERY_RETRY);
+        true
     }
 
     /// Handles the frames of a datagram. Returns whether they were whole and valid.
@@ -176,7 +326,7 @@ impl UdpSubscriber {
         loop {
             match wire::read_frame(datagram, &mut offset) {
                 Ok(Some(frame)) => {
-                    if self.decoder.handle(source, frame).is_err() {
+                    if self.decoder.handle(source, frame, Origin::Live).is_err() {
                         return false;
                     }
                 }
@@ -187,6 +337,45 @@ impl UdpSubscriber {
     }
 }
 
+impl Recovery {
+    /// Connects, then reads what came, and handles its whole frames up to the Heartbeat that ends the latest values.
+    /// Returns whether anything came, or why it failed.
+    fn step(&mut self, decoder: &Decoder, source: &mut Source, now: Instant) -> Result<bool, String> {
+        if self.connecting {
+            if !connected(&self.socket).map_err(|e| e.to_string())? {
+                return Ok(false);
+            }
+            self.connecting = false;
+        }
+        if self.filled == self.buffer.len() * 8 {
+            // A frame larger than the buffer: room for it, aligned to 8 as the frames in it
+            self.buffer.resize(self.buffer.len() * 2, 0);
+        }
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.buffer);
+        let count = match (&self.socket).read(&mut bytes[self.filled..]) {
+            Ok(0) => return Err("closed by the publisher".into()),
+            Ok(count) => count,
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
+                return Ok(false);
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        self.filled += count;
+        self.last_receive = now;
+        let wrong = |e: wire::WireError| format!("wrong data: {e}");
+        let mut offset = 0;
+        while !source.recovered
+            && let Some(frame) = wire::read_frame(&bytes[..self.filled], &mut offset).map_err(wrong)?
+        {
+            decoder.handle(source, frame, Origin::Recovery).map_err(wrong)?;
+        }
+        // The start of a frame stays: to the start of the buffer, still aligned to 8
+        bytes.copy_within(offset..self.filled, 0);
+        self.filled -= offset;
+        Ok(true)
+    }
+}
+
 /// `udp subscriber in (239.1.1.1:9001, interface 10.0.0.5): messages Books, Quotes; symbols main`
 impl fmt::Display for UdpSubscriber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -194,7 +383,11 @@ impl fmt::Display for UdpSubscriber {
         if let Some(interface) = self.interface {
             write!(f, ", interface {interface}")?;
         }
-        write!(f, ", port {}): {}", self.port(), self.decoder)
+        write!(f, ", port {}", self.port())?;
+        if self.recover {
+            f.write_str(", recover")?;
+        }
+        write!(f, "): {}", self.decoder)
     }
 }
 

@@ -7,9 +7,10 @@
 //! CASE=udp cargo bench -p nodenative-net --bench send
 //! ```
 //!
-//! Cases: `udp` (a UdpPublisher), `tcp` (a TcpPublisher and one subscriber), `tcp-conflate` (the same with
-//! `conflate: true`: it keeps the latest message of each name and symbol). Prints the median, the 99th percentile and
-//! the mean, in ns, and the measures above the 65 µs of the buckets.
+//! Cases: `udp` (a UdpPublisher), `udp-recovery` (the same with `recovery`: it keeps the latest message of each name
+//! and symbol), `tcp` (a TcpPublisher and one subscriber), `tcp-conflate` (the same with `conflate: true`: it keeps the
+//! latest values too). Prints the median, the 99th percentile and the mean, in ns, and the measures above the 65 µs of
+//! the buckets.
 //!
 //! Then the throughput: `tcp-burst` and `tcp-burst-conflate`, the same TcpPublishers without `latency`, and a feed
 //! that publishes 5 million messages of 1000 symbols as fast as the ring takes them. Prints the ns per message, from
@@ -181,6 +182,15 @@ fn measured(engine: &mut Engine, sent: fn(&mut Engine) -> u64) -> LatencyMsg {
 }
 
 fn udp() -> LatencyMsg {
+    udp_with("")
+}
+
+fn udp_recovery() -> LatencyMsg {
+    udp_with(", recovery: '127.0.0.1:0'")
+}
+
+/// A UdpPublisher to a socket that a thread reads, with these params
+fn udp_with(params: &str) -> LatencyMsg {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -194,7 +204,7 @@ fn udp() -> LatencyMsg {
             }
         }
     });
-    let mut engine = engine("UdpPublisher", &format!("address: '127.0.0.1:{port}'"));
+    let mut engine = engine("UdpPublisher", &format!("address: '127.0.0.1:{port}'{params}"));
     let latency =
         measured(&mut engine, |engine| engine.with_node("out", |node: &UdpPublisher| node.sent()).unwrap());
     engine.stop().unwrap();
@@ -291,7 +301,8 @@ type Case<T> = (&'static str, fn() -> T);
 fn main() {
     let case = std::env::var("CASE").ok();
     let chosen = |name: &str| case.as_deref().is_none_or(|case| case == name);
-    let latencies: [Case<LatencyMsg>; 3] = [("udp", udp), ("tcp", tcp), ("tcp-conflate", tcp_conflate)];
+    let latencies: [Case<LatencyMsg>; 4] =
+        [("udp", udp), ("udp-recovery", udp_recovery), ("tcp", tcp), ("tcp-conflate", tcp_conflate)];
     if latencies.iter().any(|(name, _)| chosen(name)) {
         println!("case\tmedian\tp99\tmean\tabove 65 µs");
     }

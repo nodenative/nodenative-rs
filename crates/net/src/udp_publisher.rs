@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,8 +19,8 @@ use tracing::{info, warn};
 use crate::params::{
     address, bytes, interface, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
-use crate::sockets::udp_sender;
-use crate::stream::{Feed, Stream};
+use crate::sockets::{udp_sender, write_some};
+use crate::stream::{Feed, Latest, PART, Snapshot, Stream};
 use crate::wire;
 
 /// How often the announcement and the heartbeat are checked
@@ -45,6 +45,8 @@ struct Params {
     _max_datagram: Option<IgnoredAny>,
     #[serde(rename = "sendBuffer", default)]
     _send_buffer: Option<IgnoredAny>,
+    #[serde(rename = "recovery", default)]
+    _recovery: Option<IgnoredAny>,
     #[serde(default = "one_hop")]
     ttl: u8,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
@@ -82,6 +84,11 @@ fn default_capacity() -> usize {
 /// between the messages, and the next announcement starts `announce` after the start of the last one, once that one
 /// ended.
 ///
+/// With `recovery`, a TCP address, it keeps the latest message of each name and symbol, and its Hello gives the port
+/// of `recovery`. A subscriber that lost messages connects to it, and gets a Hello, the latest message of each name and
+/// symbol with the flag [`CONFLATED`](crate::wire::CONFLATED), in parts of 64 KiB, and a Heartbeat with the flag and
+/// the number of the last message sent when it connected; then the connection closes. `recoveries()` counts them.
+///
 /// With `latency`, it measures the stage `send`: from the publish of a message to its datagram.
 pub struct UdpPublisher {
     name: String,
@@ -93,6 +100,8 @@ pub struct UdpPublisher {
     announce: Duration,
     announce_gap: Duration,
     heartbeat: Duration,
+    /// The TCP address that sends the latest values
+    recovery: Option<SocketAddr>,
     symbols: Option<Arc<SymbolStore>>,
     ring: NodeRing,
     latency: Option<Rc<LatencyRecorder>>,
@@ -100,12 +109,18 @@ pub struct UdpPublisher {
     sent: Cell<u64>,
     lost_datagrams: Cell<u64>,
     send_error: Cell<Option<i32>>,
+    recovery_port: Cell<u16>,
+    recoveries: Cell<u64>,
 }
 
 struct Running {
     feed: Feed,
     socket: UdpSocket,
     stream: Stream,
+    /// With `recovery`: the latest message of each name and symbol, the listener, and the subscribers that recover
+    latest: Option<Latest>,
+    listener: Option<TcpListener>,
+    recoveries: Vec<Recovery>,
     session: u64,
     last_send: Instant,
     last_announce: Instant,
@@ -114,12 +129,26 @@ struct Running {
     next_check: Instant,
 }
 
+/// A subscriber that gets the latest values
+struct Recovery {
+    stream: TcpStream,
+    peer: SocketAddr,
+    /// A Hello, then the latest values, a part at a time
+    frames: Stream,
+    /// Bytes of `frames.out` sent
+    sent: usize,
+    snapshot: Snapshot,
+    /// All of its parts are in `frames`
+    encoded: bool,
+}
+
 impl Node for UdpPublisher {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let info = ctx.info().clone();
         require_thread(&info, "sends from a thread of its own, not one that publishes its messages")?;
         let params = params(&info);
-        refuse_later(&params, &["recovery", "quic", "fullDisruptorReport", "fullDisruptorInterval"])?;
+        refuse_later(&params, &["quic", "fullDisruptorReport", "fullDisruptorInterval"])?;
+        let recovery = params.get("recovery").map(|_| address(&params, "recovery")).transpose()?;
         let address = address(&params, "address")?;
         let Params { ttl, announce, announce_gap, capacity, heartbeat, .. } = params.to()?;
         let max_datagram = bytes(&params, "maxDatagram", MAX_DATAGRAM)?.unwrap_or(1400);
@@ -144,6 +173,7 @@ impl Node for UdpPublisher {
             announce,
             announce_gap,
             heartbeat,
+            recovery,
             symbols,
             ring,
             latency,
@@ -151,6 +181,8 @@ impl Node for UdpPublisher {
             sent: Cell::new(0),
             lost_datagrams: Cell::new(0),
             send_error: Cell::new(None),
+            recovery_port: Cell::new(0),
+            recoveries: Cell::new(0),
         })
     }
 
@@ -158,13 +190,18 @@ impl Node for UdpPublisher {
         let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?)?;
         let socket = udp_sender(self.address, self.interface, self.ttl, self.send_buffer)
             .map_err(|e| format!("can't send to {}: {e}", self.address))?;
+        let listener = self.recovery.map(|address| self.listen(address)).transpose()?;
         let session = random_session();
-        let stream = Stream::with_announcements(feed.messages.len(), session, &self.name, 0);
+        let recovery_port = self.recovery_port.get();
+        let stream = Stream::with_announcements(feed.messages.len(), session, &self.name, recovery_port);
         let now = Instant::now();
         *self.running.borrow_mut() = Some(Running {
+            latest: listener.as_ref().map(|_| Latest::new(feed.messages.len())),
             feed,
             socket,
             stream,
+            listener,
+            recoveries: Vec::new(),
             session,
             last_send: now,
             last_announce: now,
@@ -177,7 +214,14 @@ impl Node for UdpPublisher {
 
     fn stop_receive(&self) -> NodeResult {
         self.step(); // what the publishers put in before they stopped
-        self.running.borrow_mut().take();
+        if let Some(running) = self.running.borrow_mut().take() {
+            for recovery in &running.recoveries {
+                warn!(
+                    "udp publisher {}: recovery of subscriber {} failed: the node stops",
+                    self.name, recovery.peer
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -199,27 +243,56 @@ impl UdpPublisher {
         self.send_error.get()
     }
 
-    /// One turn of its thread: the messages of the ring into frames, and the frames into datagrams. Then the clock:
-    /// every millisecond the start of an announcement and the heartbeat when it is time, and a part of the
+    /// The port of `recovery` once started, also when the system chose it; 0 without `recovery`
+    pub fn recovery_port(&self) -> u16 {
+        self.recovery_port.get()
+    }
+
+    /// Subscribers that got all the latest values they asked for through `recovery`
+    pub fn recoveries(&self) -> u64 {
+        self.recoveries.get()
+    }
+
+    /// The listener of `recovery`, whose port goes in the Hello
+    fn listen(&self, address: SocketAddr) -> std::io::Result<TcpListener> {
+        let listener = TcpListener::bind(address).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("recovery: can't listen on {address}: {e}"))
+        })?;
+        listener.set_nonblocking(true)?;
+        self.recovery_port.set(listener.local_addr()?.port());
+        Ok(listener)
+    }
+
+    /// One turn of its thread: the messages of the ring into frames, and the frames into datagrams; with `recovery`,
+    /// the latest values to the subscribers that recover. Then the clock: every millisecond the start of an
+    /// announcement and the heartbeat when it is time, the subscribers that connect to `recovery`, and a part of the
     /// announcement. They go at the next step, which comes at once: the step is busy.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
-        let Running { feed, stream, .. } = &mut *running;
+        let Running { feed, stream, latest, .. } = &mut *running;
         let symbols = self.symbols.as_deref();
-        let taken = feed.take(|taken, buffer| stream.encode(&taken, symbols, buffer));
+        let taken = feed.take(|taken, buffer| {
+            if let Some(latest) = latest {
+                latest.store(&taken);
+            }
+            stream.encode(&taken, symbols, buffer);
+        });
         self.sent.set(self.sent.get() + taken as u64);
         // The messages go before the clock is read: about 30 ns
         let sent = self.flush(running);
         running.feed.sent(self.latency.as_deref());
+        let recovering = !running.recoveries.is_empty() && self.flush_recoveries(running);
         let now = Instant::now();
+        let mut accepted = false;
         if now >= running.next_check {
             running.next_check = now + CHECK;
             if !running.stream.announcing() && now.duration_since(running.last_announce) >= self.announce {
                 let mut names = running.feed.names(symbols);
-                running.stream.announce(running.session, &self.name, 0, &mut names);
+                running.stream.announce(running.session, &self.name, self.recovery_port.get(), &mut names);
                 running.last_announce = now;
             }
+            accepted = self.accept(running);
             if !sent && now.duration_since(running.last_send) >= self.heartbeat {
                 wire::append_heartbeat(&mut running.stream.out, running.feed.sequence, 0);
             }
@@ -231,7 +304,88 @@ impl UdpPublisher {
         if sent {
             running.last_send = now;
         }
-        taken != 0 || sent || !running.stream.out.is_empty()
+        taken != 0 || sent || recovering || accepted || !running.stream.out.is_empty()
+    }
+
+    /// The subscribers that connect to `recovery`: each gets the latest values up to the last message sent now.
+    /// Returns whether any connected.
+    fn accept(&self, running: &mut Running) -> bool {
+        let Some(listener) = &running.listener else { return false };
+        let mut any = false;
+        loop {
+            let (stream, peer) = match listener.accept() {
+                Ok(accepted) => accepted,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return any,
+                Err(e) => {
+                    warn!("udp publisher {}: can't accept a subscriber that recovers: {e}", self.name);
+                    return any;
+                }
+            };
+            any = true;
+            if let Err(e) = stream.set_nonblocking(true).and_then(|()| stream.set_nodelay(true)) {
+                warn!("udp publisher {}: recovery of subscriber {peer} failed: {e}", self.name);
+                continue;
+            }
+            let frames = Stream::new(
+                running.feed.messages.len(),
+                running.session,
+                &self.name,
+                self.recovery_port.get(),
+            );
+            let snapshot = Snapshot::new(running.feed.sequence);
+            running.recoveries.push(Recovery { stream, peer, frames, sent: 0, snapshot, encoded: false });
+        }
+    }
+
+    /// Writes the latest values to the subscribers that recover, as much as their sockets take: the next part once all
+    /// but a part was sent, so that the datagrams never wait for all of them. Closes a connection once all went.
+    /// Returns whether it appended or wrote anything.
+    fn flush_recoveries(&self, running: &mut Running) -> bool {
+        let Running { feed, latest: Some(latest), recoveries, .. } = running else { return false };
+        let mut busy = false;
+        let mut at = 0;
+        while at < recoveries.len() {
+            let recovery = &mut recoveries[at];
+            if !recovery.encoded && recovery.frames.out.len() - recovery.sent < PART {
+                let mut names = feed.names(self.symbols.as_deref());
+                recovery.encoded =
+                    latest.encode_part(&mut recovery.frames, &mut recovery.snapshot, PART, &mut names);
+                busy = true;
+            }
+            let out = &mut recovery.frames.out;
+            match write_some(&recovery.stream, out, &mut recovery.sent) {
+                Ok(count) => busy |= count != 0,
+                Err(e) => {
+                    warn!(
+                        "udp publisher {}: recovery of subscriber {} failed: {e}",
+                        self.name, recovery.peer
+                    );
+                    recoveries.remove(at);
+                    busy = true;
+                    continue;
+                }
+            }
+            if recovery.sent == out.len() {
+                out.clear();
+                recovery.sent = 0;
+                if recovery.encoded {
+                    let Snapshot { values, bytes, up_to, .. } = recovery.snapshot;
+                    info!(
+                        "udp publisher {}: subscriber {} recovered: {values} latest values, {bytes} bytes, up to \
+                         message {up_to}",
+                        self.name, recovery.peer
+                    );
+                    self.recoveries.set(self.recoveries.get() + 1);
+                    recoveries.remove(at); // closed: the subscriber reads up to the end
+                    continue;
+                }
+            } else if recovery.sent >= PART {
+                out.drain(..recovery.sent);
+                recovery.sent = 0;
+            }
+            at += 1;
+        }
+        busy
     }
 
     /// Sends the frames in datagrams: whole frames in each, at most `maxDatagram` bytes, a larger frame alone.
@@ -285,12 +439,18 @@ impl UdpPublisher {
     }
 }
 
-/// `udp publisher out (239.1.1.1:9001): messages Books, Quotes; symbols main`
+/// `udp publisher out (239.1.1.1:9001, recovery 0.0.0.0:9002): messages Books, Quotes; symbols main`
 impl fmt::Display for UdpPublisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "udp publisher {} ({}", self.name, self.address)?;
         if let Some(interface) = self.interface {
             write!(f, ", interface {interface}")?;
+        }
+        if let Some(mut recovery) = self.recovery {
+            if self.recovery_port() != 0 {
+                recovery.set_port(self.recovery_port()); // the one the system chose for port 0
+            }
+            write!(f, ", recovery {recovery}")?;
         }
         f.write_str(")")?;
         if let Some(running) = &*self.running.borrow() {

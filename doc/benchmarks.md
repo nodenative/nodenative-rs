@@ -834,6 +834,36 @@ the rounds.
   C++ measured 3 to 4% more for the same change (its PR 63).
 - The round trip through a relay with symbols is the same.
 
+### UDP recovery
+
+With `recovery`, the UdpPublisher copies each message into its table of latest values, as a TcpPublisher with
+`conflate` does ([network](network.md#recovery)); without it, its step checks for none once per message and once per
+step. The subscribers' decoder now knows where frames come from, and notes the last message lost. The stage `send` of a
+UdpPublisher, without and with `recovery` (`udp`, `udp-recovery`, a new case of
+[send.rs](../crates/net/benches/send.rs)), and the round trip through a relay over TCP and over UDP: `main`
+(`c4ea6fd`) and this branch in turns, the order swapped each round, 8 rounds, 2026-12-24 16:31, load 2.7 to 3.0 at the
+start of the rounds, 4.4 at the end:
+[2026-12-24-i9-9980HK-udp-recovery.tsv](../bench/results/2026-12-24-i9-9980HK-udp-recovery.tsv). Medians of the
+rounds.
+
+| Case | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| UdpPublisher, stage `send`, ns | default | 3840 | 3966 | 6 of 8 |
+| UdpPublisher, stage `send`, ns | aligned to 64 | 3939 | 3778 | 3 of 8 |
+| UdpPublisher with `recovery`, stage `send`, ns | default | | 4058 | |
+| UdpPublisher with `recovery`, stage `send`, ns | aligned to 64 | | 3862 | |
+| relay round trip, TCP, µs | aligned to 64 | 23.4 | 22.9 | 3 of 8 |
+| relay round trip, UDP, µs | aligned to 64 | 20.7 | 20.4 | 4 of 8 |
+
+- **Without `recovery`, nothing changed.** The two builds disagree: the default one is 88 ns slower at the median of
+  the differences of the rounds (-295 to +28), the aligned one 73 ns faster (-494 to +335). The change adds a branch
+  that is never taken per message, and a compare per step: where the code lands moves the stage more than that, as in
+  [conflation](#conflation). The stage is mostly the `send()` system call, 3.5 µs on macOS.
+- **`recovery` costs the copy of each message**: 28 ns more in the default build, 68 in the aligned one, within the
+  spread of a round (-270 to +266). A burst of the TcpPublisher measured the same copy at 11 ns a message
+  ([conflation](#conflation)); a burst over UDP loses datagrams, and isn't measured.
+- **The round trips are the same**, over TCP and over UDP: the subscribers' decoder costs nothing more.
+
 ## URI templates
 
 The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:

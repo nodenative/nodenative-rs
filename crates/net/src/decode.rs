@@ -37,9 +37,18 @@ pub(crate) struct Decoder {
     pub(crate) dropped: Cell<u64>,
     pub(crate) gaps: Cell<u64>,
     pub(crate) conflated: Cell<u64>,
-    /// With `snapshot`: the latest values and the live messages meet, and only a newer message of a name and symbol
-    /// is published
+    /// With `snapshot` or `recover`: the latest values and the live messages meet, and only a newer message of a name
+    /// and symbol is published
     track_keys: bool,
+}
+
+/// Where the frames of a publisher come from
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Its stream: its messages in their order, with the latest values a TcpPublisher sends in it
+    Live,
+    /// A UDP recovery: the latest values, on a connection of their own, until a Heartbeat with the flag CONFLATED
+    Recovery,
 }
 
 struct Started {
@@ -70,6 +79,12 @@ pub(crate) struct Source {
     pub(crate) latest_runs: u64,
     /// The latest values are up to this message
     pub(crate) latest_up_to: u64,
+    /// Messages were lost up to this one: a recovery gets them back when it is after `latest_up_to`
+    pub(crate) lost_up_to: u64,
+    /// The port of the publisher's recovery, from its Hello; 0 for none
+    pub(crate) recovery_port: u16,
+    /// The Heartbeat that ends a recovery came: the rest of its connection is not read
+    pub(crate) recovered: bool,
     /// With `track_keys`: by the publisher's number of a name, then its symbol's index + 1 (0 without symbol), the
     /// sequence of the last message published
     last: Vec<Vec<u64>>,
@@ -140,15 +155,25 @@ impl Decoder {
     }
 
     /// Handles a frame of a source: a message is published, the others tell what the next messages are
-    pub(crate) fn handle(&self, source: &mut Source, frame: Frame<'_>) -> Result<(), WireError> {
+    pub(crate) fn handle(
+        &self,
+        source: &mut Source,
+        frame: Frame<'_>,
+        origin: Origin,
+    ) -> Result<(), WireError> {
         match frame.kind {
             wire::Kind::Hello => {
                 let hello = frame.hello()?;
+                if origin == Origin::Recovery && hello.session != source.session {
+                    return Err(WireError("the publisher started again".into()));
+                }
+                source.recovery_port = hello.recovery_port;
                 if hello.session != source.session {
                     // A new publisher, or the same one started again: its numbers start again
                     *source = Source {
                         session: hello.session,
                         publisher: hello.publisher.into(),
+                        recovery_port: hello.recovery_port,
                         ..Source::default()
                     };
                     info!(
@@ -214,17 +239,23 @@ impl Decoder {
                     }
                 }
             }
-            wire::Kind::Message => self.handle_message(source, frame)?,
+            wire::Kind::Message => self.handle_message(source, frame, origin)?,
             wire::Kind::Heartbeat => {
                 let heartbeat = frame.heartbeat()?;
                 let last = heartbeat.last_sequence;
                 if frame.header.flags & CONFLATED != 0 {
-                    // The end of latest values: the messages go on after it
-                    source.next_sequence = source.next_sequence.max(last + 1);
-                    source.latest_runs += 1;
+                    // The end of latest values
                     source.latest_up_to = source.latest_up_to.max(last);
-                } else if source.next_sequence != 0 && last >= source.next_sequence {
+                    if origin == Origin::Recovery {
+                        source.recovered = true; // the live messages go on as they did
+                    } else {
+                        source.next_sequence = source.next_sequence.max(last + 1); // TCP: they go on after it
+                        source.latest_runs += 1;
+                    }
+                } else if origin == Origin::Live && source.next_sequence != 0 && last >= source.next_sequence
+                {
                     self.gaps.set(self.gaps.get() + last - source.next_sequence + 1);
+                    source.lost_up_to = last;
                     source.next_sequence = last + 1;
                 }
             }
@@ -284,18 +315,21 @@ impl Decoder {
         }
     }
 
-    fn handle_message(&self, source: &mut Source, frame: Frame<'_>) -> Result<(), WireError> {
+    fn handle_message(&self, source: &mut Source, frame: Frame<'_>, origin: Origin) -> Result<(), WireError> {
         let view = frame.message()?;
         let drop = || self.dropped.set(self.dropped.get() + 1);
         let sequence = frame.header.sequence;
         let conflated = frame.header.flags & CONFLATED != 0;
-        if !conflated {
+        if !conflated && origin == Origin::Live {
             if source.next_sequence != 0 {
                 if sequence < source.next_sequence {
                     drop(); // late, or twice
                     return Ok(());
                 }
-                self.gaps.set(self.gaps.get() + sequence - source.next_sequence);
+                if sequence > source.next_sequence {
+                    self.gaps.set(self.gaps.get() + sequence - source.next_sequence);
+                    source.lost_up_to = sequence - 1;
+                }
             }
             source.next_sequence = sequence + 1;
         }
@@ -345,7 +379,9 @@ impl Decoder {
         let published = unsafe { self.names[at].publisher.publish(symbol, RawRecord::from(message)) };
         match published {
             Ok(()) => {
-                if let Some(latency) = &self.latency {
+                if let Some(latency) = &self.latency
+                    && origin == Origin::Live
+                {
                     latency.record_since(self.read_ticks.get());
                 }
                 self.received.set(self.received.get() + 1);

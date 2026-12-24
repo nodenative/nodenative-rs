@@ -1,0 +1,23 @@
+# The bench binaries once each, before the runs in turns: send CASE=udp (and udp-recovery after), relay CASE=udp
+# smoke 2026-12-24 16:26 load { 3.77 12.88 22.19 }
+## before
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	3614	21594	4118	57
+relay	case	round	fastest	median	p99
+rust	udp	1	15.4	18.1	102.6
+rust	udp	2	15.7	18.2	99.5
+rust	udp	3	16.9	19.7	94.5
+rust	udp	4	16.0	18.8	133.2
+rust	udp	5	16.6	19.2	80.5
+## after
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	3653	21691	4711	150
+case	median	p99	mean	above 65 µs
+udp-recovery: 200000 messages, one every 10 µs	3654	21346	4109	45
+relay	case	round	fastest	median	p99
+rust	udp	1	15.8	18.1	106.2
+rust	udp	2	16.3	19.2	93.5
+rust	udp	3	16.1	18.8	99.8
+rust	udp	4	16.3	18.8	114.4
+rust	udp	5	16.2	18.9	71.8
+# end load { 4.60 12.75 22.03 }

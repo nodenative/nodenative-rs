@@ -1,11 +1,12 @@
 //! UdpPublisher and UdpSubscriber: two engines in one process, or one of them and a plain UDP socket. The cases of
-//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `UdpGaps`, `UdpMulticast` and `UdpLateSubscriber` of the C++
-//! nodenative, and more.
+//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `UdpGaps`, `UdpMulticast`, `UdpLateSubscriber` and
+//! `UdpRecovery` of the C++ nodenative, and more.
 
 use std::cell::{Cell, RefCell};
-use std::net::UdpSocket;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
@@ -716,9 +717,7 @@ fn config_errors() {
         "node n, new: a.yaml:3:5: a UdpSubscriber publishes from a thread of its own: give the node a thread"
     );
     let cases = [
-        ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], recovery: '0.0.0.0:0'", "'0.0.0.0:0'"),
         ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], quic: true", "true"),
-        ("UdpSubscriber", "address: '127.0.0.1:0', messages: {}, recover: true", "true"),
         ("UdpSubscriber", "address: '127.0.0.1:0', messages: {}, snapshot: true", "true"),
     ];
     for (node_type, params, value) in cases {
@@ -766,6 +765,18 @@ fn config_errors() {
             "'nowhere'",
             "address: nowhere is not host:port",
         ),
+        (
+            "UdpPublisher",
+            "address: '127.0.0.1:9', messages: [Quotes], recovery: nowhere",
+            "nowhere",
+            "recovery: nowhere is not host:port",
+        ),
+        (
+            "UdpSubscriber",
+            "address: '127.0.0.1:0', messages: {}, recover: maybe",
+            "maybe",
+            "invalid type: string \"maybe\", expected a boolean",
+        ),
     ];
     for (node_type, params, value, error) in cases {
         let config = node(node_type, ", thread: t", params);
@@ -787,4 +798,255 @@ fn config_errors() {
         "{}",
         config_error(&taken)
     );
+    let in_use = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = in_use.local_addr().unwrap().port();
+    let params = format!("address: '127.0.0.1:9', messages: [Quotes], recovery: '127.0.0.1:{port}'");
+    let taken = node("UdpPublisher", ", thread: t", &params);
+    assert!(
+        config_error(&taken)
+            .starts_with(&format!("node n, pre_start_receive: recovery: can't listen on 127.0.0.1:{port}: ")),
+        "{}",
+        config_error(&taken)
+    );
+}
+
+/// Messages the network lost come back as the latest values: the UdpPublisher sends to a relay, which loses the
+/// datagrams of messages 6 to 15. Message 16 shows the gap; the subscriber gets the latest quote of each symbol, up to
+/// the last message sent then, and publishes those newer than what it has: not 16 again.
+#[test]
+fn a_gap_is_recovered() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ", symbols: main, recover: true"));
+    let to = format!("127.0.0.1:{}", subscriber(&mut b, |node| node.port()));
+    let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+    relay.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+    let address = relay.local_addr().unwrap().to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    let relaying = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut buffer = vec![0u64; 8192];
+            while !stop.load(Ordering::Acquire) {
+                let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+                let Ok(size) = relay.recv(bytes) else { continue };
+                let mut offset = 0;
+                let mut lost = false;
+                while let Some(frame) = wire::read_frame(&bytes[..size], &mut offset).unwrap() {
+                    lost |= frame.kind == wire::Kind::Message && (6..=15).contains(&frame.header.sequence);
+                }
+                if !lost {
+                    relay.send_to(&bytes[..size], &to).unwrap();
+                }
+            }
+        })
+    };
+    // No heartbeat: the gap shows with message 16. No announcement: the first Hello gives the port.
+    let params = ", symbols: main, heartbeat: 60s, announce: 60s, recovery: '127.0.0.1:0'";
+    let mut a = engine(&publishing(&address, "table: true", params));
+    send_up_to(&mut a, 5, 5);
+    wait_for("the first quotes", || counts(&mut b).0 == 5);
+    send_up_to(&mut a, 15, 15); // lost
+    send_up_to(&mut a, 16, 16);
+    wait_for("the recovery", || subscriber(&mut b, |node| node.recoveries()) == 1);
+    stop.store(true, Ordering::Release);
+    relaying.join().unwrap();
+    assert_eq!(counts(&mut b), (10, 0, 10, 0), "received, dropped, gaps, invalid datagrams");
+    assert_eq!(subscriber(&mut b, |node| node.conflated()), 4);
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    let quotes: Vec<(u64, String)> =
+        quotes(&mut b).iter().map(|&(seq, symbol, _)| (seq, table.at(symbol).name().into())).collect();
+    // The latest values in the order of the publisher's symbols, S0 to S4
+    let seqs = [1, 2, 3, 4, 5, 16, 15, 12, 13, 14];
+    let expected: Vec<(u64, String)> = seqs.iter().map(|&seq| (seq, format!("S{}", seq % 5))).collect();
+    assert_eq!(quotes, expected);
+    wait_for("the publisher's count", || publisher(&mut a, |node| node.recoveries()) == 1);
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// What a UdpPublisher with `recovery` sends: its Hello gives the port; a subscriber that connects to it gets a Hello,
+/// the Name, the latest quote of each of 5000 symbols with the flag CONFLATED and its sequence, in parts, and a
+/// Heartbeat with the flag and the last message sent; then the connection closes. Two at once get the same.
+#[test]
+fn the_latest_values_of_a_recovery() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+    let mut a = engine(&publishing(&address, "symbols: 5000", ", recovery: '127.0.0.1:0', announce: 20ms"));
+    let port = publisher(&mut a, |node| node.recovery_port());
+    assert_ne!(port, 0);
+    // The Hellos of the datagrams: the first, and that of an announcement
+    let mut buffer = vec![0u64; 8192];
+    let mut hellos = Vec::new();
+    while hellos.len() < 2 {
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+        let size = socket.recv(bytes).unwrap();
+        let mut offset = 0;
+        let frame = wire::read_frame(&bytes[..size], &mut offset).unwrap().unwrap();
+        if frame.kind == wire::Kind::Hello {
+            let hello = frame.hello().unwrap();
+            hellos.push((hello.session, hello.publisher.to_string(), hello.recovery_port));
+        }
+    }
+    let session = hellos[0].0;
+    assert_eq!(hellos, [(session, "out".into(), port), (session, "out".into(), port)]);
+    send_up_to(&mut a, 6000, 6000);
+
+    let mut streams: Vec<TcpStream> =
+        (0..2).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+    for stream in &mut streams {
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut read = Vec::new();
+        stream.read_to_end(&mut read).unwrap(); // up to the end: the publisher closed the connection
+        let mut words = vec![0u64; read.len().div_ceil(8)];
+        let all = &mut bytemuck::cast_slice_mut::<u64, u8>(&mut words)[..read.len()]; // aligned to 8, as the records
+        all.copy_from_slice(&read);
+        let mut offset = 0;
+        let mut frames = Vec::new();
+        while let Some(frame) = wire::read_frame(all, &mut offset).unwrap() {
+            frames.push(frame.kind);
+            match frame.kind {
+                wire::Kind::Hello => {
+                    let hello = frame.hello().unwrap();
+                    assert_eq!((hello.session, hello.recovery_port), (session, port));
+                }
+                wire::Kind::Message => {
+                    assert_eq!(frame.header.flags, wire::CONFLATED);
+                    let view = frame.message().unwrap();
+                    let symbol = view.message.symbol;
+                    // Quote `seq` is of symbol `seq % 5000`
+                    let latest = if symbol <= 1000 { 5000 + symbol } else { symbol };
+                    assert_eq!(frame.header.sequence, latest, "symbol {symbol}");
+                    let quote: QuoteV2Msg = bytemuck::pod_read_unaligned(view.record);
+                    assert_eq!(quote.seq, latest);
+                }
+                wire::Kind::Heartbeat => {
+                    assert_eq!(frame.header.flags, wire::CONFLATED);
+                    assert_eq!(frame.heartbeat().unwrap().last_sequence, 6000);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(offset, all.len(), "whole frames");
+        assert!(offset > 4 * (64 << 10), "several parts: {offset} bytes");
+        let mut expected = vec![wire::Kind::Hello, wire::Kind::Name];
+        expected.extend([wire::Kind::Message; 5000]);
+        expected.push(wire::Kind::Heartbeat);
+        assert_eq!(frames, expected);
+    }
+    wait_for("the recoveries", || publisher(&mut a, |node| node.recoveries()) == 2);
+    a.stop().unwrap();
+}
+
+/// A recovery that fails is tried again 1 s later: the publisher closes the connection, starts a new session, sends
+/// nothing for 5 s after its last bytes. Live messages keep coming meanwhile, and the newest value of a symbol wins.
+/// Without a recovery port in the Hello, there is none.
+#[test]
+fn a_recovery_is_tried_again_until_it_ends() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ", recover: true"));
+    let to = format!("127.0.0.1:{}", subscriber(&mut b, |node| node.port()));
+    let fake = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Quote `sequence` of `symbol`, with the flags
+    let quote = |out: &mut Vec<u8>, sequence: u64, symbol: u64, flags: u16| {
+        let record = QuoteV2Msg { seq: sequence, bid: 0, ask: 0 };
+        wire::append_message(out, sequence, 0, symbol, bytemuck::bytes_of(&record), flags);
+    };
+    let send = |frames: &dyn Fn(&mut Vec<u8>)| {
+        let mut datagram = Vec::new();
+        frames(&mut datagram);
+        fake.send_to(&datagram, &to).unwrap();
+    };
+    let accept = || {
+        let mut stream = None;
+        wait_for("a recovery", || {
+            stream = listener.accept().ok().map(|(stream, _)| stream);
+            stream.is_some()
+        });
+        let stream = stream.unwrap();
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        (stream, Instant::now())
+    };
+    let recoveries = |b: &mut Engine| subscriber(b, |node| (node.recoveries(), node.conflated()));
+    let seqs = |b: &mut Engine| quotes(b).iter().map(|&(seq, _, _)| seq).collect::<Vec<u64>>();
+
+    // No recovery port: nothing to connect to
+    send(&|out| {
+        wire::append_hello(out, 7, "one", 0);
+        wire::append_name(out, 0, "Quotes", QuoteV2Msg::INFO);
+        quote(out, 1, 1, 0);
+        quote(out, 4, 4, 0); // 2 and 3 lost
+    });
+    wait_for("the quotes", || counts(&mut b).0 == 2);
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(recoveries(&mut b), (0, 0));
+
+    // The next Hello gives the port: the recovery starts. Closed at once, it is tried again 1 s later.
+    send(&|out| wire::append_hello(out, 7, "one", port));
+    let (first, at) = accept();
+    drop(first);
+    // A new session of the publisher: wrong
+    let (mut second, second_at) = accept();
+    assert!(second_at - at >= Duration::from_secs(1), "tried again after {:?}", second_at - at);
+    let mut frames = Vec::new();
+    wire::append_hello(&mut frames, 9, "one", port);
+    second.write_all(&frames).unwrap();
+    assert_eq!(second.read(&mut [0; 8]).unwrap(), 0, "closed by the subscriber");
+    // Bytes 3 s after the start keep it going; nothing for 5 s after them gives it up
+    let (mut third, third_at) = accept();
+    assert!(third_at - second_at >= Duration::from_secs(1));
+    let mut frames = Vec::new();
+    wire::append_hello(&mut frames, 7, "one", port);
+    third.write_all(&frames).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let mut frames = Vec::new();
+    wire::append_name(&mut frames, 0, "Quotes", QuoteV2Msg::INFO);
+    third.write_all(&frames).unwrap();
+    let last_bytes = Instant::now();
+    assert_eq!(third.read(&mut [0; 8]).unwrap(), 0, "given up by the subscriber");
+    assert!(last_bytes.elapsed() >= Duration::from_millis(4900), "given up after {:?}", last_bytes.elapsed());
+    assert_eq!(recoveries(&mut b), (0, 0));
+
+    // Live quote 5 of symbol 2 comes during the recovery: the older value of symbol 2 that the recovery brings is not
+    // published, nor the one of symbol 4 it has. The latest values are up to message 6, which comes after them: it is
+    // neither published again nor late.
+    let (mut fourth, _) = accept();
+    send(&|out| quote(out, 5, 2, 0));
+    wait_for("the live quote", || counts(&mut b).0 == 3);
+    let mut frames = Vec::new();
+    wire::append_hello(&mut frames, 7, "one", port);
+    wire::append_name(&mut frames, 0, "Quotes", QuoteV2Msg::INFO);
+    for (sequence, symbol) in [(6, 1), (2, 2), (3, 3), (4, 4)] {
+        quote(&mut frames, sequence, symbol, wire::CONFLATED);
+    }
+    wire::append_heartbeat(&mut frames, 6, wire::CONFLATED);
+    fourth.write_all(&frames).unwrap();
+    wait_for("the recovery", || recoveries(&mut b) == (1, 2));
+    send(&|out| quote(out, 6, 1, 0));
+    wait_for("the live quote", || seqs(&mut b).len() == 5 && counts(&mut b).1 == 0);
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(seqs(&mut b), [1, 4, 5, 6, 3]);
+    assert_eq!(counts(&mut b), (5, 0, 2, 0));
+
+    // A heartbeat shows a gap after the latest values: another recovery
+    send(&|out| wire::append_heartbeat(out, 7, 0)); // 7 lost
+    let (mut fifth, _) = accept();
+    let mut frames = Vec::new();
+    quote(&mut frames, 7, 3, wire::CONFLATED);
+    wire::append_heartbeat(&mut frames, 7, wire::CONFLATED);
+    quote(&mut frames, 8, 4, wire::CONFLATED); // after the end: not read
+    fifth.write_all(&frames).unwrap();
+    wait_for("the second recovery", || recoveries(&mut b) == (2, 3));
+    assert_eq!(seqs(&mut b), [1, 4, 5, 6, 3, 7]);
+    assert_eq!(counts(&mut b), (6, 0, 3, 0));
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(listener.accept().is_err_and(|e| e.kind() == ErrorKind::WouldBlock), "no other recovery");
+    b.stop().unwrap();
 }

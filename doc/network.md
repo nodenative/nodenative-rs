@@ -161,6 +161,7 @@ nodes:
       announceGap: 10us              # optional: the least time between two datagrams of an announcement (10us)
       capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
+      recovery: 0.0.0.0:9002         # optional: TCP address that sends the latest values after a gap (none)
       symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
       latency: true                  # optional: measures the stage send (see Latency)
 ```
@@ -196,6 +197,7 @@ nodes:
       messages: { Quotes: md.Quote }   # as for a TcpSubscriber
       interface: 10.0.0.5              # optional: the interface that joins the group (any)
       receiveBuffer: 8388608           # optional: SO_RCVBUF in bytes (the system's default)
+      recover: true                    # optional: after a gap, the latest values from the publisher (false)
       symbols: equity.Stock            # optional: the symbols it receives go into this table
       latency: true                    # optional: measures the stage publish (see Latency)
 ```
@@ -210,6 +212,37 @@ it receives on, also when the system chose it.
 Several subscribers of a host can join the same group and port. A group joined through `interface` gets the datagrams
 of that interface; the publisher sends to the group through its own `interface`, and its host's subscribers receive
 them too (`IP_MULTICAST_LOOP`).
+
+### Recovery
+
+A message lost over UDP doesn't come again. For data where the latest value of each name and symbol is what counts,
+a subscriber with `recover` gets these latest values instead, from a publisher with `recovery`.
+
+1. The UdpPublisher keeps the latest message of each name and symbol, as a TcpPublisher with `conflate` does, and
+   listens on TCP at `recovery`. Its Hello gives the port: the subscribers know it from the next announcement.
+2. A UdpSubscriber that finds a gap connects to that port, at the address the publisher's datagrams come from.
+3. The publisher sends a Hello, the latest message of each name and symbol, with the sequence it had and the flag
+   `CONFLATED`, and a Heartbeat with the flag and the number of the last message it had sent when the subscriber
+   connected. Then it closes the connection.
+4. Live messages keep coming meanwhile: the subscriber publishes a message only if it is newer than the last one it
+   published of that name and symbol. The newest value wins, whichever way it came.
+
+```text
+INFO udp subscriber in: messages of publisher out lost up to 15: gets the latest values from 127.0.0.1:52303
+INFO udp publisher out: subscriber 127.0.0.1:52312 recovered: 5 latest values, 928 bytes, up to message 16
+INFO udp subscriber in: latest values of publisher out received, up to message 16
+```
+
+A recovery that fails is tried again after 1 second: the connection closes before the end, the data is wrong, or the
+publisher started a new session. One that receives nothing for 5 seconds is given up, and tried again. A gap after
+the latest values starts another recovery; one before them is covered. A publisher without `recovery` sends port 0:
+the subscriber says once that it keeps no latest values, and goes on.
+
+The publisher sends the latest values in parts of 64 KiB, as a snapshot of the TcpPublisher: the next part once the
+subscriber has taken all but 64 KiB, so that the datagrams never wait for all of them. `recoveries()` of the
+UdpPublisher counts the subscribers that got them all, `recovery_port()` gives its port, also when the system chose it.
+`recoveries()` of the UdpSubscriber counts the recoveries that ended, and `conflated()` the latest values they
+published. Symbols from 2^24 - 1 on have no latest value kept, as for conflation.
 
 ## Symbols
 
@@ -304,7 +337,7 @@ engine and back (`crates/net/tests/cpp.rs`).
 
 | Frame | Content |
 |---|---|
-| Hello | the session (random, new at each start) and the publisher's name: first on a connection, and in each UDP announcement |
+| Hello | the session (random, new at each start), the publisher's name, and the port of its UDP `recovery` (0 for none): first on a connection, and in each UDP announcement |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
 | Symbol | a symbol: the publisher's index, its type, version and record, and the bytes of its struct that are filled (0: all), before the first message about it, and again when more is filled |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
@@ -335,7 +368,8 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | A heartbeat goes to every TCP subscriber, also one that conflates | Not to one that conflates | Its sequence would make the subscriber count the messages it skips as lost |
 | `conflateAfter` at or above `maxClientBuffer` disconnects a subscriber before it conflates | Refused by the config | A conflation that never happens is a mistake in the config |
 | The TcpPublisher reads a subscriber when its socket is readable, and waits for a whole frame | Every millisecond, with the new connections; a frame larger than a header disconnects at once | A Snapshot is only a header: nothing waits for a frame a subscriber shouldn't send |
+| A UDP recovery is given up 5 seconds after it started | 5 seconds after the last bytes it received | A large recovery over a slow link ends, instead of starting again every 6 seconds ([nodenative#73](https://github.com/nodenative/nodenative/issues/73)) |
+| A gap from a publisher without `recovery`: nothing said | A warning, once per publisher | `recover` without `recovery` on the other side is a mistake in a config |
 
-Not there yet, refused by the config: `fullDisruptorReport`; `recovery` of the UdpPublisher and `recover` of the
-UdpSubscriber, and their `snapshot`; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and
-`receiveBuffer` of the TCP nodes.
+Not there yet, refused by the config: `fullDisruptorReport`; `snapshot` of the UdpSubscriber; QUIC (`quic`, and
+`reconnect` of the UdpSubscriber); `sendBuffer` and `receiveBuffer` of the TCP nodes.

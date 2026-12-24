@@ -20,6 +20,7 @@ use tracing::{info, warn};
 use crate::params::{
     address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
+use crate::sockets::write_some;
 use crate::stream::{Changes, Feed, Latest, PART, Snapshot, Stream};
 use crate::{tls, wire};
 
@@ -586,20 +587,7 @@ impl Client {
         let mut written = 0;
         let out = &mut self.frames.out;
         match &mut self.tls {
-            None => {
-                while self.sent < out.len() {
-                    match self.stream.write(&out[self.sent..]) {
-                        Ok(0) => return Err(ErrorKind::WriteZero.into()),
-                        Ok(count) => {
-                            self.sent += count;
-                            written += count;
-                        }
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
+            None => written = write_some(&mut self.stream, out, &mut self.sent)?,
             Some(tls) if tls.is_handshaking() => return Ok(0),
             Some(tls) => {
                 // A record at a time, once the previous ones are in the socket: rustls never holds more than one
