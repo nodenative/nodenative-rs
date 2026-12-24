@@ -155,7 +155,7 @@ nodes:
       messages: [Quotes]             # message names, or regular expressions, as for a Disruptor
       interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
       ttl: 1                         # optional: hops of multicast datagrams (1)
-      maxDatagram: 1400              # optional: bytes of a datagram, at most 65507 (1400: no fragments on Ethernet)
+      maxDatagram: 1400              # optional: bytes of a datagram, 64 to 65507 (1400: no fragments on Ethernet)
       sendBuffer: 4194304            # optional: SO_SNDBUF in bytes (macOS: also the largest datagram, 9216 bytes)
       announce: 1s                   # optional: how often the names and symbols are sent again (1s)
       announceGap: 10us              # optional: the least time between two datagrams of an announcement (10us)
@@ -166,12 +166,14 @@ nodes:
       latency: true                  # optional: measures the stage send (see Latency)
 ```
 
-It has a ring as the TcpPublisher has. Its thread puts the frames of the messages it takes from the ring into
-datagrams of at most `maxDatagram` bytes, whole frames in each (a larger frame goes alone), and sends them without
-waiting. A datagram the system refuses is lost, and counted by `lost_datagrams()`: a full send buffer, or a datagram
-too large. For another reason than a full buffer, `send_error()` keeps the error (`EMSGSIZE`: lower `maxDatagram`, or
-on macOS raise `sendBuffer`), and the publisher logs it once as a warning. `sent()` counts the messages taken from the
-ring.
+It has a ring as the TcpPublisher has. Its thread puts the frames of the messages it takes from the ring into datagrams
+of at most `maxDatagram` bytes, whole frames in each, and sends them without waiting. A larger frame goes in Part
+frames, a datagram each: a frame of 128 KiB goes in 96 datagrams of 1400 bytes. So the network sees no IP fragments, and
+a message has no limit of size but the capacities of the subscriber (and 64 MiB, the largest frame). `maxDatagram` is at
+least 64 bytes: a Part of 64 bytes carries 32 bytes of its frame. A datagram the system refuses is lost, and counted by
+`lost_datagrams()`: a full send buffer, or a datagram too large. For another reason than a full buffer, `send_error()`
+keeps the error (`EMSGSIZE`: lower `maxDatagram`, or on macOS raise `sendBuffer`), and the publisher logs it once as a
+warning. `sent()` counts the messages taken from the ring.
 
 A subscriber that starts later knows nothing of the names and symbols sent before: every `announce`, the publisher
 sends its Hello again, then the Name of every name it sent, and the Symbol of every symbol. Until then, the subscriber
@@ -209,6 +211,11 @@ dropped, and the sequence goes on from it: the subscriber starts at the first me
 `gaps()` counts the messages lost, as the holes in the sequence (or a heartbeat) show them; a lost message doesn't come
 again. A datagram that doesn't hold whole and valid frames is counted by `invalid_datagrams()`. `port()` gives the port
 it receives on, also when the system chose it.
+
+The subscriber puts the Part frames of each publisher together, and reads the frame once all its pieces came, in order.
+A piece lost or out of order loses the frame: a lost message shows its gap at the next one, as when it is lost whole.
+The pieces of the next frame start another one. Pieces of one frame with two sizes, or that don't make one frame, count
+as an invalid datagram.
 
 Several subscribers of a host can join the same group and port. A group joined through `interface` gets the datagrams
 of that interface; the publisher sends to the group through its own `interface`, and its host's subscribers receive
@@ -357,11 +364,12 @@ engine and back (`crates/net/tests/cpp.rs`).
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values; only a header |
+| Part | a piece of a frame larger than a UDP datagram: the publisher's number for the frame, its size, where the piece starts in it, and its bytes; alone in its datagram |
 
 Records are as they are in memory (little endian), each frame with a header of 16 bytes, padded to 8 bytes so the
 records stay aligned. A reader refuses a frame with a size that isn't a multiple of 8, under 16 bytes or above 64 MiB,
 or an unknown kind: the TcpSubscriber then disconnects, the UdpSubscriber counts the datagram as invalid. A datagram
-holds whole frames, and the sequence of the messages is the same as on TCP.
+holds whole frames, or a Part, and the sequence of the messages is the same as on TCP.
 
 The flag `CONFLATED` in the header of a Message makes it the latest message of its name and symbol, with the sequence it
 had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends a run of them.

@@ -3,10 +3,10 @@
 use std::mem::offset_of;
 
 use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo};
-use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, WireError};
+use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, PART_OVERHEAD, Part, WireError};
 
 /// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d; the Snapshot at d9aa34a, the
-/// filled Symbol at c1edcd9
+/// filled Symbol and the Part at c1edcd9
 const CPP: &str = "
 hello 300000000100000000000000000000004e4e57570100040008070605040302012a230000000000006665656400000000
 name 4000000002000000000000000000000003000000020000008392b372f45de1f128000000020000000800000005000700426f6f6b736d642e426f6f6b00000000
@@ -16,6 +16,7 @@ message 3800000004000100e80300000000000003000000180000000c0000000000000007000000
 message-no-symbol 2800000004000000e9030000000000000300000004000000ffffffffffffffff0700000000000000
 heartbeat 18000000050000000000000000000000e903000000000000
 snapshot 10000000060000000000000000000000
+part 300000000700000000000000000000000500000000000000380000001000000003000000180000000c00000000000000
 ";
 
 fn cpp(what: &str) -> Vec<u8> {
@@ -80,15 +81,27 @@ fn the_same_bytes_as_cpp() {
     out.clear();
     wire::append_snapshot(&mut out);
     assert_eq!(out, cpp("snapshot"));
+    out.clear();
+    assert_eq!(wire::append_part(&mut out, 5, &cpp("message"), 16, 48), 16);
+    assert_eq!(out, cpp("part"));
 }
 
 #[test]
 fn reads_what_cpp_writes() {
-    let data: Vec<u8> =
-        ["hello", "name", "symbol", "symbol-filled", "message", "message-no-symbol", "heartbeat", "snapshot"]
-            .into_iter()
-            .flat_map(cpp)
-            .collect();
+    let data: Vec<u8> = [
+        "hello",
+        "name",
+        "symbol",
+        "symbol-filled",
+        "message",
+        "message-no-symbol",
+        "heartbeat",
+        "snapshot",
+        "part",
+    ]
+    .into_iter()
+    .flat_map(cpp)
+    .collect();
     let mut offset = 0;
     let mut next = || wire::read_frame(&data, &mut offset).unwrap().unwrap();
 
@@ -128,6 +141,9 @@ fn reads_what_cpp_writes() {
     assert_eq!((heartbeat.kind, heartbeat.heartbeat().unwrap().last_sequence), (Kind::Heartbeat, 1001));
     let snapshot = next();
     assert_eq!((snapshot.kind, snapshot.body.len()), (Kind::Snapshot, 0));
+    let part = next().part().unwrap();
+    assert_eq!(part.part, Part { id: 5, total: 56, offset: 16 });
+    assert_eq!(part.bytes, &cpp("message")[16..32]);
     assert_eq!(offset, data.len());
     assert!(wire::read_frame(&data, &mut offset).unwrap().is_none(), "nothing more");
 }
@@ -171,7 +187,7 @@ fn wrong_frames() {
     let mut huge = frame(16, 1);
     huge[..4].copy_from_slice(&((64u32 << 20) + 8).to_le_bytes());
     assert_eq!(error(&huge), "a frame of 67108872 bytes: from 16 to 64 MiB, a multiple of 8");
-    assert_eq!(error(&frame(16, 7)), "a frame of unknown kind 7");
+    assert_eq!(error(&frame(16, 8)), "a frame of unknown kind 8");
     assert_eq!(error(&frame(16, 0)), "a frame of unknown kind 0");
 
     // Bodies that don't hold what their header says
@@ -185,8 +201,10 @@ fn wrong_frames() {
             Kind::Message => frame.message().map(drop),
             Kind::Heartbeat => frame.heartbeat().map(drop),
             Kind::Snapshot => Ok(()),
+            Kind::Part => frame.part().map(drop),
         }
     };
+    assert_eq!(body(24, 7).unwrap_err().0, "Part frame of 24 bytes: too small");
     assert_eq!(body(16, 5).unwrap_err().0, "Heartbeat frame of 16 bytes: too small");
     assert_eq!(body(24, 4).unwrap_err().0, "Message frame of 24 bytes: too small");
     assert_eq!(
@@ -205,4 +223,63 @@ fn wrong_frames() {
     hello[16 + offset_of!(wire::Hello, name_length)..][..2].copy_from_slice(&30u16.to_le_bytes());
     let frame = wire::read_frame(&hello, &mut 0).unwrap().unwrap();
     assert_eq!(frame.hello().unwrap_err().0, "Hello frame of 48 bytes, it needs 70");
+}
+
+/// A frame larger than a datagram, in Parts of at most 200 bytes: each piece aligned, together the frame
+#[test]
+fn parts() {
+    let mut whole = Vec::new();
+    wire::append_message(&mut whole, 5, 0, 7, &[8; 1000], 0);
+    assert_eq!(whole.len(), 1032);
+    let mut out = Vec::new();
+    let mut offset = 0;
+    let mut parts = 0;
+    while (offset as usize) < whole.len() {
+        let before = out.len();
+        offset += wire::append_part(&mut out, 9, &whole, offset, 200);
+        assert!(out.len() - before <= 200);
+        parts += 1;
+    }
+    assert_eq!(parts, 7, "168 bytes in each: (200 - {PART_OVERHEAD}) rounded down to 8");
+
+    let mut together = Vec::new();
+    let mut at = 0;
+    while let Some(frame) = wire::read_frame(&out, &mut at).unwrap() {
+        let part = frame.part().unwrap();
+        assert_eq!(part.part, Part { id: 9, total: 1032, offset: together.len() as u32 });
+        together.extend_from_slice(part.bytes);
+    }
+    assert_eq!(together, whole);
+
+    // In at most 203 bytes too: the next piece starts at a multiple of 8
+    assert_eq!(wire::append_part(&mut Vec::new(), 9, &whole, 0, 203), 168);
+
+    // The last piece of a size that is not a multiple of 8 ends at the frame's end, not at the padding
+    let mut last = Vec::new();
+    assert_eq!(wire::append_part(&mut last, 9, &whole, 1024, 200), 8);
+    assert_eq!(last.len(), PART_OVERHEAD + 8);
+}
+
+#[test]
+fn wrong_parts() {
+    // A Part frame of `total`, from `offset`, with `bytes` bytes of a piece
+    let part = |total: u32, offset: u32, bytes: usize| {
+        let mut frame = frame((PART_OVERHEAD + bytes) as u32, 7);
+        frame[16..32].copy_from_slice(bytemuck::bytes_of(&Part { id: 1, total, offset }));
+        let read = wire::read_frame(&frame, &mut 0).unwrap().unwrap();
+        read.part().map(|part| part.bytes.len()).map_err(|e| e.0)
+    };
+    assert_eq!(part(1032, 1024, 16), Ok(8), "up to the end of the frame");
+    let wrong = |total, offset| {
+        format!(
+            "Part frame of a frame of {total} bytes at {offset}: a frame from 16 bytes to 64 MiB, a multiple of 8, and \
+             a piece inside it from a multiple of 8"
+        )
+    };
+    assert_eq!(part(1028, 0, 8), Err(wrong(1028, 0)));
+    assert_eq!(part(1032, 1032, 8), Err(wrong(1032, 1032)));
+    assert_eq!(part(1032, 4, 8), Err(wrong(1032, 4)));
+    assert_eq!(part(8, 0, 8), Err(wrong(8, 0)));
+    assert_eq!(part((64 << 20) + 8, 0, 8), Err(wrong((64 << 20) + 8, 0)));
+    assert_eq!(part(1032, 0, 0), Err("Part frame without bytes".into()));
 }

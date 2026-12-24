@@ -27,6 +27,8 @@ use crate::wire;
 const CHECK: Duration = Duration::from_millis(1);
 /// The largest UDP datagram over IPv4
 const MAX_DATAGRAM: usize = 65507;
+/// The smallest `maxDatagram`: a Part frame carries at least 32 bytes of a frame
+const MIN_DATAGRAM: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -74,7 +76,8 @@ fn default_capacity() -> usize {
 }
 
 /// Sends each message of the names of `messages` to `address`, a multicast group or one address, in datagrams of
-/// whole frames, at most `maxDatagram` bytes each. See `doc/network.md`.
+/// whole frames, at most `maxDatagram` bytes each; a larger frame in Part frames, a datagram each. See
+/// `doc/network.md`.
 ///
 /// It never waits: a datagram the system refuses is lost, and counted by `lost_datagrams()`. A subscriber sees the
 /// messages it lost as a gap in their sequence.
@@ -117,6 +120,9 @@ struct Running {
     feed: Feed,
     socket: UdpSocket,
     stream: Stream,
+    /// The Part frame being sent, of the frame numbered `part_id`
+    part: Vec<u8>,
+    part_id: u64,
     /// With `recovery`: the latest message of each name and symbol, the listener, and the subscribers that recover
     latest: Option<Latest>,
     listener: Option<TcpListener>,
@@ -152,6 +158,12 @@ impl Node for UdpPublisher {
         let address = address(&params, "address")?;
         let Params { ttl, announce, announce_gap, capacity, heartbeat, .. } = params.to()?;
         let max_datagram = bytes(&params, "maxDatagram", MAX_DATAGRAM)?.unwrap_or(1400);
+        if let Some(value) = params.get("maxDatagram").filter(|_| max_datagram < MIN_DATAGRAM) {
+            let message = format!(
+                "maxDatagram of {max_datagram} bytes: at least 64, for the Parts of the larger frames"
+            );
+            return Err(value.error(message).into());
+        }
         let send_buffer = bytes(&params, "sendBuffer", i32::MAX as usize)?;
         let interface = interface(&params)?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
@@ -200,6 +212,8 @@ impl Node for UdpPublisher {
             feed,
             socket,
             stream,
+            part: Vec::new(),
+            part_id: 0,
             listener,
             recoveries: Vec::new(),
             session,
@@ -388,8 +402,8 @@ impl UdpPublisher {
         busy
     }
 
-    /// Sends the frames in datagrams: whole frames in each, at most `maxDatagram` bytes, a larger frame alone.
-    /// Returns whether it sent any.
+    /// Sends the frames in datagrams: whole frames in each, at most `maxDatagram` bytes, a larger frame in Part
+    /// frames, each in a datagram. Returns whether it sent any.
     fn flush(&self, running: &mut Running) -> bool {
         let out = &mut running.stream.out;
         if out.is_empty() {
@@ -405,11 +419,27 @@ impl UdpPublisher {
                 }
                 end += size;
             }
-            self.send(&running.socket, &out[start..end]);
+            if end - start <= self.max_datagram {
+                self.send(&running.socket, &out[start..end]);
+            } else {
+                running.part_id += 1;
+                self.send_parts(running.part_id, &out[start..end], &mut running.part, &running.socket);
+            }
             start = end;
         }
         out.clear();
         true
+    }
+
+    /// Sends a frame larger than a datagram in Part frames numbered `id`, each in a datagram
+    #[cold]
+    fn send_parts(&self, id: u64, whole: &[u8], part: &mut Vec<u8>, socket: &UdpSocket) {
+        let mut sent = 0;
+        while (sent as usize) < whole.len() {
+            part.clear();
+            sent += wire::append_part(part, id, whole, sent, self.max_datagram);
+            self.send(socket, part);
+        }
     }
 
     /// Sends a datagram, without waiting: one the system refuses is lost

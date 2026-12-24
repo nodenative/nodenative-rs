@@ -1,6 +1,6 @@
 //! UdpPublisher and UdpSubscriber: two engines in one process, or one of them and a plain UDP socket. The cases of
-//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `UdpGaps`, `UdpMulticast`, `UdpLateSubscriber` and
-//! `UdpRecovery` of the C++ nodenative, and more.
+//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `UdpLargeMessagesInParts`, `UdpParts`, `UdpGaps`,
+//! `UdpMulticast`, `UdpLateSubscriber` and `UdpRecovery` of the C++ nodenative, and more.
 
 use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Read, Write};
@@ -512,6 +512,8 @@ fn an_announcement_goes_between_the_messages() {
     const MORE: u64 = 400;
     /// Datagrams are read for that long after the first quotes: several announcements
     const WINDOW: Duration = Duration::from_millis(60);
+    /// `maxDatagram`: a Symbol frame of `MainSymbol` (16 + 32 + 64 bytes) in each datagram of the announcement, whole
+    const DATAGRAM: usize = 112;
     // Large enough for the datagrams that wait while the test is not running
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
     socket.set_recv_buffer_size(4 << 20).unwrap();
@@ -526,7 +528,7 @@ symbols: [{{ type: main, capacity: {} }}]
 nodes:
   - {{ type: Feed, name: feed, thread: feed, params: {{ table: true, symbols: {SYMBOLS} }} }}
   - {{ type: UdpPublisher, name: out, thread: out, params: {{ address: '{address}', messages: [Quotes, Books], \
-         symbols: main, maxDatagram: 100, announce: 1ms, announceGap: {}us }} }}
+         symbols: main, maxDatagram: {DATAGRAM}, announce: 1ms, announceGap: {}us }} }}
 ",
         2 * SYMBOLS,
         GAP.as_micros()
@@ -601,9 +603,9 @@ nodes:
         between += announcement[from..to].iter().filter(|frame| frame.0 == wire::Kind::Message).count();
     }
     assert!(between > 0, "quotes between the Symbols of {} announcements", hellos.len() - 1);
-    // An announcement: at least GAP between its parts, each of whole frames within 100 bytes, or one larger frame
+    // An announcement: at least GAP between its parts, each of whole frames within DATAGRAM bytes
     let sizes = first.iter().map(|(_, body)| size_of::<wire::Header>() + body.len());
-    let part = sizes.clone().max().unwrap().max(100);
+    let part = sizes.clone().max().unwrap().max(DATAGRAM);
     let least = GAP * (sizes.sum::<usize>().div_ceil(part) - 1) as u32;
     assert!(
         least * (hellos.len() - 1) as u32 <= elapsed,
@@ -634,17 +636,19 @@ fn large_datagrams() {
     b.stop().unwrap();
 }
 
-/// A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why
+/// A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why. Only macOS
+/// refuses a datagram of 32 KB, with its default sendBuffer.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_datagram_too_large() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     TO_SEND.store(0, Ordering::Release);
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
-    let mut a = engine(&publishing(&address, "levels: 10000", ""));
+    let mut a = engine(&publishing(&address, "levels: 4000", ", maxDatagram: 65507")); // a frame up to it goes whole
     send_up_to(&mut a, 9, 9);
     assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
-    send_up_to(&mut a, 10, 11); // a book of 80 KB: larger than any UDP datagram, a frame that goes alone
+    send_up_to(&mut a, 10, 11); // a book of 32 KB: above macOS's 9216 bytes
     wait_for("the lost datagram", || publisher(&mut a, |node| node.lost_datagrams()) == 1);
     assert_eq!(publisher(&mut a, |node| node.send_error()), Some(libc::EMSGSIZE));
     send_up_to(&mut a, 11, 12); // quote 11, message 12
@@ -666,6 +670,108 @@ fn a_datagram_too_large() {
     }
     assert_eq!(sequences, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12], "the book, 11, lost");
     a.stop().unwrap();
+}
+
+/// A frame larger than maxDatagram goes in Parts, each in a datagram: no IP fragments, and no size limit but the
+/// subscriber's capacities. With the smallest maxDatagram, 64 bytes, the Symbols go in Parts too, and the quotes whole.
+#[test]
+fn large_messages_in_parts() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Books of 128 KB, above the largest UDP datagram: about 95 Parts each
+    for (max_datagram, levels) in [(1400, 16384), (64, 4)] {
+        TO_SEND.store(0, Ordering::Release);
+        let mut b = engine(&subscribing("127.0.0.1:0", levels, ", symbols: main, receiveBuffer: 4194304"));
+        let port = subscriber(&mut b, |node| node.port());
+        let params = format!(", symbols: main, maxDatagram: {max_datagram}, sendBuffer: 4194304");
+        let feed = format!("levels: {levels}, table: true");
+        let mut a = engine(&publishing(&format!("127.0.0.1:{port}"), &feed, &params));
+        for book in 1..=3 {
+            send_up_to(&mut a, 10 * book, 11 * book); // one book at a time
+            wait_for("the book", || counts(&mut b).0 == 11 * book);
+        }
+        assert_eq!(counts(&mut b), (33, 0, 0, 0), "maxDatagram {max_datagram}");
+        let books = books(&mut b);
+        assert_eq!(books.len(), 3);
+        assert!(books.iter().all(|&(_, size, right)| size == levels as usize && right), "{books:?}");
+        let table = b.symbol_table::<MainSymbol>().unwrap();
+        for (seq, symbol, _) in quotes(&mut b) {
+            assert_eq!(table.at(symbol).name(), format!("S{}", seq % 5), "quote {seq}");
+        }
+        assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
+        a.stop().unwrap();
+        b.stop().unwrap();
+    }
+}
+
+/// Parts, sent by hand to a subscriber: a frame comes when all its pieces came in order; a piece lost or out of order
+/// loses it, and the next message shows the gap
+#[test]
+fn parts_by_hand() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ""));
+    let to = format!("127.0.0.1:{}", subscriber(&mut b, |node| node.port()));
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let send = |datagram: &[u8]| {
+        socket.send_to(datagram, &to).unwrap();
+    };
+    let mut id = 0;
+    // The Parts of a frame in pieces of 16 bytes, one datagram each
+    let mut parts = |whole: &[u8]| {
+        id += 1;
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        while (offset as usize) < whole.len() {
+            let mut part = Vec::new();
+            offset += wire::append_part(&mut part, id, whole, offset, 48);
+            parts.push(part);
+        }
+        parts
+    };
+    let message = |sequence: u64| {
+        let mut frame = Vec::new();
+        quote(&mut frame, sequence, sequence);
+        frame
+    };
+    let mut hello = Vec::new();
+    wire::append_hello(&mut hello, 7, "test", 0);
+    send(&hello);
+    let mut name = Vec::new(); // the Name too may come in Parts
+    wire::append_name(&mut name, 0, "Quotes", QuoteV2Msg::INFO);
+    parts(&name).iter().for_each(|piece| send(piece));
+    parts(&message(1)).iter().for_each(|piece| send(piece));
+    wait_for("quote 1", || counts(&mut b).0 == 1);
+    let second = parts(&message(2));
+    assert_eq!(second.len(), 4);
+    send(&second[0]); // the second piece lost
+    send(&second[2]);
+    send(&second[1]); // too late
+    let third = parts(&message(3));
+    send(&third[1]); // out of order
+    send(&third[0]);
+    third[2..].iter().for_each(|piece| send(piece));
+    parts(&message(4)).iter().for_each(|piece| send(piece));
+    wait_for("quote 4", || counts(&mut b).0 == 2);
+    assert_eq!(counts(&mut b), (2, 0, 2, 0), "2 and 3 lost");
+    send(&second[0]); // a piece of a frame before: starts it again, alone
+    parts(&message(5)).iter().for_each(|piece| send(piece));
+    wait_for("quote 5", || counts(&mut b).0 == 3);
+    let seqs: Vec<u64> = quotes(&mut b).iter().map(|&(seq, _, _)| seq).collect();
+    assert_eq!(seqs, [1, 4, 5]);
+    assert_eq!(counts(&mut b), (3, 0, 2, 0));
+
+    // Pieces of one frame with two sizes; Parts that make a Part
+    let sixth = parts(&message(6));
+    send(&sixth[0]);
+    let mut other = sixth[1].clone();
+    other[24..28].copy_from_slice(&64u32.to_le_bytes()); // 56 bytes in the first
+    send(&other);
+    wait_for("the other size", || counts(&mut b).3 == 1);
+    let mut nested = Vec::new();
+    wire::append_part(&mut nested, 99, &sixth[0], 0, 4096);
+    parts(&nested).iter().for_each(|piece| send(piece));
+    wait_for("the Part in Parts", || counts(&mut b).3 == 2);
+    assert_eq!(counts(&mut b), (3, 0, 2, 2));
+    b.stop().unwrap();
 }
 
 #[test]
@@ -746,6 +852,12 @@ fn config_errors() {
             "address: '127.0.0.1:9', messages: [Quotes], maxDatagram: 65508",
             "65508",
             "maxDatagram: at most 65507 bytes",
+        ),
+        (
+            "UdpPublisher",
+            "address: '127.0.0.1:9', messages: [Quotes], maxDatagram: 63",
+            "63",
+            "maxDatagram of 63 bytes: at least 64, for the Parts of the larger frames",
         ),
         (
             "UdpPublisher",
