@@ -1,0 +1,23 @@
+Thu 24 Dec 2026 14:09:25 GMT
+14:09  up 7 days, 16:38, 2 users, load averages: 2.43 5.88 8.60
+building
+round 1 of 5
+round 2 of 5
+round 3 of 5
+round 4 of 5
+round 5 of 5
+
+symbols, ns, median                              C++   C++ LTO      Rust  Rust LTO
+find, 10000 symbols                            37.66     37.04     30.13     29.82
+find a symbol that is not there                24.49     24.50     15.45     15.31
+get_index of a symbol that is there            37.51     40.93     31.68     34.03
+get_index of a new symbol                      37.32     38.02     27.86     28.37
+at, 10000 symbols                               1.37      1.39      1.98      1.42
+get_index through a parent view, 3 levels      37.12     41.44     32.74     31.26
+get_index of a known symbol, all its fields     37.55     44.93     36.67     37.59
+get_index that fills the levels a parent added     45.77     56.93     56.63     55.45
+find on 4 threads at once                      43.07     41.66     34.71     33.99
+Thu 24 Dec 2026 14:09:52 GMT
+14:09  up 7 days, 16:39, 2 users, load averages: 3.01 5.75 8.47
+
+[exited with code 0]

@@ -1,0 +1,181 @@
+bench	program	case	fastest	median	p99
+symbols	cpp-lto	find, 10000 symbols	45.13	47.44	57.42
+symbols	cpp-lto	find a symbol that is not there	29.47	30.00	32.08
+symbols	cpp-lto	get_index of a symbol that is there	47.04	48.27	49.34
+symbols	cpp-lto	get_index of a new symbol	45.42	45.51	45.85
+symbols	cpp-lto	at, 10000 symbols	1.81	1.85	1.91
+symbols	cpp-lto	get_index through a parent view, 3 levels	48.33	48.53	49.35
+symbols	cpp-lto	get_index of a known symbol, all its fields	48.80	49.00	49.71
+symbols	cpp-lto	get_index that fills the levels a parent added	56.77	57.40	58.31
+symbols	cpp-lto	find on 4 threads at once	46.35	46.91	52.29
+symbols	rust	find, 10000 symbols	36.48	37.12	40.74
+symbols	rust	find a symbol that is not there	18.13	18.24	19.18
+symbols	rust	get_index of a symbol that is there	38.71	38.80	40.23
+symbols	rust	get_index of a new symbol	28.75	33.33	42.13
+symbols	rust	at, 10000 symbols	1.46	1.50	3.70
+symbols	rust	get_index through a parent view, 3 levels	30.90	32.32	37.25
+symbols	rust	get_index of a known symbol, all its fields	35.82	38.31	63.39
+symbols	rust	get_index that fills the levels a parent added	60.13	61.67	78.16
+symbols	rust	find on 4 threads at once	31.33	34.75	49.32
+symbols	rust-lto	find, 10000 symbols	29.44	30.50	48.40
+symbols	rust-lto	find a symbol that is not there	15.18	16.31	33.95
+symbols	rust-lto	get_index of a symbol that is there	36.15	39.93	57.51
+symbols	rust-lto	get_index of a new symbol	34.94	35.15	37.97
+symbols	rust-lto	at, 10000 symbols	1.80	1.85	1.93
+symbols	rust-lto	get_index through a parent view, 3 levels	33.87	34.09	39.95
+symbols	rust-lto	get_index of a known symbol, all its fields	33.92	38.40	47.40
+symbols	rust-lto	get_index that fills the levels a parent added	58.49	67.77	82.74
+symbols	rust-lto	find on 4 threads at once	31.15	34.23	45.73
+symbols	cpp	find, 10000 symbols	39.35	40.44	45.11
+symbols	cpp	find a symbol that is not there	24.48	26.31	28.00
+symbols	cpp	get_index of a symbol that is there	37.94	40.03	45.38
+symbols	cpp	get_index of a new symbol	39.18	41.25	43.87
+symbols	cpp	at, 10000 symbols	1.42	1.44	1.46
+symbols	cpp	get_index through a parent view, 3 levels	36.27	41.67	57.15
+symbols	cpp	get_index of a known symbol, all its fields	36.17	37.10	63.69
+symbols	cpp	get_index that fills the levels a parent added	44.52	47.73	74.99
+symbols	cpp	find on 4 threads at once	40.44	46.76	56.91
+symbols	rust	find, 10000 symbols	33.55	35.38	37.85
+symbols	rust	find a symbol that is not there	17.07	18.06	20.62
+symbols	rust	get_index of a symbol that is there	31.70	33.32	39.90
+symbols	rust	get_index of a new symbol	29.80	30.94	32.90
+symbols	rust	at, 10000 symbols	1.50	1.59	2.34
+symbols	rust	get_index through a parent view, 3 levels	31.68	33.24	50.20
+symbols	rust	get_index of a known symbol, all its fields	34.36	37.65	75.56
+symbols	rust	get_index that fills the levels a parent added	54.65	57.60	70.35
+symbols	rust	find on 4 threads at once	31.37	34.50	43.20
+symbols	rust-lto	find, 10000 symbols	30.10	30.18	43.37
+symbols	rust-lto	find a symbol that is not there	15.08	15.48	17.23
+symbols	rust-lto	get_index of a symbol that is there	32.14	33.59	59.45
+symbols	rust-lto	get_index of a new symbol	29.02	29.79	34.94
+symbols	rust-lto	at, 10000 symbols	1.66	1.73	6.12
+symbols	rust-lto	get_index through a parent view, 3 levels	32.92	39.92	66.48
+symbols	rust-lto	get_index of a known symbol, all its fields	38.24	44.93	54.70
+symbols	rust-lto	get_index that fills the levels a parent added	58.87	59.61	81.31
+symbols	rust-lto	find on 4 threads at once	30.52	35.28	38.67
+symbols	cpp	find, 10000 symbols	40.30	41.43	45.32
+symbols	cpp	find a symbol that is not there	26.25	27.60	29.75
+symbols	cpp	get_index of a symbol that is there	41.79	43.05	45.16
+symbols	cpp	get_index of a new symbol	42.03	43.33	45.59
+symbols	cpp	at, 10000 symbols	1.49	1.52	1.54
+symbols	cpp	get_index through a parent view, 3 levels	38.12	40.18	68.03
+symbols	cpp	get_index of a known symbol, all its fields	38.04	39.65	52.58
+symbols	cpp	get_index that fills the levels a parent added	47.28	48.97	64.25
+symbols	cpp	find on 4 threads at once	40.59	42.40	46.24
+symbols	cpp-lto	find, 10000 symbols	36.86	38.77	49.93
+symbols	cpp-lto	find a symbol that is not there	23.21	28.83	37.17
+symbols	cpp-lto	get_index of a symbol that is there	37.45	41.86	46.25
+symbols	cpp-lto	get_index of a new symbol	38.46	39.55	57.43
+symbols	cpp-lto	at, 10000 symbols	1.47	1.53	1.99
+symbols	cpp-lto	get_index through a parent view, 3 levels	40.09	42.98	52.24
+symbols	cpp-lto	get_index of a known symbol, all its fields	41.42	43.64	48.10
+symbols	cpp-lto	get_index that fills the levels a parent added	50.89	52.51	55.21
+symbols	cpp-lto	find on 4 threads at once	38.75	44.32	46.89
+symbols	rust-lto	find, 10000 symbols	29.77	34.94	42.08
+symbols	rust-lto	find a symbol that is not there	15.21	15.37	31.35
+symbols	rust-lto	get_index of a symbol that is there	32.37	33.18	43.23
+symbols	rust-lto	get_index of a new symbol	27.38	29.44	31.11
+symbols	rust-lto	at, 10000 symbols	1.52	1.56	1.60
+symbols	rust-lto	get_index through a parent view, 3 levels	31.77	38.71	70.56
+symbols	rust-lto	get_index of a known symbol, all its fields	43.10	44.92	60.35
+symbols	rust-lto	get_index that fills the levels a parent added	58.64	59.46	69.11
+symbols	rust-lto	find on 4 threads at once	30.64	35.00	47.73
+symbols	cpp	find, 10000 symbols	38.12	38.31	51.67
+symbols	cpp	find a symbol that is not there	23.59	24.76	34.18
+symbols	cpp	get_index of a symbol that is there	35.89	37.81	68.03
+symbols	cpp	get_index of a new symbol	39.17	46.78	60.47
+symbols	cpp	at, 10000 symbols	1.66	1.68	2.08
+symbols	cpp	get_index through a parent view, 3 levels	37.62	45.94	53.37
+symbols	cpp	get_index of a known symbol, all its fields	37.55	38.53	73.18
+symbols	cpp	get_index that fills the levels a parent added	44.30	44.70	110.30
+symbols	cpp	find on 4 threads at once	39.46	42.23	66.08
+symbols	cpp-lto	find, 10000 symbols	38.48	39.60	47.50
+symbols	cpp-lto	find a symbol that is not there	25.01	26.29	28.25
+symbols	cpp-lto	get_index of a symbol that is there	41.25	42.84	52.49
+symbols	cpp-lto	get_index of a new symbol	38.90	40.76	45.46
+symbols	cpp-lto	at, 10000 symbols	1.55	1.60	2.99
+symbols	cpp-lto	get_index through a parent view, 3 levels	41.34	42.50	47.02
+symbols	cpp-lto	get_index of a known symbol, all its fields	41.77	42.85	44.69
+symbols	cpp-lto	get_index that fills the levels a parent added	49.72	50.52	55.16
+symbols	cpp-lto	find on 4 threads at once	37.96	41.42	55.55
+symbols	rust	find, 10000 symbols	30.03	35.85	44.60
+symbols	rust	find a symbol that is not there	15.45	18.43	22.45
+symbols	rust	get_index of a symbol that is there	32.45	32.69	41.47
+symbols	rust	get_index of a new symbol	28.65	29.20	42.96
+symbols	rust	at, 10000 symbols	1.58	1.62	2.34
+symbols	rust	get_index through a parent view, 3 levels	32.41	34.00	71.36
+symbols	rust	get_index of a known symbol, all its fields	44.29	45.90	65.49
+symbols	rust	get_index that fills the levels a parent added	67.72	70.14	71.71
+symbols	rust	find on 4 threads at once	30.83	35.47	44.83
+symbols	cpp	find, 10000 symbols	37.53	38.03	52.75
+symbols	cpp	find a symbol that is not there	24.06	25.11	37.46
+symbols	cpp	get_index of a symbol that is there	35.20	40.17	63.52
+symbols	cpp	get_index of a new symbol	43.60	43.79	47.02
+symbols	cpp	at, 10000 symbols	1.40	1.65	3.08
+symbols	cpp	get_index through a parent view, 3 levels	37.58	41.31	58.78
+symbols	cpp	get_index of a known symbol, all its fields	37.09	39.59	65.69
+symbols	cpp	get_index that fills the levels a parent added	45.46	45.67	59.86
+symbols	cpp	find on 4 threads at once	39.38	42.86	57.07
+symbols	cpp-lto	find, 10000 symbols	37.38	37.61	47.69
+symbols	cpp-lto	find a symbol that is not there	22.87	24.46	52.48
+symbols	cpp-lto	get_index of a symbol that is there	36.98	41.41	46.94
+symbols	cpp-lto	get_index of a new symbol	39.76	39.83	58.93
+symbols	cpp-lto	at, 10000 symbols	1.59	1.63	2.07
+symbols	cpp-lto	get_index through a parent view, 3 levels	41.47	42.67	52.83
+symbols	cpp-lto	get_index of a known symbol, all its fields	39.19	47.99	50.16
+symbols	cpp-lto	get_index that fills the levels a parent added	43.79	46.32	69.32
+symbols	cpp-lto	find on 4 threads at once	37.94	41.41	52.26
+symbols	rust	find, 10000 symbols	30.67	33.89	36.86
+symbols	rust	find a symbol that is not there	16.45	16.96	18.46
+symbols	rust	get_index of a symbol that is there	34.08	35.01	37.33
+symbols	rust	get_index of a new symbol	31.33	32.55	34.59
+symbols	rust	at, 10000 symbols	1.57	1.62	1.78
+symbols	rust	get_index through a parent view, 3 levels	33.24	36.63	39.00
+symbols	rust	get_index of a known symbol, all its fields	37.00	51.51	84.38
+symbols	rust	get_index that fills the levels a parent added	60.55	63.78	123.89
+symbols	rust	find on 4 threads at once	30.88	34.48	41.30
+symbols	rust-lto	find, 10000 symbols	29.40	29.56	43.80
+symbols	rust-lto	find a symbol that is not there	15.29	15.38	32.96
+symbols	rust-lto	get_index of a symbol that is there	32.89	35.34	47.29
+symbols	rust-lto	get_index of a new symbol	30.76	31.61	33.55
+symbols	rust-lto	at, 10000 symbols	1.69	1.74	2.37
+symbols	rust-lto	get_index through a parent view, 3 levels	32.77	33.72	43.19
+symbols	rust-lto	get_index of a known symbol, all its fields	35.52	38.02	44.61
+symbols	rust-lto	get_index that fills the levels a parent added	57.96	60.49	64.60
+symbols	rust-lto	find on 4 threads at once	32.40	34.41	42.64
+symbols	cpp-lto	find, 10000 symbols	38.76	40.78	43.00
+symbols	cpp-lto	find a symbol that is not there	26.40	27.19	28.80
+symbols	cpp-lto	get_index of a symbol that is there	42.29	43.54	46.52
+symbols	cpp-lto	get_index of a new symbol	40.76	41.89	43.19
+symbols	cpp-lto	at, 10000 symbols	1.50	1.54	1.61
+symbols	cpp-lto	get_index through a parent view, 3 levels	42.46	43.77	46.07
+symbols	cpp-lto	get_index of a known symbol, all its fields	41.94	43.06	45.58
+symbols	cpp-lto	get_index that fills the levels a parent added	50.32	52.24	54.38
+symbols	cpp-lto	find on 4 threads at once	39.89	43.83	54.11
+symbols	rust	find, 10000 symbols	30.47	31.24	33.84
+symbols	rust	find a symbol that is not there	15.33	15.68	24.12
+symbols	rust	get_index of a symbol that is there	32.42	34.03	36.13
+symbols	rust	get_index of a new symbol	28.51	29.94	51.55
+symbols	rust	at, 10000 symbols	1.67	1.78	2.98
+symbols	rust	get_index through a parent view, 3 levels	30.67	35.88	44.16
+symbols	rust	get_index of a known symbol, all its fields	37.60	38.86	47.85
+symbols	rust	get_index that fills the levels a parent added	57.83	61.98	71.89
+symbols	rust	find on 4 threads at once	33.42	37.71	47.24
+symbols	rust-lto	find, 10000 symbols	30.67	32.43	47.29
+symbols	rust-lto	find a symbol that is not there	17.93	18.55	19.82
+symbols	rust-lto	get_index of a symbol that is there	30.56	33.39	47.97
+symbols	rust-lto	get_index of a new symbol	29.55	30.45	34.76
+symbols	rust-lto	at, 10000 symbols	1.53	1.57	1.74
+symbols	rust-lto	get_index through a parent view, 3 levels	32.59	34.28	42.79
+symbols	rust-lto	get_index of a known symbol, all its fields	37.70	42.36	70.25
+symbols	rust-lto	get_index that fills the levels a parent added	57.80	59.31	81.79
+symbols	rust-lto	find on 4 threads at once	31.88	38.16	42.25
+symbols	cpp	find, 10000 symbols	39.16	39.31	47.65
+symbols	cpp	find a symbol that is not there	22.79	25.48	54.46
+symbols	cpp	get_index of a symbol that is there	35.31	37.05	63.54
+symbols	cpp	get_index of a new symbol	37.43	38.30	84.35
+symbols	cpp	at, 10000 symbols	1.33	1.36	1.38
+symbols	cpp	get_index through a parent view, 3 levels	37.25	38.20	51.27
+symbols	cpp	get_index of a known symbol, all its fields	38.23	39.97	58.50
+symbols	cpp	get_index that fills the levels a parent added	54.90	56.56	58.07
+symbols	cpp	find on 4 threads at once	38.97	42.52	62.76

@@ -1,11 +1,12 @@
 extern crate nodenative_core as nodenative;
 
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 
+use bytemuck::Zeroable;
 use nodenative::{
-    Flex, MainSymbol, NameTooLong, Record, RecordId, Symbol, SymbolError, SymbolId, SymbolStore, SymbolTable,
-    TableFull, element, message, symbol,
+    Dim, Flex, MainSymbol, NameTooLong, Record, RecordId, Symbol, SymbolError, SymbolId, SymbolStore,
+    SymbolTable, TableFull, element, message, symbol,
 };
 
 #[symbol("venue", version = 1)]
@@ -280,6 +281,227 @@ fn threads() {
     assert!(ids.iter().all(|other| *other == ids[0]), "one ID per symbol");
     for (n, id) in ids[0].iter().enumerate() {
         assert_eq!(table.at(*id).name(), format!("S{n}"));
+    }
+}
+
+fn option(text: &str, currency: u64, strike: i64) -> OptionSym {
+    OptionSym { h: stock(text, currency), strike }
+}
+
+/// The table of options, and its views as stocks and as names
+fn levels(
+    capacity: u64,
+) -> (SymbolTable<Flex<OptionSym>>, SymbolTable<Flex<StockSym>>, SymbolTable<MainSymbol>) {
+    let options = table::<Flex<OptionSym>>(capacity, &[3]);
+    let stocks = SymbolTable::new(options.store().clone()).unwrap();
+    let names = SymbolTable::new(options.store().clone()).unwrap();
+    (options, stocks, names)
+}
+
+/// What `run` logs on this thread, without times and colors
+fn logs(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
+}
+
+/// A feed adds a symbol by its name; nodes that know more give the fields of their level: the same ID, each level
+/// filled once
+#[test]
+fn levels_are_filled_once() {
+    let (options, stocks, names) = levels(10);
+    let id = names.get_index(&name("AAPL 150C")).unwrap();
+    let before = options.at(id);
+    assert_eq!((names.filled(id), stocks.filled(id), options.filled(id)), (true, false, false));
+    assert_eq!((before.h.currency, before.strike), (0, 0), "not filled: 0");
+    assert_eq!(options.store().filled(id), Some(size_of::<MainSymbol>() as u32));
+
+    assert_eq!(stocks.get_index(&stock("AAPL 150C", 840)), Ok(id));
+    assert_eq!((stocks.filled(id), options.filled(id)), (true, false));
+    assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 0));
+    assert_eq!(options.get_index(&option("AAPL 150C", 840, 150)), Ok(id));
+    assert!(options.filled(id));
+    assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150));
+    assert_eq!((before.h.currency, before.strike), (0, 0), "a reference keeps the values it had");
+    assert_eq!(options.store().filled(id), Some(<Flex<OptionSym>>::INFO.size));
+    assert_eq!((names.at(id).name(), options.len()), ("AAPL 150C".into(), 1));
+    assert_eq!((options.filled(SymbolId(1)), options.store().filled(SymbolId(1))), (false, None));
+
+    // A symbol added whole fills nothing more; one added by name after it is filled as the first
+    let msft = options.get_index(&option("MSFT 90P", 978, 90)).unwrap();
+    let ibm = names.get_index(&name("IBM")).unwrap();
+    assert_eq!(stocks.get_index(&stock("IBM", 840)), Ok(ibm));
+    assert_eq!((stocks.at(ibm).currency, options.filled(ibm), options.at(msft).strike), (840, false, 90));
+}
+
+/// A fill keeps the arrays of a symbol, and the capacities of the table: the descriptors of a key are not used
+#[test]
+fn a_fill_keeps_the_arrays() {
+    let (options, stocks, _) = levels(4);
+    let add = |stock: &mut Flex<StockSym>| {
+        stock.array_mut(StockSym::LISTINGS).push(Listing { venue: SymbolId(2), lot_size: 100 }).unwrap();
+    };
+    let id = stocks.get_index_with(&stock("MSFT 90P", 978), add).unwrap();
+    let mut key = option("MSFT 90P", 978, 90);
+    let dims = <Flex<OptionSym>>::INFO.dims_offset as usize;
+    bytemuck::bytes_of_mut(&mut key)[dims..dims + size_of::<Dim>()].fill(0xff);
+    let logs = logs(|| assert_eq!(options.get_index(&key), Ok(id)));
+    assert_eq!(logs, "", "the descriptors don't differ");
+    assert_eq!(options.at(id).strike, 90);
+    let listings = options.at(id).array(StockSym::LISTINGS);
+    assert_eq!((listings.len(), listings[0].lot_size), (1, 100));
+    let store = options.store();
+    assert_eq!(store.info().dim(store.get(id).unwrap().bytes(), 0).capacity, 3, "of the table");
+}
+
+/// A symbol larger than a chunk of versions (64 KiB) gets one of its own, and the next fills a new chunk
+#[test]
+fn large_symbols_are_filled() {
+    let options = table::<Flex<OptionSym>>(3, &[5000]);
+    let stocks = SymbolTable::<Flex<StockSym>>::new(options.store().clone()).unwrap();
+    assert!(options.store().slot_size() > 64 << 10);
+    let ids: Vec<_> =
+        ["A", "B", "C"].iter().map(|text| stocks.get_index(&stock(text, 840)).unwrap()).collect();
+    for (strike, (text, &id)) in ["A", "B", "C"].iter().zip(&ids).enumerate() {
+        assert_eq!(options.get_index(&option(text, 840, strike as i64 + 1)), Ok(id));
+    }
+    let strikes: Vec<_> = ids.iter().map(|&id| options.at(id).strike).collect();
+    assert_eq!(strikes, [1, 2, 3]);
+}
+
+/// Keys with other values for filled fields: the symbol keeps the first ones, and it is logged once per symbol and
+/// level
+#[test]
+fn other_values_are_logged() {
+    let (options, stocks, names) = levels(4);
+    let logs = logs(|| {
+        let id = names.get_index(&name("AAPL 150C")).unwrap();
+        assert_eq!(stocks.get_index(&stock("AAPL 150C", 840)), Ok(id));
+        assert_eq!(stocks.get_index(&stock("AAPL 150C", 840)), Ok(id), "the same values");
+        assert_eq!(stocks.get_index(&stock("AAPL 150C", 978)), Ok(id));
+        assert_eq!(stocks.get_index(&stock("AAPL 150C", 36)), Ok(id), "logged before");
+        // Fills the option's level, and has another currency
+        assert_eq!(options.get_index(&option("AAPL 150C", 978, 150)), Ok(id));
+        assert_eq!(options.get_index(&option("AAPL 150C", 840, 155)), Ok(id));
+        assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150), "the first values");
+        let msft = options.get_index(&option("MSFT", 978, 90)).unwrap();
+        assert_eq!(stocks.get_index(&stock("MSFT", 840)), Ok(msft));
+        assert_eq!(names.get_index(&name("MSFT")), Ok(msft), "a name has nothing to compare");
+        // The first other value comes with a fill
+        let ibm = stocks.get_index(&stock("IBM", 840)).unwrap();
+        assert_eq!(options.get_index(&option("IBM", 978, 1)), Ok(ibm));
+        assert_eq!((options.at(ibm).h.currency, options.at(ibm).strike), (840, 1));
+        // A table whose symbols were all added whole
+        let whole = table::<Flex<OptionSym>>(2, &[1]);
+        let vod = whole.get_index(&option("VOD", 826, 1)).unwrap();
+        assert_eq!(whole.get_index(&option("VOD", 826, 2)), Ok(vod));
+        assert_eq!(whole.at(vod).strike, 1);
+    });
+    let warnings: Vec<_> = logs.lines().map(|line| line.split_once(": ").unwrap()).collect();
+    let other = |symbol, level| {
+        format!(
+            "symbol table equity.Option: symbol {symbol}: a key has other values for the fields of {level}, filled \
+             before: they keep the first ones"
+        )
+    };
+    assert_eq!(
+        warnings,
+        [
+            (" WARN nodenative_core::symbol::store", other("AAPL 150C", "equity.Stock").as_str()),
+            (" WARN nodenative_core::symbol::store", other("AAPL 150C", "equity.Option").as_str()),
+            (" WARN nodenative_core::symbol::store", other("MSFT", "equity.Stock").as_str()),
+            (" WARN nodenative_core::symbol::store", other("IBM", "equity.Stock").as_str()),
+            (" WARN nodenative_core::symbol::store", other("VOD", "equity.Option").as_str()),
+        ]
+    );
+}
+
+/// A key of an older version fills the fields it has; one of a newer version fills the others
+#[test]
+fn a_newer_version_fills_its_fields() {
+    let v2 = table::<Flex<StockV2Sym>>(4, &[2]);
+    let v1 = SymbolTable::<Flex<StockSym>>::new(v2.store().clone()).unwrap();
+    let id = v1.get_index(&stock("AAPL", 840)).unwrap();
+    assert_eq!((v1.filled(id), v2.filled(id)), (true, false));
+    let key = StockV2Sym { h: name("AAPL"), currency: 840, tick_size: 0.01, ..Zeroable::zeroed() };
+    assert_eq!(v2.get_index(&key), Ok(id));
+    assert_eq!((v2.filled(id), v2.at(id).tick_size), (true, 0.01));
+
+    // From another process: a record of the older version
+    let mut msft = StockSym::boxed(1);
+    (msft.h, msft.currency) = (name("MSFT"), 978);
+    let words = sent(&*msft);
+    let from_size = <Flex<StockSym>>::INFO.size;
+    let id = v2.store().intern_received(from_size, bytemuck::cast_slice(&words), &mut Vec::new()).unwrap();
+    assert_eq!((v2.store().filled(id), v2.filled(id)), (Some(from_size), false));
+    let key = StockV2Sym { h: name("MSFT"), currency: 978, tick_size: 0.05, ..Zeroable::zeroed() };
+    assert_eq!(v2.get_index(&key), Ok(id));
+    assert_eq!((v2.at(id).currency, v2.at(id).tick_size), (978, 0.05));
+}
+
+/// Threads that fill the levels of symbols while others read them: a reader sees each level whole, or 0
+#[test]
+fn fills_while_others_read() {
+    const SYMBOLS: u64 = if cfg!(miri) { 20 } else { 2000 };
+    let (options, stocks, names) = levels(SYMBOLS);
+    let text = |n: u64| format!("S{n}");
+    let ids: Vec<_> = (0..SYMBOLS).map(|n| names.get_index(&name(&text(n))).unwrap()).collect();
+    let currency = |n: u64| 1000 + n;
+    let strike = |n: u64| 2000 + n as i64;
+    let go = Barrier::new(4);
+    std::thread::scope(|scope| {
+        // One fills the stocks then the options, from the start; the other the options at once, from the end
+        scope.spawn(|| {
+            go.wait();
+            for n in 0..SYMBOLS {
+                stocks.get_index(&stock(&text(n), currency(n))).unwrap();
+            }
+            for n in 0..SYMBOLS {
+                options.get_index(&option(&text(n), currency(n), strike(n))).unwrap();
+            }
+        });
+        scope.spawn(|| {
+            go.wait();
+            for n in (0..SYMBOLS).rev() {
+                options.get_index(&option(&text(n), currency(n), strike(n))).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            scope.spawn(|| {
+                go.wait();
+                for _ in 0..3 {
+                    for (n, &id) in ids.iter().enumerate() {
+                        let n = n as u64;
+                        let filled = options.filled(id);
+                        let symbol = options.at(id);
+                        assert!(symbol.h.currency == 0 || symbol.h.currency == currency(n), "{n}");
+                        assert!(symbol.strike == 0 || symbol.strike == strike(n), "{n}");
+                        assert!(!filled || symbol.strike == strike(n), "filled: a get has the fields");
+                    }
+                }
+            });
+        }
+    });
+    for (n, &id) in ids.iter().enumerate() {
+        let n = n as u64;
+        assert_eq!((options.at(id).h.currency, options.at(id).strike), (currency(n), strike(n)));
     }
 }
 

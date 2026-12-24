@@ -430,16 +430,22 @@ and [symbols.cpp](../bench/cpp/symbols.cpp). The design: [symbols](symbols.md#th
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
-| find, 10000 symbols | 39.2 | 40.3 | 37.1 | 33.4 |
-| find a symbol that is not there | 25.4 | 25.8 | 20.0 | 16.1 |
-| get_index of a symbol that is there | 47.4 | 38.8 | 37.6 | 33.0 |
-| get_index of a new symbol | 39.2 | 36.2 | 32.9 | 29.2 |
-| find on 4 threads at once | 48.1 | 42.6 | 40.5 | 35.9 |
+| find, 10000 symbols | 39.3 | 39.6 | 35.4 | 30.5 |
+| find a symbol that is not there | 25.5 | 27.2 | 18.1 | 15.5 |
+| get_index of a symbol that is there | 40.0 | 42.8 | 34.0 | 33.6 |
+| get_index of a new symbol | 43.3 | 40.8 | 30.9 | 30.5 |
+| at, 10000 symbols | 1.52 | 1.60 | 1.62 | 1.73 |
+| get_index through a parent view, 3 levels | 41.3 | 43.0 | 34.0 | 34.3 |
+| get_index of a known symbol, all its fields | 39.6 | 43.6 | 38.9 | 42.4 |
+| get_index that fills the levels a parent added | 47.7 | 52.2 | 62.0 | 59.6 |
+| find on 4 threads at once | 42.5 | 43.8 | 34.8 | 35.0 |
 
-The same run as the rings, at load 4 to 6: indicative. Raw results:
-[2026-12-21-i9-9980HK-all.tsv](../bench/results/2026-12-21-i9-9980HK-all.tsv). Both hash the key and probe an
-open-addressing index; Rust hashes with [foldhash](https://crates.io/crates/foldhash). The finds on 4 threads at once
-show that readers don't slow each other down, in both.
+`bench/compare.sh 5`, nodenative `6123e50` (its PR 62, the fill), 2026-12-24 14:16, load 2.4 to 3.0: indicative for
+differences of a few ns. Raw results:
+[2026-12-24-i9-9980HK-symbols-fill.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill.tsv).
+Both hash the key and probe an open-addressing index; Rust hashes with [foldhash](https://crates.io/crates/foldhash).
+The finds on 4 threads at once show that readers don't slow each other down, in both. The cases of 3 levels use
+`BenchOption`: a `MainSymbol`, the currency and lot size of a stock, the strike of an option (80 bytes).
 
 ### SymbolKey
 
@@ -456,6 +462,59 @@ show that readers don't slow each other down, in both.
 | find on 4 threads at once | 33.9 | 33.0 |
 
 The medians of the rounds. The same within the noise: the code of the hash didn't change, only its place.
+
+### Filling the levels
+
+A `get_index` with a key of a deeper level fills the fields that the symbol doesn't have
+([symbols](symbols.md#filling-the-levels)). The same bench before and after, `main` with the bench of the branch and
+the branch, in turns, 10 rounds, 2026-12-24 13:28, load 2.3 to 3.0, both built with every function aligned to 64 bytes
+(where the code lands moves results: [Snapshots](#snapshots)):
+[2026-12-24-i9-9980HK-symbols-fill-turns.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill-turns.tsv).
+
+| Case | Before | After |
+|---|---:|---:|
+| find, 10000 symbols | 31.7 | 31.3 |
+| find a symbol that is not there | 16.2 | 15.6 |
+| get_index of a symbol that is there | 31.3 | 33.8 |
+| get_index of a new symbol | 28.6 | 28.3 |
+| at, 10000 symbols | 1.40 | 1.50 |
+| get_index through a parent view, 3 levels | 31.8 | 34.8 |
+| get_index of a known symbol, all its fields | 30.9 | 41.7 |
+| get_index that fills the levels a parent added | 31.9 | 58.6 |
+| find on 4 threads at once | 34.8 | 35.6 |
+
+The medians of the rounds, in ns. Before, a key of a deeper level filled nothing.
+
+- A lookup by the identity is the same within the noise: a key no longer than the identity returns after one
+  compare. `at` loads the pointer of the version: 0.1 ns more.
+- A known symbol with all its fields takes 10 ns more: the table compares the other fields of the key with the
+  symbol's, to log other values. Those of `BenchOption` are at bytes 64 to 80, on the second cache line of the slot,
+  which a lookup by name doesn't read. C++ compares nothing there.
+- A fill takes 27 ns more, once per symbol and level: the mutex, a copy of the slot into a new version, and the lines
+  of `filled` and of the versions.
+
+Three experiments, in turns with both, 10 rounds, 2026-12-24 13:34, load 2.8 to 3.0: indicative.
+[2026-12-24-i9-9980HK-symbols-fill-variants.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill-variants.tsv).
+
+| Build | All its fields | Fills |
+|---|---:|---:|
+| before | 32.9 | 31.4 |
+| after | 39.3 | 60.4 |
+| after, without the compare of the values | 35.4 | 55.8 |
+| after, with a prefetch of the end of the struct at the probe | 35.7 | 55.8 |
+| after, with the memory of every fill written in advance | 39.2 | 58.3 |
+
+- The compare costs about 4 ns. A prefetch of its line, as soon as the probe has an ID, wins them back, but within the
+  noise (faster in 8 rounds of 10, -11 to +2.5 ns), and it costs every lookup an instruction: not done.
+- The fills don't wait for new pages: memory written in advance changes nothing.
+
+Against C++ (the table above), a fill takes 10 to 14 ns more: C++ writes the fields in place, into a cache line the
+lookup just read, and unlocks with a store; Rust writes a new version ([why](symbols.md#different-from-the-c-version)),
+and `parking_lot` unlocks with a compare-and-swap. A known symbol with all its fields is as fast as in C++, which
+doesn't compare the values. A first run, at 14:09, before `SymbolStore::len` and the ranges of the compare were
+`#[inline]`:
+[2026-12-24-i9-9980HK-symbols-fill-uninlined.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill-uninlined.tsv).
+Without LTO, `at` called `len` from the bench's crate: 2.0 ns, 1.5 to 1.8 after.
 
 ## Latency
 

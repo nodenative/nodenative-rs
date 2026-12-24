@@ -1,0 +1,365 @@
+# The symbols bench, before (main a639807 with the bench of the branch) and after (symbol-fill), default builds and
+# builds with every function aligned to 64 bytes (-a64; RUSTFLAGS="-C llvm-args=-align-all-functions=6"), in turns, the
+# order swapped each round, 10 rounds, 2026-12-24 13:28 to 13:32; load: the 1-minute load at the start of each round
+build	round	load	case	fastest	median	p99
+before	1	2.80	find, 10000 symbols	29.07	29.12	46.71
+before	1	2.80	find a symbol that is not there	16.08	16.99	39.12
+before	1	2.80	get_index of a symbol that is there	30.47	31.23	64.09
+before	1	2.80	get_index of a new symbol	27.68	27.92	51.71
+before	1	2.80	at, 10000 symbols	1.33	1.34	1.38
+before	1	2.80	get_index through a parent view, 3 levels	30.64	30.76	56.13
+before	1	2.80	get_index of a known symbol, all its fields	30.79	31.58	75.14
+before	1	2.80	get_index that fills the levels a parent added	31.04	37.22	73.62
+before	1	2.80	find on 4 threads at once	31.80	37.28	44.39
+after	1	2.80	find, 10000 symbols	30.98	36.37	55.04
+after	1	2.80	find a symbol that is not there	15.82	16.17	32.33
+after	1	2.80	get_index of a symbol that is there	33.56	39.52	70.91
+after	1	2.80	get_index of a new symbol	28.33	30.46	49.92
+after	1	2.80	at, 10000 symbols	1.41	1.45	3.26
+after	1	2.80	get_index through a parent view, 3 levels	31.76	37.04	62.23
+after	1	2.80	get_index of a known symbol, all its fields	35.68	40.29	71.71
+after	1	2.80	get_index that fills the levels a parent added	55.30	68.45	111.15
+after	1	2.80	find on 4 threads at once	32.55	37.50	48.73
+before-a64	1	2.80	find, 10000 symbols	31.58	31.95	59.67
+before-a64	1	2.80	find a symbol that is not there	16.44	16.55	18.04
+before-a64	1	2.80	get_index of a symbol that is there	30.46	30.80	49.93
+before-a64	1	2.80	get_index of a new symbol	27.09	27.17	31.63
+before-a64	1	2.80	at, 10000 symbols	1.29	1.32	2.97
+before-a64	1	2.80	get_index through a parent view, 3 levels	29.91	30.75	57.91
+before-a64	1	2.80	get_index of a known symbol, all its fields	29.74	30.68	62.58
+before-a64	1	2.80	get_index that fills the levels a parent added	30.57	31.08	66.41
+before-a64	1	2.80	find on 4 threads at once	31.25	38.62	53.10
+after-a64	1	2.80	find, 10000 symbols	30.88	36.12	65.17
+after-a64	1	2.80	find a symbol that is not there	15.82	16.04	23.11
+after-a64	1	2.80	get_index of a symbol that is there	31.96	34.03	53.12
+after-a64	1	2.80	get_index of a new symbol	27.91	30.52	102.40
+after-a64	1	2.80	at, 10000 symbols	1.46	1.55	4.63
+after-a64	1	2.80	get_index through a parent view, 3 levels	32.67	37.07	65.87
+after-a64	1	2.80	get_index of a known symbol, all its fields	36.50	42.59	74.11
+after-a64	1	2.80	get_index that fills the levels a parent added	55.49	69.51	100.67
+after-a64	1	2.80	find on 4 threads at once	31.73	37.63	59.74
+after-a64	2	2.80	find, 10000 symbols	29.42	30.88	45.38
+after-a64	2	2.80	find a symbol that is not there	15.18	15.64	28.44
+after-a64	2	2.80	get_index of a symbol that is there	31.68	36.34	68.17
+after-a64	2	2.80	get_index of a new symbol	27.79	28.34	64.60
+after-a64	2	2.80	at, 10000 symbols	1.46	1.48	4.39
+after-a64	2	2.80	get_index through a parent view, 3 levels	31.56	35.88	65.92
+after-a64	2	2.80	get_index of a known symbol, all its fields	36.10	44.26	68.21
+after-a64	2	2.80	get_index that fills the levels a parent added	68.89	71.82	108.27
+after-a64	2	2.80	find on 4 threads at once	32.67	37.92	51.37
+before-a64	2	2.80	find, 10000 symbols	31.08	31.96	55.24
+before-a64	2	2.80	find a symbol that is not there	16.45	16.75	32.70
+before-a64	2	2.80	get_index of a symbol that is there	32.67	34.25	64.12
+before-a64	2	2.80	get_index of a new symbol	30.65	33.99	60.60
+before-a64	2	2.80	at, 10000 symbols	1.36	1.40	2.77
+before-a64	2	2.80	get_index through a parent view, 3 levels	30.50	31.42	45.42
+before-a64	2	2.80	get_index of a known symbol, all its fields	30.53	40.19	100.45
+before-a64	2	2.80	get_index that fills the levels a parent added	38.61	40.58	59.86
+before-a64	2	2.80	find on 4 threads at once	31.43	34.72	50.16
+after	2	2.80	find, 10000 symbols	31.00	37.27	70.67
+after	2	2.80	find a symbol that is not there	18.55	19.09	29.69
+after	2	2.80	get_index of a symbol that is there	39.04	39.80	50.56
+after	2	2.80	get_index of a new symbol	31.42	34.52	66.07
+after	2	2.80	at, 10000 symbols	1.52	1.60	4.42
+after	2	2.80	get_index through a parent view, 3 levels	33.39	39.88	50.82
+after	2	2.80	get_index of a known symbol, all its fields	36.23	44.06	51.27
+after	2	2.80	get_index that fills the levels a parent added	55.19	57.03	83.79
+after	2	2.80	find on 4 threads at once	30.65	34.57	50.76
+before	2	2.80	find, 10000 symbols	29.80	32.72	53.52
+before	2	2.80	find a symbol that is not there	20.06	20.30	28.69
+before	2	2.80	get_index of a symbol that is there	37.50	38.64	45.97
+before	2	2.80	get_index of a new symbol	33.86	34.01	62.41
+before	2	2.80	at, 10000 symbols	1.64	1.68	1.85
+before	2	2.80	get_index through a parent view, 3 levels	30.53	31.16	82.31
+before	2	2.80	get_index of a known symbol, all its fields	30.76	31.09	58.97
+before	2	2.80	get_index that fills the levels a parent added	31.00	31.69	46.51
+before	2	2.80	find on 4 threads at once	30.62	34.27	43.21
+before	3	2.98	find, 10000 symbols	29.65	30.28	51.13
+before	3	2.98	find a symbol that is not there	16.40	16.48	21.31
+before	3	2.98	get_index of a symbol that is there	29.99	34.90	62.49
+before	3	2.98	get_index of a new symbol	27.08	28.60	48.02
+before	3	2.98	at, 10000 symbols	1.33	1.35	2.73
+before	3	2.98	get_index through a parent view, 3 levels	29.96	32.29	59.37
+before	3	2.98	get_index of a known symbol, all its fields	30.18	30.94	74.79
+before	3	2.98	get_index that fills the levels a parent added	31.24	33.84	73.38
+before	3	2.98	find on 4 threads at once	31.54	37.33	55.65
+after	3	2.98	find, 10000 symbols	30.88	36.84	53.95
+after	3	2.98	find a symbol that is not there	14.81	16.00	23.65
+after	3	2.98	get_index of a symbol that is there	31.07	34.62	50.23
+after	3	2.98	get_index of a new symbol	28.14	29.07	69.18
+after	3	2.98	at, 10000 symbols	1.45	1.49	2.26
+after	3	2.98	get_index through a parent view, 3 levels	30.49	35.10	80.15
+after	3	2.98	get_index of a known symbol, all its fields	37.69	45.41	89.98
+after	3	2.98	get_index that fills the levels a parent added	57.38	59.39	97.64
+after	3	2.98	find on 4 threads at once	31.53	33.37	39.64
+before-a64	3	2.98	find, 10000 symbols	29.07	29.87	42.54
+before-a64	3	2.98	find a symbol that is not there	15.47	15.87	24.87
+before-a64	3	2.98	get_index of a symbol that is there	30.29	31.01	53.38
+before-a64	3	2.98	get_index of a new symbol	26.66	26.74	38.72
+before-a64	3	2.98	at, 10000 symbols	1.34	1.39	1.59
+before-a64	3	2.98	get_index through a parent view, 3 levels	30.24	34.51	60.33
+before-a64	3	2.98	get_index of a known symbol, all its fields	30.43	30.68	63.70
+before-a64	3	2.98	get_index that fills the levels a parent added	30.68	31.06	55.08
+before-a64	3	2.98	find on 4 threads at once	30.64	33.94	43.62
+after-a64	3	2.98	find, 10000 symbols	29.28	34.95	53.70
+after-a64	3	2.98	find a symbol that is not there	15.07	15.18	32.93
+after-a64	3	2.98	get_index of a symbol that is there	30.32	30.40	56.93
+after-a64	3	2.98	get_index of a new symbol	26.89	27.27	53.51
+after-a64	3	2.98	at, 10000 symbols	1.43	1.46	4.16
+after-a64	3	2.98	get_index through a parent view, 3 levels	30.36	30.64	68.87
+after-a64	3	2.98	get_index of a known symbol, all its fields	34.28	40.00	50.37
+after-a64	3	2.98	get_index that fills the levels a parent added	56.67	58.31	70.62
+after-a64	3	2.98	find on 4 threads at once	29.86	34.82	42.51
+after-a64	4	2.98	find, 10000 symbols	29.34	29.64	48.25
+after-a64	4	2.98	find a symbol that is not there	15.46	15.55	20.14
+after-a64	4	2.98	get_index of a symbol that is there	31.09	31.17	60.99
+after-a64	4	2.98	get_index of a new symbol	28.17	30.01	34.49
+after-a64	4	2.98	at, 10000 symbols	1.42	1.52	1.65
+after-a64	4	2.98	get_index through a parent view, 3 levels	31.83	32.71	43.36
+after-a64	4	2.98	get_index of a known symbol, all its fields	35.91	44.56	60.10
+after-a64	4	2.98	get_index that fills the levels a parent added	52.91	54.78	69.88
+after-a64	4	2.98	find on 4 threads at once	30.61	38.07	46.83
+before-a64	4	2.98	find, 10000 symbols	31.18	31.49	38.44
+before-a64	4	2.98	find a symbol that is not there	16.44	16.51	16.80
+before-a64	4	2.98	get_index of a symbol that is there	29.41	32.86	49.66
+before-a64	4	2.98	get_index of a new symbol	26.00	29.46	76.90
+before-a64	4	2.98	at, 10000 symbols	1.27	1.31	4.04
+before-a64	4	2.98	get_index through a parent view, 3 levels	30.03	30.72	64.50
+before-a64	4	2.98	get_index of a known symbol, all its fields	30.34	30.66	47.46
+before-a64	4	2.98	get_index that fills the levels a parent added	30.41	30.86	41.58
+before-a64	4	2.98	find on 4 threads at once	31.22	34.44	49.64
+after	4	2.98	find, 10000 symbols	28.77	29.93	47.03
+after	4	2.98	find a symbol that is not there	14.81	15.04	26.71
+after	4	2.98	get_index of a symbol that is there	31.17	34.60	54.74
+after	4	2.98	get_index of a new symbol	28.06	29.32	51.52
+after	4	2.98	at, 10000 symbols	1.54	1.56	1.91
+after	4	2.98	get_index through a parent view, 3 levels	31.23	32.71	45.57
+after	4	2.98	get_index of a known symbol, all its fields	34.91	37.41	56.53
+after	4	2.98	get_index that fills the levels a parent added	53.76	57.76	107.47
+after	4	2.98	find on 4 threads at once	31.64	33.38	51.13
+before	4	2.98	find, 10000 symbols	28.98	33.48	57.66
+before	4	2.98	find a symbol that is not there	15.92	16.01	26.80
+before	4	2.98	get_index of a symbol that is there	29.40	31.60	63.81
+before	4	2.98	get_index of a new symbol	26.41	26.49	45.73
+before	4	2.98	at, 10000 symbols	1.29	1.31	2.74
+before	4	2.98	get_index through a parent view, 3 levels	29.18	29.87	71.79
+before	4	2.98	get_index of a known symbol, all its fields	30.06	31.68	74.39
+before	4	2.98	get_index that fills the levels a parent added	31.11	31.74	42.67
+before	4	2.98	find on 4 threads at once	31.46	34.29	44.94
+before	5	2.43	find, 10000 symbols	28.94	35.10	46.02
+before	5	2.43	find a symbol that is not there	15.92	16.04	28.33
+before	5	2.43	get_index of a symbol that is there	29.80	35.67	53.50
+before	5	2.43	get_index of a new symbol	26.60	26.68	47.73
+before	5	2.43	at, 10000 symbols	1.34	1.38	2.80
+before	5	2.43	get_index through a parent view, 3 levels	29.26	29.79	56.96
+before	5	2.43	get_index of a known symbol, all its fields	29.84	30.21	49.19
+before	5	2.43	get_index that fills the levels a parent added	30.33	30.49	79.59
+before	5	2.43	find on 4 threads at once	29.65	33.62	46.25
+after	5	2.43	find, 10000 symbols	29.53	31.27	65.99
+after	5	2.43	find a symbol that is not there	15.41	18.86	40.61
+after	5	2.43	get_index of a symbol that is there	31.90	35.56	52.00
+after	5	2.43	get_index of a new symbol	27.83	28.01	50.55
+after	5	2.43	at, 10000 symbols	1.41	1.43	1.47
+after	5	2.43	get_index through a parent view, 3 levels	31.00	32.79	56.16
+after	5	2.43	get_index of a known symbol, all its fields	34.86	39.32	43.68
+after	5	2.43	get_index that fills the levels a parent added	53.39	54.04	90.34
+after	5	2.43	find on 4 threads at once	30.14	33.85	42.00
+before-a64	5	2.43	find, 10000 symbols	29.45	29.92	48.82
+before-a64	5	2.43	find a symbol that is not there	15.42	15.54	19.56
+before-a64	5	2.43	get_index of a symbol that is there	30.19	31.14	63.85
+before-a64	5	2.43	get_index of a new symbol	26.70	27.92	31.95
+before-a64	5	2.43	at, 10000 symbols	1.36	1.44	1.50
+before-a64	5	2.43	get_index through a parent view, 3 levels	30.25	31.12	46.19
+before-a64	5	2.43	get_index of a known symbol, all its fields	30.25	31.05	39.55
+before-a64	5	2.43	get_index that fills the levels a parent added	31.21	32.29	42.23
+before-a64	5	2.43	find on 4 threads at once	30.48	34.32	42.94
+after-a64	5	2.43	find, 10000 symbols	29.25	29.77	44.14
+after-a64	5	2.43	find a symbol that is not there	14.97	15.33	25.89
+after-a64	5	2.43	get_index of a symbol that is there	31.01	35.48	80.14
+after-a64	5	2.43	get_index of a new symbol	27.77	30.35	55.60
+after-a64	5	2.43	at, 10000 symbols	1.53	1.58	4.89
+after-a64	5	2.43	get_index through a parent view, 3 levels	33.27	36.43	64.09
+after-a64	5	2.43	get_index of a known symbol, all its fields	37.55	43.03	54.44
+after-a64	5	2.43	get_index that fills the levels a parent added	53.47	56.59	92.19
+after-a64	5	2.43	find on 4 threads at once	30.43	35.53	44.89
+after-a64	6	2.43	find, 10000 symbols	30.82	35.06	38.64
+after-a64	6	2.43	find a symbol that is not there	15.09	15.18	19.97
+after-a64	6	2.43	get_index of a symbol that is there	29.84	31.84	55.94
+after-a64	6	2.43	get_index of a new symbol	26.20	27.90	40.36
+after-a64	6	2.43	at, 10000 symbols	1.39	1.43	1.76
+after-a64	6	2.43	get_index through a parent view, 3 levels	29.78	31.15	58.38
+after-a64	6	2.43	get_index of a known symbol, all its fields	34.24	39.17	66.22
+after-a64	6	2.43	get_index that fills the levels a parent added	53.89	57.41	90.87
+after-a64	6	2.43	find on 4 threads at once	31.30	33.52	43.62
+before-a64	6	2.43	find, 10000 symbols	29.07	29.24	35.18
+before-a64	6	2.43	find a symbol that is not there	15.48	15.61	28.03
+before-a64	6	2.43	get_index of a symbol that is there	29.86	30.74	56.03
+before-a64	6	2.43	get_index of a new symbol	26.48	26.57	37.92
+before-a64	6	2.43	at, 10000 symbols	1.30	1.33	4.88
+before-a64	6	2.43	get_index through a parent view, 3 levels	29.76	30.02	61.82
+before-a64	6	2.43	get_index of a known symbol, all its fields	29.62	30.46	51.73
+before-a64	6	2.43	get_index that fills the levels a parent added	30.02	30.87	69.15
+before-a64	6	2.43	find on 4 threads at once	31.43	34.83	47.44
+after	6	2.43	find, 10000 symbols	30.21	36.10	59.14
+after	6	2.43	find a symbol that is not there	15.68	16.09	25.73
+after	6	2.43	get_index of a symbol that is there	31.06	31.82	39.80
+after	6	2.43	get_index of a new symbol	27.94	28.26	54.84
+after	6	2.43	at, 10000 symbols	1.42	1.45	4.21
+after	6	2.43	get_index through a parent view, 3 levels	30.42	31.11	54.75
+after	6	2.43	get_index of a known symbol, all its fields	34.15	36.59	46.44
+after	6	2.43	get_index that fills the levels a parent added	57.53	68.44	69.34
+after	6	2.43	find on 4 threads at once	32.17	38.36	54.53
+before	6	2.43	find, 10000 symbols	29.76	30.49	39.41
+before	6	2.43	find a symbol that is not there	16.38	16.49	23.74
+before	6	2.43	get_index of a symbol that is there	29.80	30.18	62.63
+before	6	2.43	get_index of a new symbol	25.35	25.49	57.53
+before	6	2.43	at, 10000 symbols	1.27	1.28	1.31
+before	6	2.43	get_index through a parent view, 3 levels	29.18	29.38	60.06
+before	6	2.43	get_index of a known symbol, all its fields	29.40	29.45	54.20
+before	6	2.43	get_index that fills the levels a parent added	31.81	31.93	53.19
+before	6	2.43	find on 4 threads at once	30.41	33.60	44.63
+before	7	2.31	find, 10000 symbols	29.47	30.17	52.28
+before	7	2.31	find a symbol that is not there	16.04	16.13	27.10
+before	7	2.31	get_index of a symbol that is there	30.40	31.20	40.94
+before	7	2.31	get_index of a new symbol	27.87	28.57	36.31
+before	7	2.31	at, 10000 symbols	1.40	1.47	4.48
+before	7	2.31	get_index through a parent view, 3 levels	29.30	30.49	54.99
+before	7	2.31	get_index of a known symbol, all its fields	30.19	30.26	45.66
+before	7	2.31	get_index that fills the levels a parent added	29.55	30.45	57.21
+before	7	2.31	find on 4 threads at once	30.58	34.32	49.73
+after	7	2.31	find, 10000 symbols	29.40	29.46	38.07
+after	7	2.31	find a symbol that is not there	14.86	15.54	17.30
+after	7	2.31	get_index of a symbol that is there	31.86	34.73	48.73
+after	7	2.31	get_index of a new symbol	28.35	28.65	38.96
+after	7	2.31	at, 10000 symbols	1.50	1.54	4.93
+after	7	2.31	get_index through a parent view, 3 levels	30.45	36.65	67.17
+after	7	2.31	get_index of a known symbol, all its fields	34.32	40.69	65.22
+after	7	2.31	get_index that fills the levels a parent added	55.35	55.81	66.66
+after	7	2.31	find on 4 threads at once	30.17	34.15	53.82
+before-a64	7	2.31	find, 10000 symbols	29.10	35.12	53.18
+before-a64	7	2.31	find a symbol that is not there	15.36	15.46	24.54
+before-a64	7	2.31	get_index of a symbol that is there	30.40	30.68	67.50
+before-a64	7	2.31	get_index of a new symbol	27.16	35.22	81.90
+before-a64	7	2.31	at, 10000 symbols	1.37	1.54	5.31
+before-a64	7	2.31	get_index through a parent view, 3 levels	30.98	41.43	74.08
+before-a64	7	2.31	get_index of a known symbol, all its fields	32.49	32.79	41.69
+before-a64	7	2.31	get_index that fills the levels a parent added	32.65	33.20	66.99
+before-a64	7	2.31	find on 4 threads at once	31.33	34.22	39.51
+after-a64	7	2.31	find, 10000 symbols	29.34	30.07	41.45
+after-a64	7	2.31	find a symbol that is not there	14.93	15.02	19.79
+after-a64	7	2.31	get_index of a symbol that is there	29.78	31.80	43.87
+after-a64	7	2.31	get_index of a new symbol	26.44	28.30	33.58
+after-a64	7	2.31	at, 10000 symbols	1.42	1.52	2.92
+after-a64	7	2.31	get_index through a parent view, 3 levels	29.90	33.68	62.76
+after-a64	7	2.31	get_index of a known symbol, all its fields	33.72	39.87	81.72
+after-a64	7	2.31	get_index that fills the levels a parent added	54.20	56.36	93.75
+after-a64	7	2.31	find on 4 threads at once	30.72	35.49	44.29
+after-a64	8	2.31	find, 10000 symbols	29.35	29.44	53.97
+after-a64	8	2.31	find a symbol that is not there	15.12	15.92	25.57
+after-a64	8	2.31	get_index of a symbol that is there	30.32	36.59	72.59
+after-a64	8	2.31	get_index of a new symbol	27.25	27.36	45.24
+after-a64	8	2.31	at, 10000 symbols	1.38	1.41	6.38
+after-a64	8	2.31	get_index through a parent view, 3 levels	31.09	31.82	50.26
+after-a64	8	2.31	get_index of a known symbol, all its fields	34.39	40.71	62.68
+after-a64	8	2.31	get_index that fills the levels a parent added	54.12	58.89	104.33
+after-a64	8	2.31	find on 4 threads at once	30.28	35.57	48.30
+before-a64	8	2.31	find, 10000 symbols	29.68	31.01	62.57
+before-a64	8	2.31	find a symbol that is not there	15.64	15.71	26.68
+before-a64	8	2.31	get_index of a symbol that is there	31.18	31.39	44.38
+before-a64	8	2.31	get_index of a new symbol	27.74	27.80	29.97
+before-a64	8	2.31	at, 10000 symbols	1.36	1.43	1.58
+before-a64	8	2.31	get_index through a parent view, 3 levels	30.52	32.85	39.44
+before-a64	8	2.31	get_index of a known symbol, all its fields	29.94	30.68	52.35
+before-a64	8	2.31	get_index that fills the levels a parent added	29.47	33.60	74.72
+before-a64	8	2.31	find on 4 threads at once	31.28	39.55	52.29
+after	8	2.31	find, 10000 symbols	31.01	36.76	44.97
+after	8	2.31	find a symbol that is not there	16.06	18.57	22.13
+after	8	2.31	get_index of a symbol that is there	32.09	39.75	53.77
+after	8	2.31	get_index of a new symbol	32.20	34.19	60.43
+after	8	2.31	at, 10000 symbols	1.56	1.67	3.06
+after	8	2.31	get_index through a parent view, 3 levels	32.24	39.89	63.10
+after	8	2.31	get_index of a known symbol, all its fields	35.73	40.74	75.60
+after	8	2.31	get_index that fills the levels a parent added	54.42	61.59	181.57
+after	8	2.31	find on 4 threads at once	32.76	38.14	46.03
+before	8	2.31	find, 10000 symbols	31.30	36.69	50.07
+before	8	2.31	find a symbol that is not there	18.19	20.15	26.24
+before	8	2.31	get_index of a symbol that is there	34.20	38.54	50.35
+before	8	2.31	get_index of a new symbol	27.74	34.11	41.86
+before	8	2.31	at, 10000 symbols	1.42	1.46	3.33
+before	8	2.31	get_index through a parent view, 3 levels	30.57	36.34	67.57
+before	8	2.31	get_index of a known symbol, all its fields	36.06	38.85	48.19
+before	8	2.31	get_index that fills the levels a parent added	38.19	41.94	54.70
+before	8	2.31	find on 4 threads at once	31.74	37.36	45.61
+before	9	2.69	find, 10000 symbols	31.07	31.96	51.97
+before	9	2.69	find a symbol that is not there	16.31	16.49	34.75
+before	9	2.69	get_index of a symbol that is there	30.53	30.73	55.80
+before	9	2.69	get_index of a new symbol	27.63	27.73	57.45
+before	9	2.69	at, 10000 symbols	1.36	1.39	7.97
+before	9	2.69	get_index through a parent view, 3 levels	30.54	31.28	53.67
+before	9	2.69	get_index of a known symbol, all its fields	30.16	30.98	69.72
+before	9	2.69	get_index that fills the levels a parent added	31.11	31.26	49.30
+before	9	2.69	find on 4 threads at once	31.22	34.57	47.83
+after	9	2.69	find, 10000 symbols	30.96	35.11	69.65
+after	9	2.69	find a symbol that is not there	18.59	18.85	29.22
+after	9	2.69	get_index of a symbol that is there	33.46	40.82	53.79
+after	9	2.69	get_index of a new symbol	29.97	30.21	54.66
+after	9	2.69	at, 10000 symbols	1.57	1.66	3.17
+after	9	2.69	get_index through a parent view, 3 levels	32.58	39.82	66.72
+after	9	2.69	get_index of a known symbol, all its fields	35.68	40.52	70.71
+after	9	2.69	get_index that fills the levels a parent added	54.60	56.26	117.29
+after	9	2.69	find on 4 threads at once	33.13	38.79	52.08
+before-a64	9	2.69	find, 10000 symbols	31.13	37.09	49.64
+before-a64	9	2.69	find a symbol that is not there	15.75	16.50	31.80
+before-a64	9	2.69	get_index of a symbol that is there	31.09	38.82	56.88
+before-a64	9	2.69	get_index of a new symbol	27.93	30.85	54.32
+before-a64	9	2.69	at, 10000 symbols	1.48	1.51	2.38
+before-a64	9	2.69	get_index through a parent view, 3 levels	31.23	38.97	62.05
+before-a64	9	2.69	get_index of a known symbol, all its fields	31.42	37.47	72.45
+before-a64	9	2.69	get_index that fills the levels a parent added	35.89	39.30	45.06
+before-a64	9	2.69	find on 4 threads at once	33.04	38.92	48.02
+after-a64	9	2.69	find, 10000 symbols	30.74	34.29	56.93
+after-a64	9	2.69	find a symbol that is not there	15.82	16.01	25.91
+after-a64	9	2.69	get_index of a symbol that is there	31.82	33.49	57.13
+after-a64	9	2.69	get_index of a new symbol	27.76	28.10	57.48
+after-a64	9	2.69	at, 10000 symbols	1.46	1.49	3.15
+after-a64	9	2.69	get_index through a parent view, 3 levels	31.77	38.96	70.85
+after-a64	9	2.69	get_index of a known symbol, all its fields	36.23	38.38	67.90
+after-a64	9	2.69	get_index that fills the levels a parent added	56.06	70.67	152.53
+after-a64	9	2.69	find on 4 threads at once	31.86	36.09	45.09
+after-a64	10	2.69	find, 10000 symbols	30.77	31.68	53.78
+after-a64	10	2.69	find a symbol that is not there	15.09	15.63	32.63
+after-a64	10	2.69	get_index of a symbol that is there	31.89	39.43	80.11
+after-a64	10	2.69	get_index of a new symbol	34.25	35.15	67.93
+after-a64	10	2.69	at, 10000 symbols	1.85	1.96	4.15
+after-a64	10	2.69	get_index through a parent view, 3 levels	39.84	41.31	58.20
+after-a64	10	2.69	get_index of a known symbol, all its fields	37.09	44.23	67.27
+after-a64	10	2.69	get_index that fills the levels a parent added	68.10	71.94	98.73
+after-a64	10	2.69	find on 4 threads at once	32.42	35.67	48.65
+before-a64	10	2.69	find, 10000 symbols	31.22	32.58	52.62
+before-a64	10	2.69	find a symbol that is not there	15.81	16.64	26.71
+before-a64	10	2.69	get_index of a symbol that is there	31.20	32.32	57.50
+before-a64	10	2.69	get_index of a new symbol	26.57	29.30	53.25
+before-a64	10	2.69	at, 10000 symbols	1.36	1.39	3.01
+before-a64	10	2.69	get_index through a parent view, 3 levels	31.17	32.17	47.85
+before-a64	10	2.69	get_index of a known symbol, all its fields	30.58	31.99	42.25
+before-a64	10	2.69	get_index that fills the levels a parent added	30.48	31.49	54.43
+before-a64	10	2.69	find on 4 threads at once	30.83	34.95	41.33
+after	10	2.69	find, 10000 symbols	29.51	30.99	67.50
+after	10	2.69	find a symbol that is not there	15.89	16.34	29.98
+after	10	2.69	get_index of a symbol that is there	31.81	37.06	63.68
+after	10	2.69	get_index of a new symbol	28.74	29.11	64.01
+after	10	2.69	at, 10000 symbols	1.49	1.54	1.56
+after	10	2.69	get_index through a parent view, 3 levels	32.21	32.74	51.66
+after	10	2.69	get_index of a known symbol, all its fields	34.61	39.29	42.04
+after	10	2.69	get_index that fills the levels a parent added	55.97	57.87	62.11
+after	10	2.69	find on 4 threads at once	29.78	34.85	39.91
+before	10	2.69	find, 10000 symbols	30.13	30.20	34.43
+before	10	2.69	find a symbol that is not there	15.27	16.40	28.54
+before	10	2.69	get_index of a symbol that is there	28.90	31.02	52.50
+before	10	2.69	get_index of a new symbol	27.24	29.41	70.95
+before	10	2.69	at, 10000 symbols	1.56	1.64	3.06
+before	10	2.69	get_index through a parent view, 3 levels	29.94	30.06	38.71
+before	10	2.69	get_index of a known symbol, all its fields	29.97	30.75	56.20
+before	10	2.69	get_index that fills the levels a parent added	29.97	30.44	62.53
+before	10	2.69	find on 4 threads at once	31.79	38.95	50.75
+# end load { 2.71 4.87 7.79 }

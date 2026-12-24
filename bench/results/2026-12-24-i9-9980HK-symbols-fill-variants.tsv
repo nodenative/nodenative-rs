@@ -1,0 +1,259 @@
+# CASE=get_index of the symbols bench, every build with every function aligned to 64 bytes
+# (RUSTFLAGS="-C llvm-args=-align-all-functions=6"), in turns, the order rotated each round, 10 rounds, 2026-12-24 13:34
+# to 13:55, each round started at a 1-minute load under 3 (the load column). The builds: before, main a639807 with the
+# bench of the branch; after, symbol-fill; and three experiments on symbol-fill: nocheck, fill_known doesn't compare the
+# values of a key that fills nothing; prefetch, the probe prefetches the last byte of the struct of each slot it reads
+# (_mm_prefetch, T0) before it compares the identity; prefault, the store allocates the versions of a fill of every
+# symbol at its creation, and writes them, so that fills touch no new page.
+build	round	load	case	fastest	median	p99
+before	1	2.89	get_index of a symbol that is there	29.75	37.07	48.62
+before	1	2.89	get_index of a new symbol	25.39	25.49	53.15
+before	1	2.89	get_index through a parent view, 3 levels	29.64	29.89	50.18
+before	1	2.89	get_index of a known symbol, all its fields	29.90	35.09	52.55
+before	1	2.89	get_index that fills the levels a parent added	30.78	31.36	64.87
+after	1	2.89	get_index of a symbol that is there	31.00	38.39	50.78
+after	1	2.89	get_index of a new symbol	27.29	27.43	43.59
+after	1	2.89	get_index through a parent view, 3 levels	31.10	35.39	69.47
+after	1	2.89	get_index of a known symbol, all its fields	35.07	35.77	58.84
+after	1	2.89	get_index that fills the levels a parent added	53.96	54.80	109.69
+nocheck	1	2.89	get_index of a symbol that is there	30.35	38.21	56.58
+nocheck	1	2.89	get_index of a new symbol	27.16	32.83	58.87
+nocheck	1	2.89	get_index through a parent view, 3 levels	30.48	38.52	47.77
+nocheck	1	2.89	get_index of a known symbol, all its fields	31.19	32.51	55.91
+nocheck	1	2.89	get_index that fills the levels a parent added	52.98	56.28	91.86
+prefetch	1	2.89	get_index of a symbol that is there	31.38	36.88	47.28
+prefetch	1	2.89	get_index of a new symbol	27.93	30.44	38.79
+prefetch	1	2.89	get_index through a parent view, 3 levels	31.88	33.54	54.53
+prefetch	1	2.89	get_index of a known symbol, all its fields	35.70	35.75	67.54
+prefetch	1	2.89	get_index that fills the levels a parent added	54.88	55.74	79.61
+prefault	1	2.89	get_index of a symbol that is there	30.18	30.63	81.78
+prefault	1	2.89	get_index of a new symbol	26.40	27.63	53.76
+prefault	1	2.89	get_index through a parent view, 3 levels	30.99	34.55	62.13
+prefault	1	2.89	get_index of a known symbol, all its fields	35.03	41.06	70.18
+prefault	1	2.89	get_index that fills the levels a parent added	56.19	66.49	137.97
+after	2	2.89	get_index of a symbol that is there	32.00	39.69	68.09
+after	2	2.89	get_index of a new symbol	34.65	35.06	78.42
+after	2	2.89	get_index through a parent view, 3 levels	34.05	34.23	43.76
+after	2	2.89	get_index of a known symbol, all its fields	35.04	38.74	52.58
+after	2	2.89	get_index that fills the levels a parent added	55.26	55.82	83.20
+nocheck	2	2.89	get_index of a symbol that is there	30.23	34.43	70.40
+nocheck	2	2.89	get_index of a new symbol	27.49	27.53	53.06
+nocheck	2	2.89	get_index through a parent view, 3 levels	29.86	30.66	50.07
+nocheck	2	2.89	get_index of a known symbol, all its fields	31.17	31.79	56.40
+nocheck	2	2.89	get_index that fills the levels a parent added	54.22	54.68	80.28
+prefetch	2	2.89	get_index of a symbol that is there	30.69	31.59	71.40
+prefetch	2	2.89	get_index of a new symbol	28.03	28.53	68.10
+prefetch	2	2.89	get_index through a parent view, 3 levels	31.44	35.32	42.13
+prefetch	2	2.89	get_index of a known symbol, all its fields	35.02	35.72	79.98
+prefetch	2	2.89	get_index that fills the levels a parent added	54.70	55.75	102.60
+prefault	2	2.89	get_index of a symbol that is there	30.89	34.92	58.15
+prefault	2	2.89	get_index of a new symbol	29.59	29.81	74.43
+prefault	2	2.89	get_index through a parent view, 3 levels	30.93	31.22	47.21
+prefault	2	2.89	get_index of a known symbol, all its fields	34.35	39.68	63.39
+prefault	2	2.89	get_index that fills the levels a parent added	53.42	54.91	92.45
+before	2	2.89	get_index of a symbol that is there	30.31	35.38	60.49
+before	2	2.89	get_index of a new symbol	26.73	26.81	75.11
+before	2	2.89	get_index through a parent view, 3 levels	29.64	30.62	66.98
+before	2	2.89	get_index of a known symbol, all its fields	30.35	30.58	42.75
+before	2	2.89	get_index that fills the levels a parent added	30.87	31.38	83.31
+nocheck	3	2.89	get_index of a symbol that is there	29.82	33.57	63.09
+nocheck	3	2.89	get_index of a new symbol	33.49	34.44	68.76
+nocheck	3	2.89	get_index through a parent view, 3 levels	30.67	35.06	44.37
+nocheck	3	2.89	get_index of a known symbol, all its fields	29.98	34.78	53.41
+nocheck	3	2.89	get_index that fills the levels a parent added	51.49	52.67	102.38
+prefetch	3	2.89	get_index of a symbol that is there	30.68	31.47	74.12
+prefetch	3	2.89	get_index of a new symbol	27.10	27.30	54.45
+prefetch	3	2.89	get_index through a parent view, 3 levels	30.26	31.37	49.49
+prefetch	3	2.89	get_index of a known symbol, all its fields	35.36	43.39	53.63
+prefetch	3	2.89	get_index that fills the levels a parent added	66.93	69.97	108.96
+prefault	3	2.89	get_index of a symbol that is there	38.73	40.51	64.18
+prefault	3	2.89	get_index of a new symbol	29.74	34.75	62.25
+prefault	3	2.89	get_index through a parent view, 3 levels	33.70	34.03	38.40
+prefault	3	2.89	get_index of a known symbol, all its fields	33.94	34.26	77.87
+prefault	3	2.89	get_index that fills the levels a parent added	53.81	56.92	62.03
+before	3	2.89	get_index of a symbol that is there	29.41	30.69	48.90
+before	3	2.89	get_index of a new symbol	26.03	26.09	53.25
+before	3	2.89	get_index through a parent view, 3 levels	29.19	29.47	62.07
+before	3	2.89	get_index of a known symbol, all its fields	29.40	29.55	55.59
+before	3	2.89	get_index that fills the levels a parent added	29.54	30.54	44.60
+after	3	2.89	get_index of a symbol that is there	30.38	31.33	59.52
+after	3	2.89	get_index of a new symbol	26.91	27.77	76.53
+after	3	2.89	get_index through a parent view, 3 levels	30.33	38.03	67.68
+after	3	2.89	get_index of a known symbol, all its fields	35.18	40.89	57.38
+after	3	2.89	get_index that fills the levels a parent added	54.06	55.97	74.17
+prefetch	4	2.98	get_index of a symbol that is there	30.72	35.34	52.67
+prefetch	4	2.98	get_index of a new symbol	27.05	27.77	57.21
+prefetch	4	2.98	get_index through a parent view, 3 levels	29.67	30.11	58.42
+prefetch	4	2.98	get_index of a known symbol, all its fields	33.90	34.21	67.33
+prefetch	4	2.98	get_index that fills the levels a parent added	52.62	53.42	116.16
+prefault	4	2.98	get_index of a symbol that is there	30.94	32.48	51.94
+prefault	4	2.98	get_index of a new symbol	27.37	28.82	52.15
+prefault	4	2.98	get_index through a parent view, 3 levels	30.95	35.24	52.34
+prefault	4	2.98	get_index of a known symbol, all its fields	34.61	34.82	64.50
+prefault	4	2.98	get_index that fills the levels a parent added	54.59	56.49	110.96
+before	4	2.98	get_index of a symbol that is there	30.52	30.69	50.55
+before	4	2.98	get_index of a new symbol	26.27	26.31	28.25
+before	4	2.98	get_index through a parent view, 3 levels	29.87	31.12	40.00
+before	4	2.98	get_index of a known symbol, all its fields	29.27	32.18	64.90
+before	4	2.98	get_index that fills the levels a parent added	29.88	30.62	68.55
+after	4	2.98	get_index of a symbol that is there	30.05	31.70	65.61
+after	4	2.98	get_index of a new symbol	27.69	29.21	108.30
+after	4	2.98	get_index through a parent view, 3 levels	31.74	38.94	58.75
+after	4	2.98	get_index of a known symbol, all its fields	35.76	39.91	84.95
+after	4	2.98	get_index that fills the levels a parent added	68.16	70.75	110.95
+nocheck	4	2.98	get_index of a symbol that is there	32.74	38.37	53.96
+nocheck	4	2.98	get_index of a new symbol	29.34	30.20	36.73
+nocheck	4	2.98	get_index through a parent view, 3 levels	32.70	38.85	48.78
+nocheck	4	2.98	get_index of a known symbol, all its fields	30.77	36.39	60.13
+nocheck	4	2.98	get_index that fills the levels a parent added	51.78	63.58	94.06
+prefault	5	2.98	get_index of a symbol that is there	30.93	38.97	45.26
+prefault	5	2.98	get_index of a new symbol	27.72	28.08	47.90
+prefault	5	2.98	get_index through a parent view, 3 levels	31.14	31.42	72.51
+prefault	5	2.98	get_index of a known symbol, all its fields	34.88	38.68	85.54
+prefault	5	2.98	get_index that fills the levels a parent added	67.66	68.73	75.70
+before	5	2.98	get_index of a symbol that is there	37.05	38.35	48.85
+before	5	2.98	get_index of a new symbol	33.13	34.07	36.27
+before	5	2.98	get_index through a parent view, 3 levels	31.10	32.14	41.50
+before	5	2.98	get_index of a known symbol, all its fields	30.97	35.11	54.39
+before	5	2.98	get_index that fills the levels a parent added	30.25	31.12	43.42
+after	5	2.98	get_index of a symbol that is there	30.35	31.34	63.88
+after	5	2.98	get_index of a new symbol	27.22	27.37	73.83
+after	5	2.98	get_index through a parent view, 3 levels	30.31	33.69	70.87
+after	5	2.98	get_index of a known symbol, all its fields	34.34	39.82	62.22
+after	5	2.98	get_index that fills the levels a parent added	54.35	57.62	104.98
+nocheck	5	2.98	get_index of a symbol that is there	29.78	31.37	59.29
+nocheck	5	2.98	get_index of a new symbol	26.89	27.58	55.77
+nocheck	5	2.98	get_index through a parent view, 3 levels	29.86	31.33	63.91
+nocheck	5	2.98	get_index of a known symbol, all its fields	34.10	39.77	47.66
+nocheck	5	2.98	get_index that fills the levels a parent added	53.08	59.93	132.39
+prefetch	5	2.98	get_index of a symbol that is there	31.14	31.82	56.95
+prefetch	5	2.98	get_index of a new symbol	27.94	28.28	48.99
+prefetch	5	2.98	get_index through a parent view, 3 levels	30.82	33.36	48.89
+prefetch	5	2.98	get_index of a known symbol, all its fields	34.21	36.41	65.85
+prefetch	5	2.98	get_index that fills the levels a parent added	53.37	53.77	71.47
+before	6	2.98	get_index of a symbol that is there	29.67	31.30	76.77
+before	6	2.98	get_index of a new symbol	27.30	27.97	44.64
+before	6	2.98	get_index through a parent view, 3 levels	30.39	36.72	65.09
+before	6	2.98	get_index of a known symbol, all its fields	31.32	42.64	95.96
+before	6	2.98	get_index that fills the levels a parent added	38.57	39.98	45.02
+after	6	2.98	get_index of a symbol that is there	33.16	39.88	49.12
+after	6	2.98	get_index of a new symbol	29.50	29.69	41.37
+after	6	2.98	get_index through a parent view, 3 levels	31.88	38.50	48.54
+after	6	2.98	get_index of a known symbol, all its fields	35.78	36.83	72.00
+after	6	2.98	get_index that fills the levels a parent added	57.71	71.67	120.41
+nocheck	6	2.98	get_index of a symbol that is there	31.09	35.62	56.03
+nocheck	6	2.98	get_index of a new symbol	28.13	30.24	87.12
+nocheck	6	2.98	get_index through a parent view, 3 levels	31.40	36.26	74.18
+nocheck	6	2.98	get_index of a known symbol, all its fields	37.00	40.08	50.13
+nocheck	6	2.98	get_index that fills the levels a parent added	67.21	71.39	115.17
+prefetch	6	2.98	get_index of a symbol that is there	34.01	39.39	49.28
+prefetch	6	2.98	get_index of a new symbol	29.31	29.41	52.88
+prefetch	6	2.98	get_index through a parent view, 3 levels	31.99	32.17	55.70
+prefetch	6	2.98	get_index of a known symbol, all its fields	35.16	36.50	68.84
+prefetch	6	2.98	get_index that fills the levels a parent added	55.30	55.92	83.94
+prefault	6	2.98	get_index of a symbol that is there	30.17	33.41	63.56
+prefault	6	2.98	get_index of a new symbol	27.09	27.52	58.01
+prefault	6	2.98	get_index through a parent view, 3 levels	30.38	33.28	67.66
+prefault	6	2.98	get_index of a known symbol, all its fields	35.51	44.95	60.83
+prefault	6	2.98	get_index that fills the levels a parent added	54.84	66.02	81.22
+after	7	2.85	get_index of a symbol that is there	29.75	32.74	54.75
+after	7	2.85	get_index of a new symbol	26.71	26.87	59.95
+after	7	2.85	get_index through a parent view, 3 levels	29.89	31.68	63.22
+after	7	2.85	get_index of a known symbol, all its fields	34.33	45.30	85.39
+after	7	2.85	get_index that fills the levels a parent added	59.19	74.73	163.03
+nocheck	7	2.85	get_index of a symbol that is there	33.21	34.01	63.39
+nocheck	7	2.85	get_index of a new symbol	28.57	30.23	52.49
+nocheck	7	2.85	get_index through a parent view, 3 levels	31.24	31.37	45.46
+nocheck	7	2.85	get_index of a known symbol, all its fields	30.32	31.83	67.68
+nocheck	7	2.85	get_index that fills the levels a parent added	52.45	53.83	70.30
+prefetch	7	2.85	get_index of a symbol that is there	31.36	35.80	46.41
+prefetch	7	2.85	get_index of a new symbol	27.48	29.80	45.82
+prefetch	7	2.85	get_index through a parent view, 3 levels	29.50	29.88	58.06
+prefetch	7	2.85	get_index of a known symbol, all its fields	33.59	34.23	54.93
+prefetch	7	2.85	get_index that fills the levels a parent added	53.62	54.22	96.32
+prefault	7	2.85	get_index of a symbol that is there	34.60	34.89	60.49
+prefault	7	2.85	get_index of a new symbol	26.10	26.77	56.33
+prefault	7	2.85	get_index through a parent view, 3 levels	29.81	30.50	70.36
+prefault	7	2.85	get_index of a known symbol, all its fields	34.62	39.63	59.79
+prefault	7	2.85	get_index that fills the levels a parent added	52.41	55.00	89.48
+before	7	2.85	get_index of a symbol that is there	29.53	35.23	53.18
+before	7	2.85	get_index of a new symbol	26.48	26.60	62.22
+before	7	2.85	get_index through a parent view, 3 levels	29.65	34.36	78.04
+before	7	2.85	get_index of a known symbol, all its fields	29.85	33.58	63.47
+before	7	2.85	get_index that fills the levels a parent added	30.98	31.49	57.96
+nocheck	8	2.85	get_index of a symbol that is there	31.32	34.93	58.15
+nocheck	8	2.85	get_index of a new symbol	28.15	28.23	53.64
+nocheck	8	2.85	get_index through a parent view, 3 levels	32.21	33.13	54.11
+nocheck	8	2.85	get_index of a known symbol, all its fields	32.81	36.63	59.84
+nocheck	8	2.85	get_index that fills the levels a parent added	54.17	57.06	112.44
+prefetch	8	2.85	get_index of a symbol that is there	33.83	39.48	47.20
+prefetch	8	2.85	get_index of a new symbol	34.41	35.63	64.84
+prefetch	8	2.85	get_index through a parent view, 3 levels	31.44	36.03	54.50
+prefetch	8	2.85	get_index of a known symbol, all its fields	35.93	36.76	76.05
+prefetch	8	2.85	get_index that fills the levels a parent added	55.24	56.66	113.62
+prefault	8	2.85	get_index of a symbol that is there	37.15	39.83	49.49
+prefault	8	2.85	get_index of a new symbol	34.24	35.32	93.34
+prefault	8	2.85	get_index through a parent view, 3 levels	40.17	42.33	57.69
+prefault	8	2.85	get_index of a known symbol, all its fields	39.30	50.02	78.04
+prefault	8	2.85	get_index that fills the levels a parent added	57.71	70.02	131.14
+before	8	2.85	get_index of a symbol that is there	37.95	39.17	48.50
+before	8	2.85	get_index of a new symbol	33.15	34.35	65.62
+before	8	2.85	get_index through a parent view, 3 levels	34.15	39.03	48.85
+before	8	2.85	get_index of a known symbol, all its fields	31.23	36.79	70.52
+before	8	2.85	get_index that fills the levels a parent added	31.95	39.28	94.18
+after	8	2.85	get_index of a symbol that is there	31.81	40.03	53.52
+after	8	2.85	get_index of a new symbol	28.48	28.59	50.56
+after	8	2.85	get_index through a parent view, 3 levels	31.79	37.36	71.06
+after	8	2.85	get_index of a known symbol, all its fields	35.98	41.04	56.66
+after	8	2.85	get_index that fills the levels a parent added	55.13	60.52	100.75
+prefetch	9	2.85	get_index of a symbol that is there	30.96	31.37	44.90
+prefetch	9	2.85	get_index of a new symbol	27.41	35.16	64.45
+prefetch	9	2.85	get_index through a parent view, 3 levels	30.47	30.66	42.15
+prefetch	9	2.85	get_index of a known symbol, all its fields	33.58	35.54	67.34
+prefetch	9	2.85	get_index that fills the levels a parent added	52.80	56.13	96.98
+prefault	9	2.85	get_index of a symbol that is there	30.86	31.76	54.69
+prefault	9	2.85	get_index of a new symbol	28.41	28.63	47.24
+prefault	9	2.85	get_index through a parent view, 3 levels	30.95	31.18	58.05
+prefault	9	2.85	get_index of a known symbol, all its fields	34.29	35.13	49.96
+prefault	9	2.85	get_index that fills the levels a parent added	53.47	59.76	77.51
+before	9	2.85	get_index of a symbol that is there	29.73	30.34	67.37
+before	9	2.85	get_index of a new symbol	26.55	26.60	38.84
+before	9	2.85	get_index through a parent view, 3 levels	29.76	30.00	44.10
+before	9	2.85	get_index of a known symbol, all its fields	29.22	29.89	56.50
+before	9	2.85	get_index that fills the levels a parent added	29.57	31.50	55.96
+after	9	2.85	get_index of a symbol that is there	31.08	31.81	47.26
+after	9	2.85	get_index of a new symbol	28.30	28.52	67.86
+after	9	2.85	get_index through a parent view, 3 levels	31.11	39.22	79.45
+after	9	2.85	get_index of a known symbol, all its fields	35.06	38.27	59.77
+after	9	2.85	get_index that fills the levels a parent added	59.99	69.67	133.70
+nocheck	9	2.85	get_index of a symbol that is there	31.51	42.99	71.46
+nocheck	9	2.85	get_index of a new symbol	29.60	34.98	65.71
+nocheck	9	2.85	get_index through a parent view, 3 levels	32.73	38.47	67.34
+nocheck	9	2.85	get_index of a known symbol, all its fields	32.61	35.95	45.81
+nocheck	9	2.85	get_index that fills the levels a parent added	54.90	55.27	119.63
+prefault	10	2.85	get_index of a symbol that is there	30.63	30.74	40.51
+prefault	10	2.85	get_index of a new symbol	26.87	27.10	65.94
+prefault	10	2.85	get_index through a parent view, 3 levels	30.21	30.93	56.05
+prefault	10	2.85	get_index of a known symbol, all its fields	33.69	34.92	54.89
+prefault	10	2.85	get_index that fills the levels a parent added	52.82	54.90	75.37
+before	10	2.85	get_index of a symbol that is there	29.48	30.21	49.86
+before	10	2.85	get_index of a new symbol	25.66	26.92	31.38
+before	10	2.85	get_index through a parent view, 3 levels	29.91	31.21	58.96
+before	10	2.85	get_index of a known symbol, all its fields	29.23	30.06	66.07
+before	10	2.85	get_index that fills the levels a parent added	29.69	30.58	44.15
+after	10	2.85	get_index of a symbol that is there	30.33	31.07	58.53
+after	10	2.85	get_index of a new symbol	27.78	29.27	35.60
+after	10	2.85	get_index through a parent view, 3 levels	31.11	31.88	53.10
+after	10	2.85	get_index of a known symbol, all its fields	34.62	34.95	62.98
+after	10	2.85	get_index that fills the levels a parent added	53.80	60.22	101.20
+nocheck	10	2.85	get_index of a symbol that is there	30.60	31.12	56.46
+nocheck	10	2.85	get_index of a new symbol	27.56	28.37	51.64
+nocheck	10	2.85	get_index through a parent view, 3 levels	29.86	29.99	49.28
+nocheck	10	2.85	get_index of a known symbol, all its fields	29.75	29.90	57.46
+nocheck	10	2.85	get_index that fills the levels a parent added	51.55	53.48	113.69
+prefetch	10	2.85	get_index of a symbol that is there	31.01	31.12	43.54
+prefetch	10	2.85	get_index of a new symbol	26.96	27.69	44.38
+prefetch	10	2.85	get_index through a parent view, 3 levels	30.19	31.44	39.18
+prefetch	10	2.85	get_index of a known symbol, all its fields	34.76	35.56	70.91
+prefetch	10	2.85	get_index that fills the levels a parent added	55.67	57.55	61.71
+# end load { 2.70 7.95 11.41 }

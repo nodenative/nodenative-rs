@@ -50,14 +50,16 @@ impl<S: Symbol + ?Sized> SymbolTable<S> {
     }
 
     /// The ID of the symbol: a new one the first time, then the same one. The fields of the struct are copied, the
-    /// arrays are empty with the capacities of the config. Fields of a derived type are 0.
+    /// arrays are empty with the capacities of the config. Fields of a derived type are 0 until a `get_index` of that
+    /// type fills them: the first one does, later ones keep its values, and one with other values is logged.
     #[inline]
     pub fn get_index(&self, key: &S::Header) -> Result<SymbolId, TableFull> {
         self.get_index_with(key, |_| ())
     }
 
-    /// The same. `fill` completes a new symbol, e.g. its arrays, before other threads can see it; after, symbols don't
-    /// change. It must not add a symbol to the same table: the threads that do wait for each other.
+    /// The same. `fill` completes a new symbol, e.g. its arrays, before other threads can see it; after, only the
+    /// fields of levels that no key filled yet change, in a new version. It must not add a symbol to the same table:
+    /// the threads that do wait for each other.
     #[inline]
     pub fn get_index_with(&self, key: &S::Header, fill: impl FnOnce(&mut S)) -> Result<SymbolId, TableFull> {
         self.store.intern(
@@ -71,13 +73,14 @@ impl<S: Symbol + ?Sized> SymbolTable<S> {
         )
     }
 
-    /// The ID of the symbol, if it is in the table. Takes no lock.
+    /// The ID of the symbol, if it is in the table. Takes no lock, and fills nothing.
     #[inline]
     pub fn find(&self, key: &S::Header) -> Option<SymbolId> {
         self.store.find(Self::hash(key), |raw| Self::equal(raw, key))
     }
 
-    /// `None` for an ID that is not in the table
+    /// The symbol, `None` for an ID that is not in the table. The fields of the levels of `S` that no key filled yet
+    /// are 0 ([`filled`](Self::filled)); a reference keeps the values it had, a later `get` has those of later fills.
     #[inline]
     pub fn get(&self, id: SymbolId) -> Option<&S> {
         // SAFETY: new() checked that the symbols of the store read as S
@@ -88,6 +91,13 @@ impl<S: Symbol + ?Sized> SymbolTable<S> {
     #[inline]
     pub fn at(&self, id: SymbolId) -> &S {
         self.get(id).expect("the symbol is in the table")
+    }
+
+    /// Whether the fields of `S` are filled: by a `get_index` of `S`, or of a type derived from it. `false` for an ID
+    /// that is not in the table.
+    #[inline]
+    pub fn filled(&self, id: SymbolId) -> bool {
+        self.store.filled(id).is_some_and(|filled| filled as usize >= size_of::<S::Header>())
     }
 
     pub fn len(&self) -> u64 {

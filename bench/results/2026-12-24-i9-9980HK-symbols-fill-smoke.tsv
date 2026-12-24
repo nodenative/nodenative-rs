@@ -1,0 +1,37 @@
+bench	program	case	fastest	median	p99
+symbols	cpp-lto	find, 10000 symbols	36.03	45.11	62.58
+symbols	cpp-lto	find a symbol that is not there	23.95	27.64	56.71
+symbols	cpp-lto	get_index of a symbol that is there	38.37	39.05	82.94
+symbols	cpp-lto	get_index of a new symbol	36.25	36.56	92.95
+symbols	cpp-lto	at, 10000 symbols	1.34	1.61	6.65
+symbols	cpp-lto	get_index through a parent view, 3 levels	38.64	41.16	57.03
+symbols	cpp-lto	get_index of a known symbol, all its fields	37.75	41.40	61.03
+symbols	cpp-lto	get_index that fills the levels a parent added	43.99	47.89	95.86
+symbols	cpp-lto	find on 4 threads at once	38.50	42.54	65.78
+symbols	rust	find, 10000 symbols	34.34	35.15	50.75
+symbols	rust	find a symbol that is not there	20.11	20.30	41.55
+symbols	rust	get_index of a symbol that is there	36.69	36.85	62.61
+symbols	rust	get_index of a new symbol	30.99	31.29	62.42
+symbols	rust	at, 10000 symbols	1.93	1.96	2.01
+symbols	rust	get_index through a parent view, 3 levels	35.29	36.24	78.13
+symbols	rust	get_index of a known symbol, all its fields	46.87	49.19	80.26
+symbols	rust	get_index that fills the levels a parent added	78.85	80.98	150.79
+symbols	rust	find on 4 threads at once	35.81	42.04	65.06
+symbols	rust-lto	find, 10000 symbols	31.27	31.74	45.62
+symbols	rust-lto	find a symbol that is not there	16.46	17.57	28.81
+symbols	rust-lto	get_index of a symbol that is there	33.16	34.82	73.52
+symbols	rust-lto	get_index of a new symbol	30.19	36.16	48.72
+symbols	rust-lto	at, 10000 symbols	1.65	1.69	2.31
+symbols	rust-lto	get_index through a parent view, 3 levels	33.84	36.42	49.56
+symbols	rust-lto	get_index of a known symbol, all its fields	43.40	46.27	55.60
+symbols	rust-lto	get_index that fills the levels a parent added	88.89	97.78	158.33
+symbols	rust-lto	find on 4 threads at once	30.18	34.23	46.87
+symbols	cpp	find, 10000 symbols	37.51	41.68	53.72
+symbols	cpp	find a symbol that is not there	23.75	26.83	56.83
+symbols	cpp	get_index of a symbol that is there	36.79	40.20	74.22
+symbols	cpp	get_index of a new symbol	40.41	40.53	50.29
+symbols	cpp	at, 10000 symbols	1.46	1.50	3.50
+symbols	cpp	get_index through a parent view, 3 levels	36.24	39.79	67.22
+symbols	cpp	get_index of a known symbol, all its fields	35.60	36.29	55.39
+symbols	cpp	get_index that fills the levels a parent added	42.84	43.64	101.23
+symbols	cpp	find on 4 threads at once	38.38	43.61	53.82
