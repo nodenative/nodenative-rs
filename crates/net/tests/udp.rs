@@ -1,6 +1,6 @@
 //! UdpPublisher and UdpSubscriber: two engines in one process, or one of them and a plain UDP socket. The cases of
-//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `UdpLargeMessagesInParts`, `UdpParts`, `UdpGaps`,
-//! `UdpMulticast`, `UdpLateSubscriber` and `UdpRecovery` of the C++ nodenative, and more.
+//! `Udp`, `UdpLargeDatagrams`, `UdpDatagramTooLarge`, `LossShownAtOnce`, `UdpLargeMessagesInParts`, `UdpParts`,
+//! `UdpGaps`, `UdpMulticast`, `UdpLateSubscriber` and `UdpRecovery` of the C++ nodenative, and more.
 
 use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Read, Write};
@@ -636,8 +636,8 @@ fn large_datagrams() {
     b.stop().unwrap();
 }
 
-/// A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why. Only macOS
-/// refuses a datagram of 32 KB, with its default sendBuffer.
+/// A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why. Then one
+/// heartbeat, at once. Only macOS refuses a datagram of 32 KB, with its default sendBuffer.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_datagram_too_large() {
@@ -645,7 +645,8 @@ fn a_datagram_too_large() {
     TO_SEND.store(0, Ordering::Release);
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
-    let mut a = engine(&publishing(&address, "levels: 4000", ", maxDatagram: 65507")); // a frame up to it goes whole
+    let params = ", maxDatagram: 65507, heartbeat: 10s"; // a frame up to 65507 bytes goes whole
+    let mut a = engine(&publishing(&address, "levels: 4000", params));
     send_up_to(&mut a, 9, 9);
     assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
     send_up_to(&mut a, 10, 11); // a book of 32 KB: above macOS's 9216 bytes
@@ -656,20 +657,60 @@ fn a_datagram_too_large() {
     assert_eq!(publisher(&mut a, |node| node.lost_datagrams()), 1, "the next ones are sent");
     let mut buffer = [0u8; 2048];
     socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    let mut sequences = Vec::new();
+    let (mut sequences, mut heartbeats) = (Vec::new(), Vec::new());
     let deadline = Instant::now() + Duration::from_secs(20);
-    while sequences.last() != Some(&12) {
-        assert!(Instant::now() < deadline, "waited 20 s for message 12: {sequences:?}");
-        let size = socket.recv(&mut buffer).unwrap();
+    let mut read = |sequences: &mut Vec<u64>, heartbeats: &mut Vec<u64>| -> bool {
+        let Ok(size) = socket.recv(&mut buffer) else { return false };
         let mut offset = 0;
         while let Some(frame) = wire::read_frame(&buffer[..size], &mut offset).unwrap() {
-            if frame.kind == wire::Kind::Message {
-                sequences.push(frame.header.sequence);
+            match frame.kind {
+                wire::Kind::Message => sequences.push(frame.header.sequence),
+                wire::Kind::Heartbeat => heartbeats.push(frame.heartbeat().unwrap().last_sequence),
+                _ => {}
             }
         }
+        true
+    };
+    while sequences.last() != Some(&12) {
+        assert!(Instant::now() < deadline, "waited 20 s for message 12: {sequences:?}");
+        read(&mut sequences, &mut heartbeats);
     }
+    socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let quiet = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < quiet && read(&mut sequences, &mut heartbeats) {} // until nothing comes for 50 ms
     assert_eq!(sequences, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12], "the book, 11, lost");
+    assert!(heartbeats == [11] || heartbeats == [12], "one heartbeat after the loss: {heartbeats:?}");
     a.stop().unwrap();
+}
+
+/// A loss the publisher knows about sends the heartbeat at the next check: the subscriber counts the gap at once, not
+/// a heartbeat interval later. Only macOS refuses a datagram of 32 KB, a loss sure to be the last message.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_loss_is_shown_at_once() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let mut b = engine(&subscribing("127.0.0.1:0", 4000, ""));
+    let port = subscriber(&mut b, |node| node.port());
+    let params = ", maxDatagram: 65507, heartbeat: 10s"; // a frame up to 65507 bytes goes whole
+    let mut a = engine(&publishing(&format!("127.0.0.1:{port}"), "levels: 4000", params));
+    send_up_to(&mut a, 9, 9);
+    wait_for("the quotes", || counts(&mut b).0 == 9);
+    send_up_to(&mut a, 10, 11); // quote 10, and a book of 32 KB: above macOS's 9216 bytes
+    wait_for("the lost datagram", || publisher(&mut a, |node| node.lost_datagrams()) == 1);
+    let lost = Instant::now();
+    while counts(&mut b).2 == 0 {
+        assert!(lost.elapsed() < Duration::from_secs(1), "the heartbeat waits out its 10 s");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (received, dropped, gaps, invalid) = counts(&mut b);
+    assert_eq!(
+        (received + gaps, dropped, invalid),
+        (11, 0, 0),
+        "the book lost, with quote 10 if they went together"
+    );
+    a.stop().unwrap();
+    b.stop().unwrap();
 }
 
 /// A frame larger than maxDatagram goes in Parts, each in a datagram: no IP fragments, and no size limit but the
