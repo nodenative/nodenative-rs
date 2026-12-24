@@ -731,6 +731,29 @@ impl<'a> JsonRecords<'a> {
         check_size(info, record);
         read_json_value(info, &self.items[index], record)
     }
+
+    /// The bytes of the struct of `info` up to the end of the last field that the record `index` names, its arrays
+    /// aside: 0 for none. A field of a parent counts as the parent, whole. For a symbol, the levels it sets: a key of
+    /// `SymbolStore::intern_received`. Panics for an index beyond [`len`](Self::len).
+    ///
+    /// ```
+    /// use nodenative_core::text::JsonRecords;
+    /// use nodenative_core::{MainSymbol, Record};
+    ///
+    /// let records = JsonRecords::parse(r#"[{"name": "AAPL"}, {}]"#)?;
+    /// assert_eq!(records.named_end(0, MainSymbol::INFO), MainSymbol::INFO.size);
+    /// assert_eq!(records.named_end(1, MainSymbol::INFO), 0);
+    /// # Ok::<(), nodenative_core::text::TextError>(())
+    /// ```
+    pub fn named_end(&self, index: usize, info: &RecordInfo) -> u32 {
+        let Value::Object(members) = &self.items[index] else { return 0 };
+        members
+            .iter()
+            .filter_map(|(key, _)| info.fields.iter().find(|field| field.name == key))
+            .map(|field| field.offset + field.size * field.count)
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// Reads a record from a line of CSV, with a line break at the end or not. An empty cell is 0, or no element for an
