@@ -14,7 +14,7 @@ here:
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
-  [conflation](#conflation) and [snapshots](#snapshots)
+  [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery) and [Parts](#udp-parts) of UDP
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -863,6 +863,31 @@ rounds.
   spread of a round (-270 to +266). A burst of the TcpPublisher measured the same copy at 11 ns a message
   ([conflation](#conflation)); a burst over UDP loses datagrams, and isn't measured.
 - **The round trips are the same**, over TCP and over UDP: the subscribers' decoder costs nothing more.
+
+### UDP Parts
+
+A frame larger than `maxDatagram` goes in Part frames ([network](network.md#udppublisher)). A message that fits a
+datagram pays one compare more. The split is a function of its own, `#[cold]`, and `send`, which both call, is now one
+too: the step calls it once per datagram, instead of having its code inline, in both builds. The stage `send` of a
+UdpPublisher, and the round trip through a relay over TCP and over UDP: `main` before the Parts (`017b1dd`) and the
+branch (`70b75e7`) in turns, the order swapped each round, 8 rounds, 2026-12-24 17:59, load 2.4 to 3.0 at the start of
+the rounds, 4.3 at the end: [2026-12-24-i9-9980HK-udp-parts.tsv](../bench/results/2026-12-24-i9-9980HK-udp-parts.tsv).
+Medians of the rounds.
+
+| Case | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| UdpPublisher, stage `send`, ns | default | 3718 | 3872 | 6 of 8 |
+| UdpPublisher, stage `send`, ns | aligned to 64 | 3858 | 3774 | 4 of 8 |
+| relay round trip, TCP, µs | aligned to 64 | 22.8 | 22.7 | 4 of 8 |
+| relay round trip, UDP, µs | aligned to 64 | 20.6 | 20.5 | 4 of 8 |
+
+- **Nothing changed for the messages that fit a datagram.** The two builds disagree, as for the
+  [recovery](#udp-recovery): the default one is 37 ns slower at the median of the differences of the rounds (-65 to
+  +707), the aligned one 3 ns faster (-878 to +598). Both have the same new code, the compare and the call of `send`:
+  where the code lands moves the stage more than that. The stage is mostly the `send()` system call, 3.5 µs on macOS.
+- **The round trips are the same**: over TCP, which runs none of the changed code, as over UDP.
+- **Frames in Parts are not measured**: they are for the larger messages, which a feed seldom sends. Each Part is a
+  call of `send()`: a frame of 128 KiB, 96 Parts of 1400 bytes, takes about 0.3 ms.
 
 ## URI templates
 

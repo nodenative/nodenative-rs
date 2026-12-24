@@ -150,4 +150,4 @@ the thread that measures, and a `LatencyCollector` for the one that reads the st
 | `engine.addLatency(node, stage, options)` | `ctx.latency(stage, options)` | The context knows the node. |
 | A node that measures nothing answers on a timer of the monitor | Its thread answers in each turn | A thread with a stage turns all the time, with its `wait`. |
 | `thread`: libuv by default | `thread`: `latency` by default | The engine has no libuv thread. |
-| UdpPublisher, UdpSubscriber, ShmSubscriber stages | not there yet | These nodes come later. |
+| Stages of the UdpPublisher, UdpSubscriber and ShmSubscriber | Those of the UDP nodes, `send` and `publish`; not the ShmSubscriber's | Shared memory comes later. |
