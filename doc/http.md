@@ -288,6 +288,10 @@ Every symbol of a body is read before any is added. When the table has no room f
 and adds none. A symbol given twice is added once. The server logs each symbol it adds, with the user of the request.
 The tables are read and written from any thread: every thread of the server answers at once.
 
+A new symbol has the [levels](symbols.md#filling-the-levels) of the fields its JSON names filled, whole: `{"h":
+{"name": "AAPL"}}` fills the name only, and a node that knows stocks fills the rest later; with `"currency"` the
+stock's level is filled too, its fields that the JSON doesn't name with 0.
+
 ## Users and roles
 
 The plugins that authenticate find the user of a request and set it as its `Request::principal()`: a name, roles, and
@@ -623,6 +627,7 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | An error in an array of one message: no `[0]` | `[0]` whenever the body is an array | As Symbols |
 | The errors of Lvc's `messages` at the configuration | At the start: `node web reads Quotes from an LVC: no LVC of the config keeps it` | As every LVC reader of the Rust engine |
 | A symbol type without `NN_FIELDS` | Without fields: all its fields start with `_`, or its `RecordInfo` has none | The macros describe the fields |
+| A symbol created by Symbols has every level filled, with 0 for the fields its JSON doesn't name ([nodenative#66](https://github.com/nodenative/nodenative/issues/66)) | Only the levels of the fields it names | A symbol created by name can still be filled by the nodes that know more |
 | A StaticFile response copies its file | It shares the bytes of the file | No copy of a large file for each request |
 | StaticFile serves a file whose name is not UTF-8 | An error at start | Paths are UTF-8 |
 | MsgSubscriber reads a `disruptor`: a Disruptor, ThrottleDisruptor or ConflatedDisruptor node | A ring of the server's node, of its `messages` and `capacity`, as MsgPrinter | A node gets a ring of its own; its clients get no conflation yet |

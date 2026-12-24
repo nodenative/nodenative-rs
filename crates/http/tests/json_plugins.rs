@@ -585,6 +585,9 @@ nodes:
     expect(post(web, "/admin/test.Stock/symbols", msft), 200, r#"{"id":1,"created":true}"#);
     let msft = r#"{"h": {"name": "MSFT"}, "currency": 5}"#;
     expect(post(web, "/symbols/test.Stock/find", msft), 200, r#"{"id":1}"#);
+    // The levels of the fields it names are filled: MSFT has its name only
+    let stocks = engine.symbol_table::<Flex<StockSym>>().unwrap();
+    assert_eq!((stocks.filled(SymbolId(0)), stocks.filled(SymbolId(1))), (true, false));
 
     // Room for one more: all or none
     let room = |n: u64, of: u64| {
@@ -634,6 +637,10 @@ nodes:
             r#""lot":100}]}},{"id":1,"symbol":{"h":{"name":"MSFT"},"currency":0,"listings":[]}}]}"#
         ),
     );
+    // A node that knows its currency fills it
+    let key = StockSym { h: MainSymbol::new("MSFT").unwrap(), currency: 5, ..bytemuck::Zeroable::zeroed() };
+    assert_eq!(stocks.get_index(&key), Ok(SymbolId(1)));
+    assert_eq!((stocks.filled(SymbolId(1)), stocks.at(SymbolId(1)).currency), (true, 5));
     engine.stop().unwrap();
 }
 

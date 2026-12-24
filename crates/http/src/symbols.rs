@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use http::StatusCode;
 use nodenative_core::text::{JsonRecords, symbol_name, to_json, write_json_string};
-use nodenative_core::{SymbolId, SymbolStore};
+use nodenative_core::{RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::NodeResult;
 
 use crate::json::{entry, error, one_or_many, path_value, query_value, symbol_store};
@@ -48,7 +48,7 @@ const OPERATIONS: [(&str, Operation); 5] = [
 /// | list | `GET {path}/{type}/symbols?from=0&limit=100` | `{"size", "symbols": [{"id", "symbol"}...], "next"}`, `next` when more follow |
 /// | get | `GET {path}/{type}/symbols/{name}`, `GET {path}/{type}/ids/{id}` | `{"id", "symbol"}`, 404 for none |
 /// | find | `POST {path}/{type}/find` with the JSON of a symbol, or an array | `{"id"}`, 404 for none; for an array, `{"id": null}` for one that is not there |
-/// | create | `POST {path}/{type}/symbols` with the JSON of a symbol, or an array | `{"id", "created"}` for each, added if there is none, its arrays up to the capacities of the table; 507 when the table has no room for all: then none is added |
+/// | create | `POST {path}/{type}/symbols` with the JSON of a symbol, or an array | `{"id", "created"}` for each, added if there is none, its arrays up to the capacities of the table, the levels of the fields it names filled; 507 when the table has no room for all: then none is added |
 ///
 /// A name is that of a `MainSymbol`, else the ID. The tables are read and written from any thread: every thread of
 /// the server answers.
@@ -275,6 +275,15 @@ fn send_symbol(table: &Type, id: Option<SymbolId>, text: &str) -> Response {
     }
 }
 
+/// The end of the level of `info` that holds `bytes` bytes of its struct: the first one from the base that long
+fn level_end(info: &RecordInfo, bytes: u32) -> u32 {
+    std::iter::successors(Some(info), |level| level.parent)
+        .map(|level| level.size)
+        .filter(|&size| size >= bytes)
+        .min()
+        .unwrap_or(info.size)
+}
+
 /// The IDs of the symbols of the body, those missing added with `create`
 fn find_or_create(request: &Request, table: &Type, create: bool) -> Response {
     let store = &table.store;
@@ -298,6 +307,8 @@ fn find_or_create(request: &Request, table: &Type, create: bool) -> Response {
             return error(StatusCode::BAD_REQUEST, &message);
         }
     }
+    // The levels that each one sets: those of the fields it names
+    let filled: Vec<u32> = (0..records.len()).map(|i| level_end(info, records.named_end(i, info))).collect();
     let symbols: Vec<&[u8]> = bytes.chunks_exact(size).collect();
     let mut ids: Vec<Option<SymbolId>> = symbols.iter().map(|symbol| store.find_record(symbol)).collect();
     let mut created = vec![false; ids.len()];
@@ -325,7 +336,7 @@ fn find_or_create(request: &Request, table: &Type, create: bool) -> Response {
                 continue;
             }
             let before = store.len();
-            let Ok(id) = store.intern_received(info.size, info.size, symbols[i], &mut key) else {
+            let Ok(id) = store.intern_received(info.size, filled[i], symbols[i], &mut key) else {
                 return error(
                     StatusCode::INSUFFICIENT_STORAGE,
                     &format!("the symbol table {} is full", table.name),
