@@ -80,7 +80,8 @@ fn default_capacity() -> usize {
 /// `doc/network.md`.
 ///
 /// It never waits: a datagram the system refuses is lost, and counted by `lost_datagrams()`. A subscriber sees the
-/// messages it lost as a gap in their sequence.
+/// messages it lost as a gap in their sequence: the heartbeat goes at the next check, within a millisecond, and shows
+/// it also when the last message was lost.
 ///
 /// Every `announce` it sends again its Hello, the Names and the Symbols it sent: a subscriber that starts later, or
 /// lost them, knows the messages that follow. The Symbols go a datagram at a time, at most one every `announceGap`,
@@ -112,6 +113,8 @@ pub struct UdpPublisher {
     sent: Cell<u64>,
     lost_datagrams: Cell<u64>,
     send_error: Cell<Option<i32>>,
+    /// A datagram was lost: the heartbeat goes at the next check, and the subscribers count the gap at once
+    heartbeat_due: Cell<bool>,
     recovery_port: Cell<u16>,
     recoveries: Cell<u64>,
 }
@@ -193,6 +196,7 @@ impl Node for UdpPublisher {
             sent: Cell::new(0),
             lost_datagrams: Cell::new(0),
             send_error: Cell::new(None),
+            heartbeat_due: Cell::new(false),
             recovery_port: Cell::new(0),
             recoveries: Cell::new(0),
         })
@@ -307,7 +311,8 @@ impl UdpPublisher {
                 running.last_announce = now;
             }
             accepted = self.accept(running);
-            if !sent && now.duration_since(running.last_send) >= self.heartbeat {
+            let due = self.heartbeat_due.replace(false); // a loss: now
+            if due || (!sent && now.duration_since(running.last_send) >= self.heartbeat) {
                 wire::append_heartbeat(&mut running.stream.out, running.feed.sequence, 0);
             }
         }
@@ -452,6 +457,7 @@ impl UdpPublisher {
             }
         };
         self.lost_datagrams.set(self.lost_datagrams.get() + 1);
+        self.heartbeat_due.set(true); // the lost datagram may hold the last message
         let code = error.raw_os_error();
         if error.kind() == ErrorKind::WouldBlock || code == Some(libc::ENOBUFS) {
             return; // a full buffer: nothing to say

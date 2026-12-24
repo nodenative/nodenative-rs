@@ -1,0 +1,8 @@
+# The bench binaries once each, before the runs in turns: send CASE=udp
+# smoke 2026-12-24 18:38 load { 7.84 11.90 8.93 }
+## before
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	7288	6174231	769277	53632
+## after
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	7385	8050695	769192	53013

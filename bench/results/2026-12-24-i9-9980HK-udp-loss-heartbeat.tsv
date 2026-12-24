@@ -1,0 +1,46 @@
+# Before (main 95b9166, the binaries built for the "after" of 2026-12-24-i9-9980HK-udp-parts.tsv) and after
+# (udp-loss-heartbeat), in turns, the order swapped each round, 8 rounds, 2026-12-24 18:42 to 18:55, each round started
+# at a 1-minute load under 3 (the load column): send CASE=udp, in ns, default builds and builds with every function
+# aligned to 64 (-a64; RUSTFLAGS="-C llvm-args=-align-all-functions=6")
+build	round	load	bench	columns of the bench
+# round 1 18:42:57
+before	1	2.71	send	udp: 200000 messages, one every 10 µs	3622	21539	4149	85
+after	1	2.71	send	udp: 200000 messages, one every 10 µs	3570	21220	4072	83
+before-a64	1	2.71	send	udp: 200000 messages, one every 10 µs	3585	21118	4089	36
+after-a64	1	2.71	send	udp: 200000 messages, one every 10 µs	3642	21285	4146	72
+# round 2 18:43:07
+after-a64	2	2.83	send	udp: 200000 messages, one every 10 µs	3702	21149	4209	49
+before-a64	2	2.83	send	udp: 200000 messages, one every 10 µs	3596	21265	4112	48
+after	2	2.83	send	udp: 200000 messages, one every 10 µs	3612	20805	4069	73
+before	2	2.83	send	udp: 200000 messages, one every 10 µs	3673	20545	4097	37
+# round 3 18:43:16
+before	3	2.94	send	udp: 200000 messages, one every 10 µs	3695	20000	4080	36
+after	3	2.94	send	udp: 200000 messages, one every 10 µs	3859	24435	4520	81
+before-a64	3	2.94	send	udp: 200000 messages, one every 10 µs	3770	25101	4494	123
+after-a64	3	2.94	send	udp: 200000 messages, one every 10 µs	4014	24359	11838	843
+# round 4 18:51:55
+after-a64	4	2.50	send	udp: 200000 messages, one every 10 µs	3574	19175	3931	36
+before-a64	4	2.50	send	udp: 200000 messages, one every 10 µs	3546	19506	4548	73
+after	4	2.50	send	udp: 200000 messages, one every 10 µs	3623	18192	3946	16
+before	4	2.50	send	udp: 200000 messages, one every 10 µs	3647	11717	3919	21
+# round 5 18:52:04
+before	5	2.58	send	udp: 200000 messages, one every 10 µs	3646	11605	3921	25
+after	5	2.58	send	udp: 200000 messages, one every 10 µs	3703	7794	3916	23
+before-a64	5	2.58	send	udp: 200000 messages, one every 10 µs	3695	18260	4018	23
+after-a64	5	2.58	send	udp: 200000 messages, one every 10 µs	3670	8413	3920	29
+# round 6 18:52:43
+after-a64	6	2.77	send	udp: 200000 messages, one every 10 µs	3687	20008	4074	33
+before-a64	6	2.77	send	udp: 200000 messages, one every 10 µs	3545	19830	3942	36
+after	6	2.77	send	udp: 200000 messages, one every 10 µs	3601	8145	3870	32
+before	6	2.77	send	udp: 200000 messages, one every 10 µs	3696	21282	4217	51
+# round 7 18:53:52
+before	7	2.99	send	udp: 200000 messages, one every 10 µs	3852	25618	4678	114
+after	7	2.99	send	udp: 200000 messages, one every 10 µs	3930	21855	6938	427
+before-a64	7	2.99	send	udp: 200000 messages, one every 10 µs	4026	17305	4378	47
+after-a64	7	2.99	send	udp: 200000 messages, one every 10 µs	3905	15358	4213	28
+# round 8 18:55:01
+after-a64	8	2.42	send	udp: 200000 messages, one every 10 µs	3514	19539	3955	53
+before-a64	8	2.42	send	udp: 200000 messages, one every 10 µs	3551	19101	3929	26
+after	8	2.42	send	udp: 200000 messages, one every 10 µs	3615	19575	3995	21
+before	8	2.42	send	udp: 200000 messages, one every 10 µs	3549	19687	3931	39
+# end 18:55:10 load { 2.67 3.85 5.60 }

@@ -14,7 +14,8 @@ here:
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
-  [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery) and [Parts](#udp-parts) of UDP
+  [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts) and
+  [heartbeat after a loss](#udp-heartbeat-after-a-loss) of UDP
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -888,6 +889,24 @@ Medians of the rounds.
 - **The round trips are the same**: over TCP, which runs none of the changed code, as over UDP.
 - **Frames in Parts are not measured**: they are for the larger messages, which a feed seldom sends. Each Part is a
   call of `send()`: a frame of 128 KiB, 96 Parts of 1400 bytes, takes about 0.3 ms.
+
+### UDP heartbeat after a loss
+
+A datagram the system refuses marks the heartbeat due, and the check of the clock, once a millisecond, sends it
+([network](network.md#udppublisher)). The machine code of the UdpPublisher gains a store of a byte after a loss, and a
+compare and a store in the check; the code that each message runs is the same. The stage `send`: `main` (`95b9166`)
+and the branch in turns, the order swapped each round, 8 rounds, 2026-12-24 18:42, load 2.4 to 3.0 at the start of the
+rounds: [2026-12-24-i9-9980HK-udp-loss-heartbeat.tsv](../bench/results/2026-12-24-i9-9980HK-udp-loss-heartbeat.tsv).
+Medians of the rounds.
+
+| Case | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| UdpPublisher, stage `send`, ns | default | 3660 | 3619 | 4 of 8 |
+| UdpPublisher, stage `send`, ns | aligned to 64 | 3590 | 3678 | 5 of 8 |
+
+**Nothing changed.** At the median of the differences of the rounds, the default build is 16 ns slower (-95 to +164)
+and the aligned one 42 ns (-121 to +244): each is slower in half of the rounds, or one more, and the medians of the
+rounds disagree in sign.
 
 ## URI templates
 
