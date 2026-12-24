@@ -449,11 +449,39 @@ fn a_newer_version_fills_its_fields() {
     (msft.h, msft.currency) = (name("MSFT"), 978);
     let words = sent(&*msft);
     let from_size = <Flex<StockSym>>::INFO.size;
-    let id = v2.store().intern_received(from_size, bytemuck::cast_slice(&words), &mut Vec::new()).unwrap();
+    let id = v2
+        .store()
+        .intern_received(from_size, from_size, bytemuck::cast_slice(&words), &mut Vec::new())
+        .unwrap();
     assert_eq!((v2.store().filled(id), v2.filled(id)), (Some(from_size), false));
     let key = StockV2Sym { h: name("MSFT"), currency: 978, tick_size: 0.05, ..Zeroable::zeroed() };
     assert_eq!(v2.get_index(&key), Ok(id));
     assert_eq!((v2.at(id).currency, v2.at(id).tick_size), (978, 0.05));
+}
+
+/// A record from another process fills what the table of its publisher filled; the rest comes with a later record
+#[test]
+fn received_records_fill_what_was_set() {
+    let stocks = table::<Flex<StockSym>>(2, &[2]);
+    let store = stocks.store();
+    let mut key = Vec::new();
+    let mut msft = StockSym::boxed(2);
+    (msft.h, msft.currency) = (name("MSFT"), 978);
+    msft.array_mut(StockSym::LISTINGS).push(Listing { venue: SymbolId(3), lot_size: 100 }).unwrap();
+    let words = sent(&*msft);
+    let (size, main) = (<Flex<StockSym>>::INFO.size, MainSymbol::INFO.size);
+    // Its name only: the currency in the record is not set
+    let id = store.intern_received(size, main, bytemuck::cast_slice(&words), &mut key).unwrap();
+    assert_eq!((store.filled(id), stocks.filled(id), stocks.at(id).currency), (Some(main), false, 0));
+    assert_eq!(stocks.at(id).array(StockSym::LISTINGS).len(), 1, "the arrays of a new symbol");
+    // The rest, later
+    assert_eq!(store.intern_received(size, size, bytemuck::cast_slice(&words), &mut key), Ok(id));
+    assert_eq!((stocks.filled(id), stocks.at(id).currency), (true, 978));
+    // Less than the identity: the identity is set all the same
+    let mut ibm = StockSym::boxed(2);
+    (ibm.h, ibm.currency) = (name("IBM"), 840);
+    let ibm_id = store.intern_received(size, 2, bytemuck::cast_slice(&sent(&*ibm)), &mut key).unwrap();
+    assert_eq!((store.filled(ibm_id), stocks.find(&stock("IBM", 0))), (Some(main), Some(ibm_id)));
 }
 
 /// Threads that fill the levels of symbols while others read them: a reader sees each level whole, or 0
@@ -534,7 +562,7 @@ fn symbols_from_another_process() {
     let bytes: &[u8] = bytemuck::cast_slice(&words);
     let from_size = <Flex<StockV2Sym>>::INFO.size;
     assert!(store.info().check_received(from_size, bytes));
-    let id = store.intern_received(from_size, bytes, &mut key).unwrap();
+    let id = store.intern_received(from_size, from_size, bytes, &mut key).unwrap();
     assert_eq!((stocks.at(id).h.name(), stocks.at(id).currency), ("AAPL".into(), 840));
     let listings = stocks.at(id).array(StockSym::LISTINGS);
     assert_eq!(
@@ -544,7 +572,7 @@ fn symbols_from_another_process() {
     );
     assert_eq!(store.info().dim(store.get(id).unwrap().bytes(), 0).capacity, 2, "of the table");
     assert_eq!(stocks.find(&stock("AAPL", 0)), Some(id), "the same hash as a key of this process");
-    assert_eq!(store.intern_received(from_size, bytes, &mut key), Ok(id), "found");
+    assert_eq!(store.intern_received(from_size, from_size, bytes, &mut key), Ok(id), "found");
 
     // An older version into a newer table: the new field is 0
     let newer = table::<Flex<StockV2Sym>>(1, &[2]);
@@ -553,7 +581,12 @@ fn symbols_from_another_process() {
     let words = sent(&*msft);
     let id = newer
         .store()
-        .intern_received(<Flex<StockSym>>::INFO.size, bytemuck::cast_slice(&words), &mut key)
+        .intern_received(
+            <Flex<StockSym>>::INFO.size,
+            <Flex<StockSym>>::INFO.size,
+            bytemuck::cast_slice(&words),
+            &mut key,
+        )
         .unwrap();
     assert_eq!(
         (newer.at(id).h.name(), newer.at(id).currency, newer.at(id).tick_size),
@@ -563,12 +596,22 @@ fn symbols_from_another_process() {
 
     let words = sent(&*msft);
     assert_eq!(
-        store.intern_received(<Flex<StockSym>>::INFO.size, bytemuck::cast_slice(&words), &mut key),
+        store.intern_received(
+            <Flex<StockSym>>::INFO.size,
+            <Flex<StockSym>>::INFO.size,
+            bytemuck::cast_slice(&words),
+            &mut key
+        ),
         Ok(SymbolId(1))
     );
     msft.h = name("VOD");
     let words = sent(&*msft);
-    let full = store.intern_received(<Flex<StockSym>>::INFO.size, bytemuck::cast_slice(&words), &mut key);
+    let full = store.intern_received(
+        <Flex<StockSym>>::INFO.size,
+        <Flex<StockSym>>::INFO.size,
+        bytemuck::cast_slice(&words),
+        &mut key,
+    );
     assert_eq!(full, Err(TableFull("equity.Stock")));
 }
 

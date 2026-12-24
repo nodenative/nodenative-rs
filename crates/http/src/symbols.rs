@@ -325,7 +325,7 @@ fn find_or_create(request: &Request, table: &Type, create: bool) -> Response {
                 continue;
             }
             let before = store.len();
-            let Ok(id) = store.intern_received(info.size, symbols[i], &mut key) else {
+            let Ok(id) = store.intern_received(info.size, info.size, symbols[i], &mut key) else {
                 return error(
                     StatusCode::INSUFFICIENT_STORAGE,
                     &format!("the symbol table {} is full", table.name),

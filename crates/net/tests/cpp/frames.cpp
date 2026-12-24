@@ -42,6 +42,11 @@ int main() {
   wire::appendSymbol(out, 12, info, record, 20);
   print("symbol", out);
 
+  // Its struct filled up to 16 bytes, by a table that adds symbols by levels
+  out.clear();
+  wire::appendSymbol(out, 12, info, record, 20, 16);
+  print("symbol-filled", out);
+
   out.clear();
   wire::appendMessage(out, 1000, 3, 12, record, 24, wire::Conflated);
   print("message", out);

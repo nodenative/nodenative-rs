@@ -1,6 +1,7 @@
 //! What the subscribers share: the names they publish, and the frames of a publisher
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -59,6 +60,8 @@ pub(crate) struct Source {
     next_sequence: u64,
     /// By the publisher's index: the ID in our table, `UNDEFINED` for one not there
     symbols: Vec<SymbolId>,
+    /// The publisher's indexes of the symbols received partly filled: the bytes filled so far
+    partly: HashMap<u64, u32>,
     /// A received symbol in the version of our table
     symbol_key: Vec<u64>,
     /// A symbol was refused: said once
@@ -197,9 +200,17 @@ impl Decoder {
                         source.symbols.resize(index as usize + 1, SymbolId::UNDEFINED);
                     }
                     // Within a session an index keeps its symbol: a UDP announcement sends the Symbol frames
-                    // again, and only an index without a symbol yet needs the lookup by identity
-                    if !source.symbols[index as usize].is_defined() {
-                        source.symbols[index as usize] = self.add_symbol(table, source, &view);
+                    // again, and only an index without a symbol yet needs the lookup by identity. One received
+                    // partly filled is filled when it comes with more.
+                    let (local, filled) = (source.symbols[index as usize], view.filled());
+                    if !local.is_defined() {
+                        let local = self.add_symbol(table, source, &view);
+                        source.symbols[index as usize] = local;
+                        if local.is_defined() && filled < view.symbol.fixed_size {
+                            source.partly.insert(index, filled);
+                        }
+                    } else if !source.partly.is_empty() {
+                        self.fill_symbol(table, source, &view, local);
                     }
                 }
             }
@@ -234,7 +245,8 @@ impl Decoder {
         } else if !info.check_received(header.fixed_size, view.record) {
             "a record whose arrays go past its end".into()
         } else {
-            match table.intern_received(header.fixed_size, view.record, &mut source.symbol_key) {
+            match table.intern_received(header.fixed_size, view.filled(), view.record, &mut source.symbol_key)
+            {
                 Ok(id) => return id,
                 Err(full) => full.to_string(),
             }
@@ -248,6 +260,28 @@ impl Decoder {
             );
         }
         SymbolId::UNDEFINED
+    }
+
+    /// A symbol received partly filled comes again: fills what it has more
+    #[cold]
+    fn fill_symbol(
+        &self,
+        table: &SymbolStore,
+        source: &mut Source,
+        view: &wire::SymbolView<'_>,
+        local: SymbolId,
+    ) {
+        let index = view.symbol.index;
+        let filled = view.filled();
+        let Some(&before) = source.partly.get(&index) else { return };
+        if filled <= before || self.add_symbol(table, source, view) != local {
+            return;
+        }
+        if filled < view.symbol.fixed_size {
+            source.partly.insert(index, filled);
+        } else {
+            source.partly.remove(&index);
+        }
     }
 
     fn handle_message(&self, source: &mut Source, frame: Frame<'_>) -> Result<(), WireError> {

@@ -5,11 +5,13 @@ use std::mem::offset_of;
 use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo};
 use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, WireError};
 
-/// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d; the Snapshot at d9aa34a
+/// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d; the Snapshot at d9aa34a, the
+/// filled Symbol at c1edcd9
 const CPP: &str = "
 hello 300000000100000000000000000000004e4e57570100040008070605040302012a230000000000006665656400000000
 name 4000000002000000000000000000000003000000020000008392b372f45de1f128000000020000000800000005000700426f6f6b736d642e426f6f6b00000000
 symbol 480000000300000000000000000000000c000000000000008392b372f45de1f102000000280000001400000000000000070000000000000008000000000000000900000000000000
+symbol-filled 480000000300000000000000000000000c000000000000008392b372f45de1f102000000280000001400000010000000070000000000000008000000000000000900000000000000
 message 3800000004000100e80300000000000003000000180000000c00000000000000070000000000000008000000000000000900000000000000
 message-no-symbol 2800000004000000e9030000000000000300000004000000ffffffffffffffff0700000000000000
 heartbeat 18000000050000000000000000000000e903000000000000
@@ -61,8 +63,11 @@ fn the_same_bytes_as_cpp() {
     wire::append_name(&mut out, 3, "Books", &info);
     assert_eq!(out, cpp("name"));
     out.clear();
-    wire::append_symbol(&mut out, 12, &info, &record()[..20]);
+    wire::append_symbol(&mut out, 12, &info, &record()[..20], 0);
     assert_eq!(out, cpp("symbol"));
+    out.clear();
+    wire::append_symbol(&mut out, 12, &info, &record()[..20], 16);
+    assert_eq!(out, cpp("symbol-filled"));
     out.clear();
     wire::append_message(&mut out, 1000, 3, 12, &record(), CONFLATED);
     assert_eq!(out, cpp("message"));
@@ -79,10 +84,11 @@ fn the_same_bytes_as_cpp() {
 
 #[test]
 fn reads_what_cpp_writes() {
-    let data: Vec<u8> = ["hello", "name", "symbol", "message", "message-no-symbol", "heartbeat", "snapshot"]
-        .into_iter()
-        .flat_map(cpp)
-        .collect();
+    let data: Vec<u8> =
+        ["hello", "name", "symbol", "symbol-filled", "message", "message-no-symbol", "heartbeat", "snapshot"]
+            .into_iter()
+            .flat_map(cpp)
+            .collect();
     let mut offset = 0;
     let mut next = || wire::read_frame(&data, &mut offset).unwrap().unwrap();
 
@@ -102,6 +108,9 @@ fn reads_what_cpp_writes() {
 
     let symbol = next().symbol().unwrap();
     assert_eq!((symbol.symbol.index, symbol.symbol.size, symbol.record), (12, 20, &record()[..20]));
+    assert_eq!(symbol.filled(), 40, "0: all of the struct");
+    let symbol = next().symbol().unwrap();
+    assert_eq!((symbol.symbol.filled, symbol.filled()), (16, 16));
 
     let frame = next();
     assert_eq!((frame.header.sequence, frame.header.flags), (1000, CONFLATED));
@@ -121,6 +130,16 @@ fn reads_what_cpp_writes() {
     assert_eq!((snapshot.kind, snapshot.body.len()), (Kind::Snapshot, 0));
     assert_eq!(offset, data.len());
     assert!(wire::read_frame(&data, &mut offset).unwrap().is_none(), "nothing more");
+}
+
+/// A publisher's `filled` past its struct counts as all of it
+#[test]
+fn filled_is_at_most_the_struct() {
+    let mut frame = Vec::new();
+    wire::append_symbol(&mut frame, 12, &book(), &record()[..20], 41);
+    let mut offset = 0;
+    let symbol = wire::read_frame(&frame, &mut offset).unwrap().unwrap().symbol().unwrap();
+    assert_eq!((symbol.symbol.filled, symbol.filled()), (41, 40));
 }
 
 #[test]

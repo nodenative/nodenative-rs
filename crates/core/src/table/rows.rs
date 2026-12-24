@@ -239,7 +239,7 @@ pub fn add_symbols(store: &SymbolStore, table: &Table) -> Result<usize, TableErr
     for row in 0..table.len() {
         let bytes = &mut bytemuck::cast_slice_mut::<u64, u8>(&mut record)[..size];
         reader.read(row, bytes)?;
-        let id = store.intern_received(info.size, bytes, &mut key).map_err(|_| no_room())?;
+        let id = store.intern_received(info.size, info.size, bytes, &mut key).map_err(|_| no_room())?;
         if id.0 < before + row as u64 {
             let first =
                 id.0.checked_sub(before).map_or(String::new(), |first| format!(", in row {}", first + 1));

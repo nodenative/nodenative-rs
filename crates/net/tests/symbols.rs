@@ -101,6 +101,19 @@ impl FeedNode {
     }
 }
 
+/// As the feed, with its symbols added by their names only: the test fills the other fields later
+struct NameFeedNode(FeedNode);
+
+impl Node for NameFeedNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let table = ctx.symbol_table::<MainSymbol>()?;
+        let mut ids = (0..SYMBOLS).map(|k| table.get_index(&stock(k).h)).collect::<Result<Vec<_>, _>>()?;
+        ids.push(SymbolId(50));
+        ctx.poll(|node: &Self| node.0.poll());
+        Ok(Self(FeedNode { ids, sent: Cell::new(0), trades: ctx.publisher("Trades", &[])? }))
+    }
+}
+
 /// Keeps the trades it gets, with their symbols
 #[derive(Default)]
 struct RecorderNode {
@@ -124,7 +137,8 @@ fn registry(version: u32) -> Registry {
         _ => registry.add_symbol::<Flex<StockV2Sym>>().unwrap(),
     };
     registry.add_symbol::<VenueSym>().unwrap().add_message::<TradeMsg>().unwrap();
-    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<RecorderNode>("Recorder").unwrap();
+    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<NameFeedNode>("NameFeed").unwrap();
+    registry.add_node::<RecorderNode>("Recorder").unwrap();
     add_nodes(&mut registry).unwrap();
     registry
 }
@@ -293,13 +307,18 @@ impl FakePublisher {
 
 /// The Symbol frame of `S{k}`, version 2, with its listings
 fn symbol_frame(out: &mut Vec<u8>, index: u64, k: u64) {
+    symbol_frame_filled(out, index, k, 0);
+}
+
+/// The same, with `filled` bytes of its struct set: the record has all of its fields all the same
+fn symbol_frame_filled(out: &mut Vec<u8>, index: u64, k: u64, filled: u32) {
     let mut symbol = StockV2Sym::boxed(4);
     let StockV2Sym { h, currency, tick, .. } = stock(k);
     (symbol.h, symbol.currency, symbol.tick) = (h, currency, tick);
     for i in 0..k % 4 {
         symbol.array_mut(StockV2Sym::LISTINGS).push(Listing { venue: 10 * k + i }).unwrap();
     }
-    wire::append_symbol(out, index, <Flex<StockV2Sym>>::INFO, symbol.raw().bytes());
+    wire::append_symbol(out, index, <Flex<StockV2Sym>>::INFO, symbol.raw().bytes(), filled);
 }
 
 fn trade(out: &mut Vec<u8>, n: u64, symbol: u64) {
@@ -365,6 +384,91 @@ fn symbols_that_are_refused() {
     symbol_frame(&mut out, 1 << 24, 0);
     fake.send(&out);
     fake.closed();
+}
+
+/// By the symbols `S0`... of a table: whether its type is filled, the currency and the tick; 0s for one not there
+fn filled(engine: &mut Engine) -> Vec<(bool, u64, u64)> {
+    let table = engine.symbol_table::<Flex<StockV2Sym>>().unwrap();
+    (0..SYMBOLS)
+        .map(|k| {
+            table.find(&stock(k)).map_or((false, 0, 0), |id| {
+                let symbol = table.at(id);
+                (table.filled(id), symbol.currency, symbol.tick)
+            })
+        })
+        .collect()
+}
+
+/// A symbol that the publisher's table fills after it was sent goes again with its next message, and the subscriber
+/// fills it too. A subscriber that connects later gets it filled at once.
+#[test]
+fn symbols_filled_later() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TARGET.store(0, Ordering::Release);
+    let mut a = engine(2, &publishing().replace("type: Feed", "type: NameFeed"), |_| {});
+    let port = a.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
+    let mut b = engine(2, &subscribing(port, ", symbols: test.Stock"), |_| {});
+    wait_for("the connection", || clients(&mut a) == 1 && connected(&mut b));
+    TARGET.store(SYMBOLS + 1, Ordering::Release);
+    wait_for("the trades", || trades(&mut b).len() as u64 == SYMBOLS + 1);
+    assert_eq!(filled(&mut b), vec![(false, 0, 0); SYMBOLS as usize], "their names only");
+
+    let stocks = a.symbol_table::<Flex<StockV2Sym>>().unwrap();
+    for k in [3, 7] {
+        stocks.get_index(&stock(k)).unwrap();
+    }
+    TARGET.store(2 * (SYMBOLS + 1), Ordering::Release);
+    wait_for("the trades", || trades(&mut b).len() as u64 == 2 * (SYMBOLS + 1));
+    let expected: Vec<_> =
+        (0..SYMBOLS).map(|k| if k == 3 || k == 7 { (true, 100 + k, k) } else { (false, 0, 0) }).collect();
+    assert_eq!(filled(&mut b), expected);
+
+    let mut d = engine(2, &subscribing(port, ", symbols: test.Stock"), |_| {});
+    wait_for("the connection", || clients(&mut a) == 2 && connected(&mut d));
+    TARGET.store(3 * (SYMBOLS + 1), Ordering::Release);
+    wait_for("the trades", || trades(&mut d).len() as u64 == SYMBOLS + 1);
+    assert_eq!(filled(&mut d), expected);
+    assert_eq!(counts(&mut d), (SYMBOLS + 1, 0));
+}
+
+/// A Symbol frame fills what its `filled` says; one that comes again fills more only if it says more, once
+#[test]
+fn symbol_frames_fill_what_they_say() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let mut b = engine(2, &subscribing(fake.port(), ", symbols: test.Stock, timeout: 60s"), |_| {});
+    fake.accept();
+    let main = MainSymbol::INFO.size;
+    let mut out = Vec::new();
+    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_name(&mut out, 0, "Trades", TradeMsg::INFO);
+    symbol_frame_filled(&mut out, 0, 1, main); // S1, its name only
+    symbol_frame_filled(&mut out, 1, 2, 0); // S2, whole, as older publishers send it
+    trade(&mut out, 1, 0);
+    fake.send(&out);
+    wait_for("the trade", || trades(&mut b).len() == 1);
+    assert_eq!(&filled(&mut b)[1..3], [(false, 0, 0), (true, 102, 2)]);
+    assert_eq!(trades(&mut b)[0].1, b.symbol_table::<MainSymbol>().unwrap().find(&stock(1).h).unwrap());
+
+    out.clear();
+    symbol_frame_filled(&mut out, 0, 1, main); // the same again: nothing more
+    let currency = (std::mem::offset_of!(StockV2Sym, currency) + 8) as u32;
+    assert!(currency <= std::mem::offset_of!(StockV2Sym, tick) as u32);
+    symbol_frame_filled(&mut out, 0, 1, currency); // up to the currency
+    trade(&mut out, 2, 0);
+    fake.send(&out);
+    wait_for("the trade", || trades(&mut b).len() == 2);
+    let table = b.symbol_table::<Flex<StockV2Sym>>().unwrap();
+    let s1 = table.find(&stock(1)).unwrap();
+    assert_eq!((table.filled(s1), table.at(s1).currency, table.at(s1).tick), (false, 101, 0));
+
+    out.clear();
+    symbol_frame_filled(&mut out, 0, 1, 0); // all of it
+    trade(&mut out, 3, 0);
+    fake.send(&out);
+    wait_for("the trade", || trades(&mut b).len() == 3);
+    assert_eq!(&filled(&mut b)[1..3], [(true, 101, 1), (true, 102, 2)]);
+    assert_eq!(counts(&mut b), (3, 0));
 }
 
 #[test]
