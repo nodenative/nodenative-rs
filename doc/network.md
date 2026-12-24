@@ -198,6 +198,7 @@ nodes:
       interface: 10.0.0.5              # optional: the interface that joins the group (any)
       receiveBuffer: 8388608           # optional: SO_RCVBUF in bytes (the system's default)
       recover: true                    # optional: after a gap, the latest values from the publisher (false)
+      snapshot: true                   # optional: the latest values at each session of a publisher (false)
       symbols: equity.Stock            # optional: the symbols it receives go into this table
       latency: true                    # optional: measures the stage publish (see Latency)
 ```
@@ -243,6 +244,19 @@ subscriber has taken all but 64 KiB, so that the datagrams never wait for all of
 UdpPublisher counts the subscribers that got them all, `recovery_port()` gives its port, also when the system chose it.
 `recoveries()` of the UdpSubscriber counts the recoveries that ended, and `conflated()` the latest values they
 published. Symbols from 2^24 - 1 on have no latest value kept, as for conflation.
+
+With `snapshot`, a UdpSubscriber gets the latest values the same way at the first Hello of each session of a
+publisher: when the publisher starts, or at its next announcement when the subscriber starts later. It starts with a
+value of each name and symbol published before it came. It is independent of `recover`: one covers what was published
+before the subscriber came, the other what it lost after. A snapshot that fails is tried again after 1 second, as a
+recovery. A publisher without `recovery` has no latest values to give: the subscriber says so once per session, and
+goes on without them. `snapshots()` counts the snapshots, apart from `recoveries()`.
+
+```text
+INFO udp subscriber in: gets the latest values of publisher out from 127.0.0.1:62349
+INFO udp publisher out: subscriber 127.0.0.1:62352 recovered: 5 latest values, 928 bytes, up to message 10
+INFO udp subscriber in: latest values of publisher out received, up to message 10
+```
 
 ## Symbols
 
@@ -371,5 +385,5 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | A UDP recovery is given up 5 seconds after it started | 5 seconds after the last bytes it received | A large recovery over a slow link ends, instead of starting again every 6 seconds ([nodenative#73](https://github.com/nodenative/nodenative/issues/73)) |
 | A gap from a publisher without `recovery`: nothing said | A warning, once per publisher | `recover` without `recovery` on the other side is a mistake in a config |
 
-Not there yet, refused by the config: `fullDisruptorReport`; `snapshot` of the UdpSubscriber; QUIC (`quic`, and
-`reconnect` of the UdpSubscriber); `sendBuffer` and `receiveBuffer` of the TCP nodes.
+Not there yet, refused by the config: `fullDisruptorReport`; QUIC (`quic`, and `reconnect` of the UdpSubscriber);
+`sendBuffer` and `receiveBuffer` of the TCP nodes.

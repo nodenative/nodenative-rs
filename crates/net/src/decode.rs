@@ -85,6 +85,9 @@ pub(crate) struct Source {
     pub(crate) recovery_port: u16,
     /// The Heartbeat that ends a recovery came: the rest of its connection is not read
     pub(crate) recovered: bool,
+    /// A session of the publisher started, or the subscriber came during one: its latest values are due, for a
+    /// UdpSubscriber with `snapshot`
+    pub(crate) snapshot_due: bool,
     /// With `track_keys`: by the publisher's number of a name, then its symbol's index + 1 (0 without symbol), the
     /// sequence of the last message published
     last: Vec<Vec<u64>>,
@@ -174,6 +177,7 @@ impl Decoder {
                         session: hello.session,
                         publisher: hello.publisher.into(),
                         recovery_port: hello.recovery_port,
+                        snapshot_due: true,
                         ..Source::default()
                     };
                     info!(
