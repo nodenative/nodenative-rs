@@ -169,11 +169,12 @@ nodes:
 It has a ring as the TcpPublisher has. Its thread puts the frames of the messages it takes from the ring into datagrams
 of at most `maxDatagram` bytes, whole frames in each, and sends them without waiting. A larger frame goes in Part
 frames, a datagram each: a frame of 128 KiB goes in 96 datagrams of 1400 bytes. So the network sees no IP fragments, and
-a message has no limit of size but the capacities of the subscriber (and 64 MiB, the largest frame). `maxDatagram` is at
-least 64 bytes: a Part of 64 bytes carries 32 bytes of its frame. A datagram the system refuses is lost, and counted by
-`lost_datagrams()`: a full send buffer, or a datagram too large. For another reason than a full buffer, `send_error()`
-keeps the error (`EMSGSIZE`: lower `maxDatagram`, or on macOS raise `sendBuffer`), and the publisher logs it once as a
-warning. `sent()` counts the messages taken from the ring.
+a message has no limit of size but the capacities of the subscriber (and 64 MiB, the largest frame). A message that fits
+a datagram costs one compare more ([benchmarks](benchmarks.md#udp-parts)). `maxDatagram` is at least 64 bytes: a Part of
+64 bytes carries 32 bytes of its frame. A datagram the system refuses is lost, and counted by `lost_datagrams()`: a full
+send buffer, or a datagram too large. For another reason than a full buffer, `send_error()` keeps the error (`EMSGSIZE`:
+lower `maxDatagram`, or on macOS raise `sendBuffer`), and the publisher logs it once as a warning. `sent()` counts the
+messages taken from the ring.
 
 A subscriber that starts later knows nothing of the names and symbols sent before: every `announce`, the publisher
 sends its Hello again, then the Name of every name it sent, and the Symbol of every symbol. Until then, the subscriber
