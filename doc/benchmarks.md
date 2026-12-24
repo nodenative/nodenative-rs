@@ -146,6 +146,12 @@ Subscribers here store their position once per poll, not once per frame.
 
 **On one thread, the difference is a few instructions.** The two rings do the same work for a frame.
 
+**`poll(usize::MAX)` takes every frame.** The end of a poll, its start plus the limit, went past `u64::MAX` once the
+subscriber had read a frame: a panic in a debug build, no frame ever again in a release. It saturates now, one `add`
+and one `cmov` per poll, outside the loop over the frames. The bench before and after, in turns, 9 rounds, load 2.3 to
+4.7: each case within the range of the other, 8.85 and 9.12 ns for one frame per poll, 129 and 131 ns for the round
+trip ([2026-12-23-i9-9980HK-ring-poll-limit.txt](../bench/results/2026-12-23-i9-9980HK-ring-poll-limit.txt)).
+
 ## LVC
 
 The time of one write or one read of a `LastValueCache`, with values of 32 bytes and 2 copies of each cell, in ns:

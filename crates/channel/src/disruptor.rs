@@ -436,7 +436,8 @@ pub struct Subscriber {
 }
 
 impl Subscriber {
-    /// Calls `handler` for up to `limit` frames that are there, in order, and returns how many it took. Doesn't wait.
+    /// Calls `handler` for up to `limit` frames that are there (`usize::MAX`: all of them), in order, and returns how
+    /// many it took. Doesn't wait.
     ///
     /// Publishers can use the slots again when this returns. If the handler panics, the frame counts as read.
     #[inline]
@@ -459,7 +460,8 @@ impl Subscriber {
         let ring = &*self.ring;
         let from = self.next;
         let progress = Progress { read: &ring.read[self.index], from, next: &mut self.next };
-        let end = from + limit as u64;
+        // usize::MAX: as many as there are
+        let end = from.saturating_add(limit as u64);
         while *progress.next < end {
             let sequence = *progress.next;
             let slot = ring.slot(sequence);
