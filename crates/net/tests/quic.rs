@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -174,10 +174,46 @@ impl Node for RecorderNode {
     }
 }
 
+/// The flood sends a packet that isn't QUIC to this port of 127.0.0.1 at each turn of its thread; none while 0
+static FLOOD_TO: AtomicU16 = AtomicU16::new(0);
+
+/// On the thread of a subscriber: a packet at each of its steps, which it drops. Never more than it reads, also when the
+/// machine is slow (ThreadSanitizer): a full socket would drop the publisher's packets too.
+struct FloodNode {
+    socket: UdpSocket,
+    /// Gets a packet after each one to the subscriber: once it is there, so is the subscriber's
+    probe: UdpSocket,
+}
+
+impl Node for FloodNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.poll(Self::poll);
+        let probe = UdpSocket::bind("127.0.0.1:0")?;
+        probe.set_nonblocking(true)?;
+        Ok(Self { socket: UdpSocket::bind("127.0.0.1:0")?, probe })
+    }
+}
+
+impl FloodNode {
+    fn poll(&self) -> bool {
+        let port = FLOOD_TO.load(Ordering::Acquire);
+        if port == 0 {
+            return false;
+        }
+        let _ = self.socket.send_to(&[0], SocketAddr::from(([127, 0, 0, 1], port)));
+        // The loopback of macOS delivers later, in order: the probe's packet comes after the subscriber's
+        let _ = self.socket.send_to(&[0], self.probe.local_addr().unwrap());
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while self.probe.recv(&mut [0]).is_err() && Instant::now() < deadline {}
+        true
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry.add_message::<QuoteMsg>().unwrap().add_message::<Flex<BookMsg>>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<RecorderNode>("Recorder").unwrap();
+    registry.add_node::<FloodNode>("Flood").unwrap();
     add_nodes(&mut registry).unwrap();
     registry
 }
@@ -961,6 +997,7 @@ nodes:
   - {{ type: UdpSubscriber, name: in, thread: net, params: {{ address: '127.0.0.1:{}', messages: {{ Quotes: \
          md.Quote, Books: {{ type: md.Book, capacities: [1] }} }}, quic: {CLIENT}, reconnect: 50ms{params} }} }}
   - {{ type: Recorder, name: recorder, thread: net }}
+  - {{ type: Flood, name: flood, thread: net }}
 ",
         fake.port()
     ))
@@ -1114,20 +1151,8 @@ fn a_recovery_on_a_stream_is_tried_again() {
     let (fourth, asked) = fake.request();
     assert!(asked - connected < Duration::from_millis(500), "asked after {:?}", asked - connected);
     assert_eq!(subscriber(&mut b, |node| node.connections()), 2);
-    // Packets at each step of the subscriber, from threads that send it more than it reads
-    let flooding = Arc::new(AtomicBool::new(true));
-    let to = SocketAddr::from(([127, 0, 0, 1], subscriber(&mut b, |node| node.port())));
-    let floods: Vec<_> = (0..4)
-        .map(|_| {
-            let flooding = flooding.clone();
-            std::thread::spawn(move || {
-                let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-                while flooding.load(Ordering::Acquire) {
-                    let _ = socket.send_to(&[0], to); // not QUIC: dropped
-                }
-            })
-        })
-        .collect();
+    // A packet at each step of the subscriber
+    FLOOD_TO.store(subscriber(&mut b, |node| node.port()), Ordering::Release);
     fake.answer(fourth, |out| {
         hello(out);
         quote_of(out, 3, 0, wire::CONFLATED); // older than quote 4: skipped
@@ -1135,10 +1160,7 @@ fn a_recovery_on_a_stream_is_tried_again() {
         wire::append_heartbeat(out, 5, wire::CONFLATED);
     });
     fake.until("the snapshot", |_, _| (subscriber(&mut b, |node| node.snapshots()) == 1).then_some(()));
-    flooding.store(false, Ordering::Release);
-    for flood in floods {
-        flood.join().unwrap();
-    }
+    FLOOD_TO.store(0, Ordering::Release);
     let seqs: Vec<u64> = quotes(&mut b).iter().map(|&(seq, _)| seq).collect();
     assert_eq!(seqs, [4, 5, 2]);
     assert_eq!(subscriber(&mut b, |node| (node.recoveries(), node.conflated(), node.dropped())), (0, 1, 0));
