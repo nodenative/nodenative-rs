@@ -12,12 +12,13 @@ use nodenative_engine::{Node, NodeContext, NodeResult};
 use rustls::ClientConnection;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::Socket;
 use tracing::{info, warn};
 
-use crate::decode::{Decoder, Source};
+use crate::decode::{Decoder, Origin, Source};
 use crate::params::{address, one_second, params, refuse_later, require_thread};
 use crate::publisher::describe;
+use crate::sockets::{connected, tcp_connect};
 use crate::tls::{self, ClientTls};
 use crate::wire;
 
@@ -237,7 +238,7 @@ impl TcpSubscriber {
             return false;
         };
         if connection.phase == Phase::Connecting {
-            match Self::connected_now(&connection.socket) {
+            match connected(&connection.socket) {
                 Ok(false) => return false,
                 Ok(true) => {
                     connection.phase = Phase::Opening; // and with TLS the first message of the handshake now
@@ -328,21 +329,10 @@ impl TcpSubscriber {
     }
 
     fn connect(&self, state: &mut State) {
-        let socket = Socket::new(Domain::for_address(self.address), Type::STREAM, Some(Protocol::TCP))
-            .and_then(|socket| {
-                socket.set_nonblocking(true)?;
-                socket.set_tcp_nodelay(true)?;
-                Ok(socket)
-            });
-        let socket = match socket {
+        let socket = match tcp_connect(self.address) {
             Ok(socket) => socket,
             Err(e) => return self.disconnect(state, &e.to_string()),
         };
-        match socket.connect(&self.address.into()) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::EINPROGRESS) => {}
-            Err(e) => return self.disconnect(state, &e.to_string()),
-        }
         let tls = match &self.tls {
             Some(ClientTls { config, server_name }) => {
                 match ClientConnection::new(config.clone(), server_name.clone()) {
@@ -361,18 +351,6 @@ impl TcpSubscriber {
             last_receive: Instant::now(),
             request: Request::None,
         });
-    }
-
-    /// Whether a connection in progress is made
-    fn connected_now(socket: &Socket) -> std::io::Result<bool> {
-        if let Some(e) = socket.take_error()? {
-            return Err(e);
-        }
-        match socket.peer_addr() {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::NotConnected => Ok(false),
-            Err(e) => Err(e),
-        }
     }
 
     fn disconnect(&self, state: &mut State, why: &str) {
@@ -418,7 +396,7 @@ impl TcpSubscriber {
         let result = loop {
             match wire::read_frame(&bytes[..connection.filled], &mut offset) {
                 Ok(Some(frame)) => {
-                    if let Err(e) = self.decoder.handle(source, frame) {
+                    if let Err(e) = self.decoder.handle(source, frame, Origin::Live) {
                         break Err(e);
                     }
                     frames += 1;

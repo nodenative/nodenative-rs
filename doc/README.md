@@ -95,8 +95,9 @@ records and of the descriptors of their arrays, and the rules for versions.
 | MsgPrinter | done |
 | Pinning threads to cores | done: Linux and Windows, macOS can't pin |
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS, conflation, the snapshot at connect | done |
-| UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done, without recovery |
-| UDP recovery and snapshot; QUIC; threads that wait for sockets | next |
+| UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps | done |
+| UDP recovery: the latest values after a gap | done |
+| UDP snapshot; QUIC; threads that wait for sockets | next |
 | HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |

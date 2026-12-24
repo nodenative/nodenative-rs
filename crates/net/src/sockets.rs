@@ -1,6 +1,6 @@
-//! The UDP sockets of the network nodes, as the C++ nodenative opens them
+//! The sockets of the network nodes, as the C++ nodenative opens them
 
-use std::io;
+use std::io::{self, ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -76,6 +76,51 @@ pub(crate) fn udp_receiver(
     }
     socket.set_nonblocking(true)?;
     Ok(socket.into())
+}
+
+/// A TCP connection to `address`, which starts without waiting: [`connected`] says when it is made
+pub(crate) fn tcp_connect(address: SocketAddr) -> io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_nonblocking(true)?;
+    socket.set_tcp_nodelay(true)?;
+    match socket.connect(&address.into()) {
+        Ok(()) => Ok(socket),
+        Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::EINPROGRESS) => {
+            Ok(socket)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the connection that [`tcp_connect`] started is made; its error once it failed
+pub(crate) fn connected(socket: &Socket) -> io::Result<bool> {
+    if let Some(e) = socket.take_error()? {
+        return Err(e);
+    }
+    match socket.peer_addr() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotConnected => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes `out` from `sent` on, as much as a socket that doesn't wait takes, and moves `sent`. Returns the bytes
+/// written.
+pub(crate) fn write_some(mut socket: impl Write, out: &[u8], sent: &mut usize) -> io::Result<usize> {
+    let mut written = 0;
+    while *sent < out.len() {
+        match socket.write(&out[*sent..]) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(count) => {
+                *sent += count;
+                written += count;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(written)
 }
 
 /// An error that says what failed: `join the group: No such device`
