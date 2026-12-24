@@ -13,7 +13,8 @@ here:
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
-  symbols, with TLS, and over UDP; the announcements of UDP, and the stage `send` of the publishers
+  symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers, and
+  [conflation](#conflation)
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -662,6 +663,34 @@ version of the change, which wrote again after the periodic work, ran the same w
 TCP 74 ns faster in each of the 10 rounds, UDP 5 ns, within the noise
 ([2026-12-22-i9-9980HK-send-second-flush.tsv](../bench/results/2026-12-22-i9-9980HK-send-second-flush.tsv)). The
 `send()` and `write()` system calls are most of the stage: 3.5 µs on macOS.
+
+### Conflation
+
+With `conflate`, the TcpPublisher copies each message into its table of latest values, for the subscribers that fall
+behind ([network](network.md#conflation)). [send.rs](../crates/net/benches/send.rs) measures it twice, with a subscriber
+that keeps up (`conflateAfter` is 32 MiB):
+
+- the stage `send`, as above: `tcp-conflate`;
+- a burst: a feed publishes 5 million messages of 1000 symbols, as fast as the ring takes them. The ns per message from
+  the start of the feed to the last message taken from the ring: `tcp-burst`, and `tcp-burst-conflate`.
+
+Before the change (`main`, `8bc8f7a`) and after, in turns, the order swapped each round, 8 rounds, 2026-12-24 10:27,
+load 2.6 to 3.0. In the last round the load rose to 9.4, and the burst before took 1176 ns per message: the medians are
+of rounds 1 to 7 ([2026-12-24-i9-9980HK-send-conflate.tsv](../bench/results/2026-12-24-i9-9980HK-send-conflate.tsv)).
+
+| TcpPublisher | Stage `send`, median | 99th percentile | Burst, ns per message |
+|---|---:|---:|---:|
+| before | 3547 | 16405 | 40.3 |
+| after | 3458 | 20877 | 41.0 |
+| after, `conflate` | 3539 | 19038 | 51.1 |
+
+- **Without `conflate`, nothing changed.** The burst: 1.8 ns more per message at the median of the differences of
+  the rounds, from 7.6 less to 2.7 more. The stage `send` was 105 ns shorter after in each round (30 to 170):
+  nothing in the change shortens it, and it stays unexplained. Where the code lands in memory may be enough: it moved
+  a loop by 30% in [push or pull](#push-or-pull).
+- **`conflate` costs about 11 ns a message** in a burst: 10.6 at the median of the differences, 3.4 to 14.6, more in
+  every round. It is the copy of the message into the table: a few compares, and a call to `memcpy`, as C++ does. In
+  the stage `send`, it is 70 ns more at the median (6 rounds of 7), within the spread of a round.
 ## URI templates
 
 The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:
@@ -1022,7 +1051,7 @@ cargo bench -p nodenative-core --bench latency         # Latency
 cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, symbols, tls or udp
 cargo bench -p nodenative-net --bench announce         # An announcement of the symbols
 cargo bench -p nodenative-net --bench announcing       # Messages during an announcement; CASE=announcing or quiet
-cargo bench -p nodenative-net --bench send             # The stage send; CASE=udp or tcp
+cargo bench -p nodenative-net --bench send             # The stage send and bursts; CASE=tcp-burst-conflate...
 cargo bench -p nodenative-http --bench uri_template    # URI templates
 cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2 or h3
 cargo bench -p nodenative --bench engine -- 100000     # Engine: messages; `-- 100000 2 3` pins to CPUs 2, 3

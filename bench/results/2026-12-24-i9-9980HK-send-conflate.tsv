@@ -1,0 +1,53 @@
+# send bench (crates/net/benches/send.rs), TCP conflation: before (main 8bc8f7a) and after, in turns, the order swapped each round
+# load: the 1-minute load before the round. Latency cases: median, p99, mean in ns, then the measures above 65 µs; burst cases: ns per message
+# round 8 of before ran during a load that rose to 9.4 (end of the run): not in the medians
+build	round	load	case	median or ns per message	p99	mean	above 65 µs
+before	1	2.98	tcp: 200000 messages, one every 10 µs	3323	22133	4114	197
+before	1	2.98	tcp-burst: 5000000 messages of 1000 symbols	43.66
+after	1	2.98	tcp: 200000 messages, one every 10 µs	3153	14019	3651	37
+after	1	2.98	tcp-conflate: 200000 messages, one every 10 µs	3275	20951	3891	130
+after	1	2.98	tcp-burst: 5000000 messages of 1000 symbols	41.01
+after	1	2.98	tcp-burst-conflate: 5000000 messages of 1000 symbols	53.72
+after	2	2.79	tcp: 200000 messages, one every 10 µs	3477	18273	3763	18
+after	2	2.79	tcp-conflate: 200000 messages, one every 10 µs	3539	12475	3835	16
+after	2	2.79	tcp-burst: 5000000 messages of 1000 symbols	45.93
+after	2	2.79	tcp-burst-conflate: 5000000 messages of 1000 symbols	49.31
+before	2	2.79	tcp: 200000 messages, one every 10 µs	3625	16405	3964	38
+before	2	2.79	tcp-burst: 5000000 messages of 1000 symbols	39.33
+before	3	2.64	tcp: 200000 messages, one every 10 µs	3547	15025	3860	17
+before	3	2.64	tcp-burst: 5000000 messages of 1000 symbols	40.92
+after	3	2.64	tcp: 200000 messages, one every 10 µs	3458	21371	4054	38
+after	3	2.64	tcp-conflate: 200000 messages, one every 10 µs	3624	19038	3990	55
+after	3	2.64	tcp-burst: 5000000 messages of 1000 symbols	47.31
+after	3	2.64	tcp-burst-conflate: 5000000 messages of 1000 symbols	55.33
+after	4	2.83	tcp: 200000 messages, one every 10 µs	3691	20877	4231	75
+after	4	2.83	tcp-conflate: 200000 messages, one every 10 µs	3636	9375	3836	11
+after	4	2.83	tcp-burst: 5000000 messages of 1000 symbols	40.34
+after	4	2.83	tcp-burst-conflate: 5000000 messages of 1000 symbols	54.92
+before	4	2.83	tcp: 200000 messages, one every 10 µs	3721	9289	3910	2
+before	4	2.83	tcp-burst: 5000000 messages of 1000 symbols	40.32
+before	5	2.88	tcp: 200000 messages, one every 10 µs	3684	15248	3983	14
+before	5	2.88	tcp-burst: 5000000 messages of 1000 symbols	38.63
+after	5	2.88	tcp: 200000 messages, one every 10 µs	3544	11570	3809	21
+after	5	2.88	tcp-conflate: 200000 messages, one every 10 µs	3614	14442	3865	8
+after	5	2.88	tcp-burst: 5000000 messages of 1000 symbols	40.45
+after	5	2.88	tcp-burst-conflate: 5000000 messages of 1000 symbols	51.11
+after	6	2.83	tcp: 200000 messages, one every 10 µs	3440	20980	3866	37
+after	6	2.83	tcp-conflate: 200000 messages, one every 10 µs	3494	21653	3921	48
+after	6	2.83	tcp-burst: 5000000 messages of 1000 symbols	44.84
+after	6	2.83	tcp-burst-conflate: 5000000 messages of 1000 symbols	48.41
+before	6	2.83	tcp: 200000 messages, one every 10 µs	3521	21831	3992	88
+before	6	2.83	tcp-burst: 5000000 messages of 1000 symbols	37.22
+before	7	2.93	tcp: 200000 messages, one every 10 µs	3542	21452	3972	31
+before	7	2.93	tcp-burst: 5000000 messages of 1000 symbols	41.49
+after	7	2.93	tcp: 200000 messages, one every 10 µs	3437	20906	3893	65
+after	7	2.93	tcp-conflate: 200000 messages, one every 10 µs	3508	23204	4071	67
+after	7	2.93	tcp-burst: 5000000 messages of 1000 symbols	40.04
+after	7	2.93	tcp-burst-conflate: 5000000 messages of 1000 symbols	50.64
+after	8	2.74	tcp: 200000 messages, one every 10 µs	3533	24433	4188	101
+after	8	2.74	tcp-conflate: 200000 messages, one every 10 µs	3598	24480	4358	101
+after	8	2.74	tcp-burst: 5000000 messages of 1000 symbols	42.63
+after	8	2.74	tcp-burst-conflate: 5000000 messages of 1000 symbols	55.97
+before	8	2.74	tcp: 200000 messages, one every 10 µs	6327	7378622	572887	42634
+before	8	2.74	tcp-burst: 5000000 messages of 1000 symbols	1175.67
+# end load { 9.42 6.09 9.12 }

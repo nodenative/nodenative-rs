@@ -1,0 +1,9 @@
+# send bench, smoke runs of the burst cases, one run each, before the full run
+# 10:13, load 10.57: indicative only
+CASE=tcp-burst <copy>/send-before
+case	ns per message
+tcp-burst: 5000000 messages of 1000 symbols	45.36
+# 10:26, load 5.22: indicative only
+CASE=tcp-burst-conflate <copy>/send-after
+case	ns per message
+tcp-burst-conflate: 5000000 messages of 1000 symbols	50.26

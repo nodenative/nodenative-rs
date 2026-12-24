@@ -12,6 +12,8 @@ use crate::wire;
 
 /// Messages taken from the ring in one step, before the sockets
 const BATCH: usize = 256;
+/// Symbols from `SLOTS - 1` on have no latest value kept: their messages go as usual
+const SLOTS: u64 = 1 << 24;
 
 /// The reader of a publisher's ring, which numbers the messages 1, 2, 3...
 pub(crate) struct Feed {
@@ -114,13 +116,24 @@ impl Stream {
 
     /// Appends a message, after the Name of its name and the Symbol of its symbol the first time
     pub(crate) fn encode(&mut self, taken: &Taken<'_>, table: Option<&SymbolStore>, buffer: &mut Vec<u64>) {
+        self.encode_flagged(taken, table, buffer, 0);
+    }
+
+    /// The same, with these flags in its header
+    fn encode_flagged(
+        &mut self,
+        taken: &Taken<'_>,
+        table: Option<&SymbolStore>,
+        buffer: &mut Vec<u64>,
+        flags: u16,
+    ) {
         let symbol = self.symbol(table, taken.symbol, buffer);
         let kind = taken.kind as usize;
         if !self.names[kind] {
             wire::append_name(&mut self.out, taken.kind, &taken.message.name, taken.message.info);
             self.names[kind] = true;
         }
-        wire::append_message(&mut self.out, taken.sequence, taken.kind, symbol, taken.record, 0);
+        wire::append_message(&mut self.out, taken.sequence, taken.kind, symbol, taken.record, flags);
     }
 
     /// Starts an announcement, for the UDP subscribers that started later, or lost frames: the Hello and the Names
@@ -195,4 +208,165 @@ fn append_symbol(out: &mut Vec<u8>, table: &SymbolStore, symbol: SymbolId, buffe
     let compact = &mut bytemuck::cast_slice_mut::<u64, u8>(buffer)[..size];
     info.compact(record.bytes(), compact);
     wire::append_symbol(out, symbol.0, info, compact);
+}
+
+/// A name and a symbol, whose latest message is kept: the kind of the name, and the slot of the symbol, 0 without
+/// symbol, else the symbol + 1
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    pub(crate) kind: u32,
+    pub(crate) slot: u32,
+}
+
+impl Key {
+    /// None for a symbol from `SLOTS - 1` on: its messages aren't kept
+    pub(crate) fn of(kind: u32, symbol: SymbolId) -> Option<Self> {
+        if symbol == SymbolId::UNDEFINED {
+            return Some(Self { kind, slot: 0 });
+        }
+        (symbol.0 < SLOTS - 1).then(|| Self { kind, slot: symbol.0 as u32 + 1 })
+    }
+
+    fn symbol(self) -> SymbolId {
+        match self.slot {
+            0 => SymbolId::UNDEFINED,
+            slot => SymbolId(u64::from(slot) - 1),
+        }
+    }
+}
+
+/// The latest message of each name and symbol, for the subscribers that fall behind (TCP `conflate`). One copy of each,
+/// on the publisher's thread.
+pub(crate) struct Latest {
+    /// By kind, then slot
+    values: Vec<Vec<Value>>,
+}
+
+/// A latest message
+#[derive(Default)]
+struct Value {
+    record: Vec<u8>,
+    /// Its sequence; 0: none yet
+    sequence: u64,
+}
+
+impl Latest {
+    /// For the names of a ring
+    pub(crate) fn new(names: usize) -> Self {
+        Self { values: (0..names).map(|_| Vec::new()).collect() }
+    }
+
+    /// Keeps a message, the latest of its name and symbol. Returns its key; none for a symbol that isn't kept. Allocates
+    /// only for a new key, or a larger record.
+    pub(crate) fn store(&mut self, taken: &Taken<'_>) -> Option<Key> {
+        let key = Key::of(taken.kind, taken.symbol)?;
+        let slots = &mut self.values[taken.kind as usize];
+        let slot = key.slot as usize;
+        if slots.len() <= slot {
+            slots.resize_with((slot + 1).max(slots.len() * 2), Value::default);
+        }
+        let value = &mut slots[slot];
+        value.record.clear();
+        value.record.extend_from_slice(taken.record);
+        value.sequence = taken.sequence;
+        Some(key)
+    }
+
+    /// Appends the latest message of each key, with the flag [`CONFLATED`](wire::CONFLATED) and the sequence it had,
+    /// then a Heartbeat with the flag and `last_sequence`: the subscriber has the latest values up to it. Returns how
+    /// many messages it appended.
+    pub(crate) fn encode(
+        &self,
+        stream: &mut Stream,
+        keys: impl Iterator<Item = Key>,
+        messages: &[RingMessage],
+        table: Option<&SymbolStore>,
+        buffer: &mut Vec<u64>,
+        last_sequence: u64,
+    ) -> usize {
+        let mut count = 0;
+        for key in keys {
+            let Some(value) = self.values[key.kind as usize].get(key.slot as usize) else { continue };
+            if value.sequence == 0 {
+                continue;
+            }
+            let taken = Taken {
+                kind: key.kind,
+                message: &messages[key.kind as usize],
+                symbol: key.symbol(),
+                record: &value.record,
+                sequence: value.sequence,
+            };
+            stream.encode_flagged(&taken, table, buffer, wire::CONFLATED);
+            count += 1;
+        }
+        wire::append_heartbeat(&mut stream.out, last_sequence, wire::CONFLATED);
+        count
+    }
+}
+
+/// The keys that changed while a subscriber conflates, each once
+#[derive(Default)]
+pub(crate) struct Changes {
+    keys: Vec<Key>,
+    /// By kind, then slot: in `keys`
+    marked: Vec<Vec<bool>>,
+}
+
+impl Changes {
+    /// Notes that the latest message of this key changed
+    pub(crate) fn mark(&mut self, key: Key) {
+        let kind = key.kind as usize;
+        if self.marked.len() <= kind {
+            self.marked.resize_with(kind + 1, Vec::new);
+        }
+        let marked = &mut self.marked[kind];
+        let slot = key.slot as usize;
+        if marked.len() <= slot {
+            marked.resize((slot + 1).max(marked.len() * 2), false);
+        }
+        if !marked[slot] {
+            marked[slot] = true;
+            self.keys.push(key);
+        }
+    }
+
+    /// The keys marked, in their order, each forgotten as it goes: the next ones are only those marked after. Keeps
+    /// the memory.
+    pub(crate) fn drain(&mut self) -> impl Iterator<Item = Key> + '_ {
+        let Self { keys, marked } = self;
+        keys.drain(..).inspect(|key| marked[key.kind as usize][key.slot as usize] = false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_of_symbols() {
+        assert_eq!(Key::of(2, SymbolId::UNDEFINED), Some(Key { kind: 2, slot: 0 }));
+        assert_eq!(Key::of(2, SymbolId(0)), Some(Key { kind: 2, slot: 1 }));
+        let last = Key::of(2, SymbolId(SLOTS - 2)).unwrap();
+        assert_eq!(last, Key { kind: 2, slot: (SLOTS - 1) as u32 });
+        assert_eq!(Key::of(2, SymbolId(SLOTS - 1)), None, "beyond the slots: not kept");
+        for symbol in [SymbolId::UNDEFINED, SymbolId(0), SymbolId(SLOTS - 2)] {
+            assert_eq!(Key::of(2, symbol).unwrap().symbol(), symbol);
+        }
+    }
+
+    /// A key marked twice is noted once; once drained, a key is noted again, and only the keys marked since
+    #[test]
+    fn changes_once_each() {
+        let (a, b, c) = (Key { kind: 0, slot: 3 }, Key { kind: 1, slot: 0 }, Key { kind: 0, slot: 40 });
+        let mut changes = Changes::default();
+        for key in [a, b, a, c, b] {
+            changes.mark(key);
+        }
+        assert_eq!(changes.drain().collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(changes.drain().count(), 0);
+        changes.mark(c);
+        changes.mark(c);
+        assert_eq!(changes.drain().collect::<Vec<_>>(), [c]);
+    }
 }

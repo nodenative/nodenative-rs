@@ -33,6 +33,8 @@ nodes:
       capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
+      conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
+      conflateAfter: 1048576         # optional: with conflate, bytes waiting before it falls behind (1 MiB)
       symbols: equity.Stock          # optional: the symbols are in this table, and go with the messages
       latency: true                  # optional: measures the stage send (see Latency)
       tls: { cert: out.pem, key: out-key.pem }   # optional: TLS, see below
@@ -48,6 +50,29 @@ A subscriber gets the messages published after it connected. Bytes that it doesn
 `maxClientBuffer` it is disconnected and `slow_clients()` counts it, so that a slow subscriber never slows the others.
 `port()` gives the port it listens on, also when the system chose it; `clients()` and `sent()` the subscribers connected
 and the messages sent.
+
+### Conflation
+
+For data where the latest value of each message name and symbol is what counts, such as prices, a subscriber that
+falls behind can get these latest values instead of every message it missed. With `conflate`, the node's thread keeps
+the latest message of each name and symbol: one copy, on its thread. Without it, nothing is kept and nothing costs
+more.
+
+1. When `conflateAfter` bytes wait for a subscriber, the publisher stops adding messages to its buffer. It notes which
+   names and symbols changed instead, and `conflations()` counts it.
+2. When the subscriber has taken all but a quarter of `conflateAfter`, it gets the latest message of each name and
+   symbol that changed, with the sequence it had and the flag `CONFLATED`. A Heartbeat with the flag ends them: the
+   subscriber has the latest values up to its message.
+3. Then it gets every message again.
+
+The TcpSubscriber counts no gap for them, and `conflated()` counts the latest values it published. A subscriber that
+doesn't read at all stays connected: its buffer stops growing once it is `conflateAfter` bytes behind. It gets no
+heartbeat while it is behind, which would make it count the messages it skips as lost. `conflateAfter` must be below
+`maxClientBuffer`, or the subscriber would be disconnected first: the config refuses it.
+
+Conflation gives the latest value of each name and symbol, not the messages between: a subscriber that needs every
+message (orders, trades) needs no conflation, and sees what it lost in `gaps()`. Symbols from 2^24 - 1 on have no latest
+value kept: their messages go as usual, as in C++.
 
 ## TcpSubscriber
 
@@ -86,7 +111,8 @@ What it checks:
 - **Sessions**: a publisher that starts again has a new session, so its numbers and names start again.
 
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (a record that is wrong or too large,
-a name without its Name frame, a symbol that is not in the table, a late one) and those lost; `connected()` and `connections()` give its state.
+a name without its Name frame, a symbol that is not in the table, a late one) and those lost; `conflated()` the latest
+values received from a publisher with `conflate`; `connected()` and `connections()` give its state.
 
 It counts as connected at the first frame of the publisher, its Hello, which the publisher sends when it accepts the
 connection: from then on, every message it publishes comes. The system makes the TCP connection before the publisher
@@ -257,6 +283,9 @@ records stay aligned. A reader refuses a frame with a size that isn't a multiple
 or an unknown kind: the TcpSubscriber then disconnects, the UdpSubscriber counts the datagram as invalid. A datagram
 holds whole frames, and the sequence of the messages is the same as on TCP.
 
+The flag `CONFLATED` in the header of a Message makes it the latest message of its name and symbol, with the sequence it
+had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends a run of them.
+
 ## Different from the C++ version
 
 | C++ | Rust | Why |
@@ -270,7 +299,9 @@ holds whole frames, and the sequence of the messages is the same as on TCP.
 | Linux: a batch of datagrams in one `sendmmsg()` or `recvmmsg()` | One call per datagram, as C++ on macOS | Later, with a measure on Linux |
 | `sendError()`: an `errno`, 0 for none | `send_error()`: `Option<i32>` | |
 | An announcement goes at once, and encodes the Symbols again | Its Symbols go a datagram at a time, at most one every `announceGap` (10 µs), between the messages; their frames are kept | The messages that come during an announcement don't wait for all of it ([benchmarks](benchmarks.md#messages-during-an-announcement)) |
+| A heartbeat goes to every TCP subscriber, also one that conflates | Not to one that conflates | Its sequence would make the subscriber count the messages it skips as lost |
+| `conflateAfter` at or above `maxClientBuffer` disconnects a subscriber before it conflates | Refused by the config | A conflation that never happens is a mistake in the config |
 
-Not there yet, refused by the config: `conflate` and `conflateAfter`, `fullDisruptorReport`; `recovery` of the
-UdpPublisher and `recover` of the UdpSubscriber; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and
-`receiveBuffer` of the TCP nodes.
+Not there yet, refused by the config: `fullDisruptorReport`; `recovery` of the UdpPublisher and `recover` of the
+UdpSubscriber; QUIC (`quic`, and `reconnect` of the UdpSubscriber); `sendBuffer` and `receiveBuffer` of the TCP nodes;
+`snapshot` of the TCP nodes.

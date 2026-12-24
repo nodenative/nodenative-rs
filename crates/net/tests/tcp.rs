@@ -1,6 +1,7 @@
 //! TcpPublisher and TcpSubscriber: two engines in one process, or one of them and a fake peer that writes or reads frames
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
@@ -418,6 +419,191 @@ nodes:
     drop(stuck);
 }
 
+/// A name and a symbol
+type Key = (String, u64);
+
+/// What a reader of the frames of a TcpPublisher saw, checked as it comes
+#[derive(Default)]
+struct Seen {
+    /// By name ID
+    names: Vec<String>,
+    /// Sequence of the next message without the flag CONFLATED
+    next: u64,
+    /// The latest value of each key: the sequence of its message
+    latest: BTreeMap<Key, u64>,
+    /// The messages with the flag since the last run, and the sequence of the next message when the first one came
+    conflated: Vec<Key>,
+    run_from: u64,
+    /// The runs of latest values that ended, with a Heartbeat with the flag
+    runs: Vec<Run>,
+}
+
+/// A run of latest values
+#[derive(Debug)]
+struct Run {
+    /// Its keys, sorted
+    keys: Vec<Key>,
+    /// The sequence of the next message when it started
+    from: u64,
+    /// The latest values are up to this message
+    up_to: u64,
+}
+
+impl Seen {
+    fn handle(&mut self, frame: wire::Frame<'_>) {
+        let conflated = frame.header.flags & wire::CONFLATED != 0;
+        match frame.kind {
+            wire::Kind::Hello => self.next = 1,
+            wire::Kind::Name => {
+                let name = frame.name().unwrap();
+                let id = name.name.name_id as usize;
+                self.names.resize(self.names.len().max(id + 1), String::new());
+                self.names[id] = name.text.to_string();
+            }
+            wire::Kind::Message => {
+                let message = frame.message().unwrap();
+                let key = (self.names[message.message.name_id as usize].clone(), message.message.symbol);
+                let sequence = frame.header.sequence;
+                if conflated {
+                    assert!(sequence >= self.next, "a latest value newer than the messages before");
+                    assert!(!self.conflated.contains(&key), "{key:?} twice");
+                    if self.conflated.is_empty() {
+                        self.run_from = self.next;
+                    }
+                    self.conflated.push(key.clone());
+                } else {
+                    assert_eq!(sequence, self.next, "every message, in order");
+                    self.next += 1;
+                }
+                if key.0 == "Quotes" {
+                    // 11 messages every 10 quotes: their records are the right ones
+                    let record: QuoteV2Msg = bytemuck::pod_read_unaligned(message.record);
+                    assert_eq!(record.seq, sequence - (sequence - 1) / 11, "the quote of message {sequence}");
+                }
+                self.latest.insert(key, sequence);
+            }
+            wire::Kind::Heartbeat => {
+                let last = frame.heartbeat().unwrap().last_sequence;
+                if conflated {
+                    assert!(last >= self.next, "a run up to message {last}, before message {}", self.next);
+                    let mut keys = std::mem::take(&mut self.conflated);
+                    keys.sort();
+                    self.runs.push(Run { keys, from: self.run_from, up_to: last });
+                    self.next = last + 1;
+                } else {
+                    assert!(
+                        last < self.next,
+                        "a heartbeat of message {last} before message {}: a gap",
+                        self.next
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads frames from a TcpPublisher
+struct FrameReader {
+    stream: TcpStream,
+    data: Vec<u8>,
+    seen: Seen,
+}
+
+impl FrameReader {
+    /// Reads and checks frames until `done`
+    fn read_until(&mut self, what: &str, done: impl Fn(&Seen) -> bool) {
+        self.stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut buffer = [0; 65536];
+        while !done(&self.seen) {
+            let count = self.stream.read(&mut buffer).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_ne!(count, 0, "closed before {what}");
+            self.data.extend_from_slice(&buffer[..count]);
+            let mut offset = 0;
+            while let Some(frame) = wire::read_frame(&self.data, &mut offset).unwrap() {
+                self.seen.handle(frame);
+            }
+            self.data.drain(..offset);
+        }
+    }
+}
+
+/// The sequence of the latest message of each key after the first `messages` of a Feed: a book after every tenth quote
+fn latest_of_feed(messages: u64) -> BTreeMap<Key, u64> {
+    let keys = (1..).flat_map(|seq: u64| {
+        let book = seq.is_multiple_of(10).then(|| ("Books".to_string(), seq % 5));
+        std::iter::once(("Quotes".to_string(), seq % 5)).chain(book)
+    });
+    keys.zip(1..=messages).collect()
+}
+
+/// With `conflate`, a subscriber that falls behind gets the latest value of each name and symbol that changed, once,
+/// then every message again: twice behind, then to the end. It stays connected, past `maxClientBuffer`, and gets no
+/// heartbeat meanwhile, which would make it count the messages it skips as lost.
+#[test]
+fn a_subscriber_that_falls_behind_gets_the_latest_values() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    const COUNT: u64 = 1_000_000;
+    let config = format!(
+        "
+nodes:
+  - {{ type: Feed, name: feed, thread: feed, params: {{ count: {COUNT} }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Quotes, '/Bo.*/'], \
+               conflate: true, conflateAfter: 65536, maxClientBuffer: 1048576, heartbeat: 10ms }} }}
+"
+    );
+    let mut a = engine(2, &config);
+    let port = publisher(&mut a, |node| node.port());
+    let mut reader = FrameReader {
+        stream: TcpStream::connect(("127.0.0.1", port)).unwrap(),
+        data: Vec::new(),
+        seen: Seen::default(),
+    };
+    wait_for("the connection", || publisher(&mut a, |node| node.clients()) == 1);
+    let fed = |a: &mut Engine| a.with_node("feed", |feed: &FeedNode| feed.sent.get()).unwrap();
+    let mut checked = 0;
+    for round in 1..=3 {
+        let before = publisher(&mut a, |node| node.conflations());
+        GO.store(true, Ordering::Release);
+        if round < 3 {
+            // 22 MB of frames: more than the system and maxClientBuffer hold
+            wait_for("the quotes", || fed(&mut a) >= round * 400_000);
+            GO.store(false, Ordering::Release);
+        }
+        let quotes = if round < 3 { fed(&mut a) } else { COUNT };
+        let messages = quotes + quotes / 10;
+        wait_for("the ring", || publisher(&mut a, |node| node.sent()) == messages);
+        if round < 3 {
+            std::thread::sleep(Duration::from_millis(50)); // heartbeats would come meanwhile
+            let (conflations, clients, slow) =
+                publisher(&mut a, |node| (node.conflations(), node.clients(), node.slow_clients()));
+            assert!(conflations > before, "fell behind in round {round}");
+            assert_eq!((clients, slow), (1, 0), "still connected");
+        }
+
+        // Every message up to the last one, or the latest values up to it: the subscriber caught up
+        reader.read_until("the messages", |seen| seen.next == messages + 1);
+        // The system takes more as its buffer grows: a subscriber that reads nothing may catch up, then fall behind
+        // again
+        assert_eq!(
+            reader.seen.runs.len() as u64,
+            publisher(&mut a, |node| node.conflations()),
+            "a run each time"
+        );
+        for Run { keys, from, up_to } in &reader.seen.runs[checked..] {
+            let changed: Vec<Key> = latest_of_feed(*up_to)
+                .into_iter()
+                .filter(|(_, sequence)| sequence >= from)
+                .map(|(key, _)| key)
+                .collect();
+            assert_eq!(*keys, changed, "the latest value of each key that changed while it was behind, once");
+        }
+        checked = reader.seen.runs.len();
+        assert_eq!(reader.seen.latest, latest_of_feed(messages));
+    }
+}
+
 #[test]
 fn heartbeats_keep_an_idle_connection() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,10 +802,36 @@ fn config_errors() {
          messages: give the node a thread"
     );
     let later =
-        node("TcpPublisher", ", thread: out", "listen: 'localhost:0', messages: [Quotes], conflate: true");
+        node("TcpPublisher", ", thread: out", "listen: 'localhost:0', messages: [Quotes], sendBuffer: 1");
     assert_eq!(
         config_error(&later),
-        format!("node n, new: a.yaml:3:{}: conflate is not there yet", column(&later, "true"))
+        format!("node n, new: a.yaml:3:{}: sendBuffer is not there yet", column(&later, "1 }"))
+    );
+    let late = node(
+        "TcpPublisher",
+        ", thread: out",
+        "listen: 'localhost:0', messages: [Quotes], conflate: true, conflateAfter: 65536, maxClientBuffer: 65536",
+    );
+    assert_eq!(
+        config_error(&late),
+        format!(
+            "node n, new: a.yaml:3:{}: conflateAfter (65536 bytes) must be below maxClientBuffer (65536): the \
+             subscriber would be disconnected first",
+            column(&late, "65536,")
+        )
+    );
+    let default = node(
+        "TcpPublisher",
+        ", thread: out",
+        "listen: 'localhost:0', messages: [Quotes], conflate: true, maxClientBuffer: 1024",
+    );
+    assert_eq!(
+        config_error(&default),
+        format!(
+            "node n, new: a.yaml:3:{}: conflateAfter (1048576 bytes) must be below maxClientBuffer (1024): the \
+             subscriber would be disconnected first",
+            column(&default, "true")
+        )
     );
     let later =
         node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: {}, receiveBuffer: 1");
