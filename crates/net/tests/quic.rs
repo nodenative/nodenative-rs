@@ -27,6 +27,8 @@ use serde::Deserialize;
 
 mod common;
 use common::certificates;
+mod lossy;
+use lossy::Lossy;
 
 #[message("md.Quote", version = 1)]
 struct QuoteMsg {
@@ -568,31 +570,6 @@ fn an_announcement_goes_in_slices() {
     b.stop().unwrap();
 }
 
-/// Forwards the packets between a subscriber and the publisher at `to`; those of the publisher are lost while `lose` is
-/// set. Returns its port.
-fn relay(to: u16, lose: Arc<AtomicBool>, done: Arc<AtomicBool>) -> (u16, std::thread::JoinHandle<()>) {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    let thread = std::thread::spawn(move || {
-        let publisher = std::net::SocketAddr::from(([127, 0, 0, 1], to));
-        let mut client = None;
-        let mut packet = vec![0; 65536];
-        while !done.load(Ordering::Acquire) {
-            let Ok((size, from)) = socket.recv_from(&mut packet) else { continue };
-            if from != publisher {
-                client = Some(from);
-                socket.send_to(&packet[..size], publisher).unwrap();
-            } else if let Some(client) = client
-                && !lose.load(Ordering::Acquire)
-            {
-                socket.send_to(&packet[..size], client).unwrap();
-            }
-        }
-    });
-    (port, thread)
-}
-
 /// Each subscriber has its own announcements: the Symbol frames that the network lost come again with the next one.
 /// Until then, the messages of their symbols are dropped.
 #[test]
@@ -601,18 +578,17 @@ fn lost_symbols_come_with_the_next_announcement() {
     TO_SEND.store(0, Ordering::Release);
     SYMBOL.store(u64::MAX, Ordering::Release);
     let mut a = engine(&publishing("127.0.0.1:0", "symbols: 1000", SERVER, ", announce: 300ms"));
-    let (lose, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (port, thread) = relay(publisher(&mut a, |node| node.port()), lose.clone(), done.clone());
-    let mut b = engine(&subscribing(port, 1, CLIENT, ""));
+    let network = Lossy::new(publisher(&mut a, |node| node.port()));
+    let mut b = engine(&subscribing(network.port(), 1, CLIENT, ""));
     wait_connected(&mut a, &mut b);
     send_up_to(&mut a, 1, 1);
     wait_for("the quote", || counts(&mut b).0 == 1);
-    lose.store(true, Ordering::Release);
+    network.lose(true);
     // Quotes 2 to 101, of symbols S2 to S101, with their Symbol frames: the first are lost, those that waited for the
     // congestion window go once the network is back
     send_up_to(&mut a, 101, 101);
     std::thread::sleep(Duration::from_millis(50));
-    lose.store(false, Ordering::Release);
+    network.lose(false);
     SYMBOL.store(2, Ordering::Release);
     send_up_to(&mut a, 102, 102);
     // Received, lost (gaps), or dropped: a quote that came without its Symbol frame, which ended a datagram lost
@@ -625,8 +601,7 @@ fn lost_symbols_come_with_the_next_announcement() {
     std::thread::sleep(Duration::from_millis(700)); // an announcement
     send_up_to(&mut a, 103, 103);
     wait_for("quote 103", || quotes(&mut b).last().is_some_and(|&(seq, _)| seq == 103));
-    done.store(true, Ordering::Release);
-    thread.join().unwrap();
+    drop(network);
     a.stop().unwrap();
     b.stop().unwrap();
 }
@@ -640,18 +615,17 @@ fn a_lost_publisher_times_out() {
     TO_SEND.store(0, Ordering::Release);
     SYMBOL.store(u64::MAX, Ordering::Release);
     let mut a = engine(&publishing("127.0.0.1:0", "", SERVER, ", recovery: true"));
-    let (lose, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (port, thread) = relay(publisher(&mut a, |node| node.port()), lose.clone(), done.clone());
-    let mut b = engine(&subscribing(port, 1, CLIENT, ", snapshot: true"));
+    let network = Lossy::new(publisher(&mut a, |node| node.port()));
+    let mut b = engine(&subscribing(network.port(), 1, CLIENT, ", snapshot: true"));
     wait_connected(&mut a, &mut b);
     wait_for("the first snapshot", || subscriber(&mut b, |node| node.snapshots()) == 1);
-    lose.store(true, Ordering::Release); // the subscriber gets nothing more, and sends nothing
+    network.lose(true); // the subscriber gets nothing more, and sends nothing
     let lost = Instant::now();
     send_up_to(&mut a, 5, 5); // lost
     wait_for("the subscriber to know", || !subscriber(&mut b, |node| node.connected()));
     assert!(lost.elapsed() >= Duration::from_secs(4), "after 5 s without packets: {:?}", lost.elapsed());
     wait_for("the publisher to know", || publisher(&mut a, |node| node.clients()) == 0);
-    lose.store(false, Ordering::Release);
+    network.lose(false);
     wait_for("the next connection", || subscriber(&mut b, |node| node.connections()) == 2);
     wait_for("the second snapshot", || subscriber(&mut b, |node| node.snapshots()) == 2);
     let mut seqs: Vec<u64> = quotes(&mut b).iter().map(|&(seq, _)| seq).collect();
@@ -659,8 +633,7 @@ fn a_lost_publisher_times_out() {
     assert_eq!(seqs, [1, 2, 3, 4, 5], "the latest quote of each symbol");
     assert_eq!(subscriber(&mut b, |node| (node.conflated(), node.recoveries())), (5, 0));
     assert_eq!(publisher(&mut a, |node| node.recoveries()), 2);
-    done.store(true, Ordering::Release);
-    thread.join().unwrap();
+    drop(network);
     a.stop().unwrap();
     b.stop().unwrap();
 }
@@ -1066,16 +1039,15 @@ fn a_gap_is_recovered_on_a_stream() {
     TO_SEND.store(0, Ordering::Release);
     SYMBOL.store(u64::MAX, Ordering::Release);
     let mut a = engine(&publishing("127.0.0.1:0", "", SERVER, ", recovery: true"));
-    let (lose, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (port, thread) = relay(publisher(&mut a, |node| node.port()), lose.clone(), done.clone());
-    let mut b = engine(&subscribing(port, 1, CLIENT, ", recover: true"));
+    let network = Lossy::new(publisher(&mut a, |node| node.port()));
+    let mut b = engine(&subscribing(network.port(), 1, CLIENT, ", recover: true"));
     wait_connected(&mut a, &mut b);
     send_up_to(&mut a, 1, 1);
     wait_for("the quote", || counts(&mut b).0 == 1);
-    lose.store(true, Ordering::Release);
+    network.lose(true);
     send_up_to(&mut a, 100, 100); // the first are lost, those that waited for the congestion window go later
     std::thread::sleep(Duration::from_millis(50));
-    lose.store(false, Ordering::Release);
+    network.lose(false);
     send_up_to(&mut a, 101, 101);
     wait_for("the recovery", || subscriber(&mut b, |node| node.recoveries()) == 1);
     let table = b.symbol_table::<MainSymbol>().unwrap();
@@ -1092,8 +1064,7 @@ fn a_gap_is_recovered_on_a_stream() {
     std::thread::sleep(Duration::from_millis(200)); // nothing more is asked: the latest values cover the gap
     assert_eq!(subscriber(&mut b, |node| (node.recoveries(), node.snapshots())), (1, 0));
     assert_eq!(publisher(&mut a, |node| node.recoveries()), 1);
-    done.store(true, Ordering::Release);
-    thread.join().unwrap();
+    drop(network);
     a.stop().unwrap();
     b.stop().unwrap();
 }
