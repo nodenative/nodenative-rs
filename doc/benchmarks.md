@@ -15,7 +15,8 @@ here:
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
   [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts),
-  [heartbeat after a loss](#udp-heartbeat-after-a-loss) and [QUIC](#udp-over-quic) of UDP
+  [heartbeat after a loss](#udp-heartbeat-after-a-loss), [QUIC](#udp-over-quic) and its [recovery](#quic-recovery) of
+  UDP
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -948,6 +949,29 @@ load 2.4 to 2.9 at the start of the rounds:
 the aligned one 27 ns faster (-201 to +884), and the round trip 0.25 µs faster. Round 5 of the aligned build after
 had a stall of the machine (the 99th percentile of its stage at 11 ms, a round trip at 55 µs): the medians of the
 rounds leave it out.
+
+### QUIC recovery
+
+With `recovery: true`, the QUIC publisher keeps the latest values, and sends them on a stream of the connection of a
+subscriber that asks ([network](network.md#quic)). Each message the step takes is kept when `recovery` is on: a test
+of an `Option` when it is off. Each subscriber's turn in the step reads two lengths more: its requests and its
+recoveries. The stage `send` of plain UDP, and the round trips through a relay over QUIC and over UDP: the branch
+before (`e418eab`) and with it, in turns, the order swapped each round, 8 rounds, 2026-12-24 21:06 to 21:18, load 2.3
+to 2.9 at the start of the rounds:
+[2026-12-24-i9-9980HK-quic-recovery.tsv](../bench/results/2026-12-24-i9-9980HK-quic-recovery.tsv). Medians of the
+rounds.
+
+| Case | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| UdpPublisher, stage `send`, ns | default | 3601 | 3620 | 3 of 8 |
+| UdpPublisher, stage `send`, ns | aligned to 64 | 3600 | 3600 | 4 of 8 |
+| relay round trip, QUIC, µs | aligned to 64 | 31.05 | 31.35 | 5 of 8 |
+| relay round trip, UDP, µs | aligned to 64 | 19.15 | 19.25 | 4 of 8 |
+
+**Nothing changed that the benches can see.** At the median of the differences of the rounds, the stage is 6 ns faster
+in the default build (-179 to +463) and 18 ns slower aligned (-404 to +190). The round trip over QUIC is 0.4 µs slower
+(-3.2 to +2.1), over UDP 0.05 µs (-2.1 to +1.1). The code added to each message is nanoseconds, against round trips
+that move by 3 µs from one round to the next.
 
 ## URI templates
 
