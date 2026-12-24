@@ -1,0 +1,33 @@
+# The bench binaries once each, before the runs in turns: send CASE=udp, relay CASE=udp, relay CASE=quic
+# smoke 2026-12-24 20:10 load { 20.32 23.46 14.50 }
+## before
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	3660	21375	4145	44
+relay	case	round	fastest	median	p99
+rust	udp	1	16.6	19.1	108.3
+rust	udp	2	16.5	18.8	98.9
+rust	udp	3	16.3	18.7	85.1
+rust	udp	4	16.1	18.9	105.8
+rust	udp	5	16.2	18.5	78.2
+## after
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	3680	21389	4158	73
+relay	case	round	fastest	median	p99
+rust	udp	1	16.1	18.5	100.9
+rust	udp	2	16.4	19.2	105.8
+rust	udp	3	16.3	19.2	88.5
+rust	udp	4	16.3	19.5	132.5
+rust	udp	5	16.9	20.0	160.1
+## after, quic, Rust and C++ relays
+relay	case	round	fastest	median	p99
+rust	quic	1	27.1	33.0	123.5
+cpp	quic	1	26.4	33.5	176.7
+rust	quic	2	26.9	32.7	133.8
+cpp	quic	2	26.4	32.5	123.6
+rust	quic	3	27.3	32.1	115.0
+cpp	quic	3	30.5	32.9	123.2
+rust	quic	4	30.0	33.1	118.2
+cpp	quic	4	29.5	32.4	121.0
+rust	quic	5	31.1	33.1	120.2
+cpp	quic	5	29.9	32.6	122.5
+# end 20:11 load { 15.59 22.09 14.27 }

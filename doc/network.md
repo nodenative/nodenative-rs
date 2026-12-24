@@ -391,7 +391,8 @@ QUIC is [quinn-proto](https://docs.rs/quinn-proto), which does no I/O: the node'
 node's own socket, without an async runtime. The publisher reads its socket at every turn while a handshake goes on, or
 frames wait for the congestion window; otherwise every millisecond. Each datagram given to a connection is copied into a
 `Bytes`, an allocation, that the connection keeps until it sends it: the QUIC path pays it, plain UDP doesn't. With
-`latency`, the stage `send` ends once the connections sent the packets of the turn, encrypted.
+`latency`, the stage `send` ends once the connections sent the packets of the turn, encrypted. A round trip through
+a relay costs about 12 µs more than over plain UDP, in Rust as in C++ ([benchmarks](benchmarks.md#udp-over-quic)).
 
 ## Latency
 

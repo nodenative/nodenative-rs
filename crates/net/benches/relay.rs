@@ -1,8 +1,8 @@
-//! The round trip of a message through a relay over TCP or UDP, in microseconds: a Rust engine sends it (a node, then a
-//! TcpPublisher), a relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust engine
-//! receives it (a TcpSubscriber, then a node), which lets the first send the next one. One message is on the way at a
-//! time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE` names
-//! it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
+//! The round trip of a message through a relay over TCP, UDP or QUIC, in microseconds: a Rust engine sends it (a node,
+//! then a TcpPublisher), a relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust
+//! engine receives it (a TcpSubscriber, then a node), which lets the first send the next one. One message is on the way
+//! at a time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE`
+//! names it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
 //!
 //! The cases: `plain`, symbol IDs as they are; `symbols`, every node with `symbols: main`: each subscriber finds the
 //! symbol of the message in its own table; `tls`, every connection with TLS (a server certificate, checked by the

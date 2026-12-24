@@ -14,8 +14,8 @@ here:
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
-  [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts) and
-  [heartbeat after a loss](#udp-heartbeat-after-a-loss) of UDP
+  [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts),
+  [heartbeat after a loss](#udp-heartbeat-after-a-loss) and [QUIC](#udp-over-quic) of UDP
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -907,6 +907,47 @@ Medians of the rounds.
 **Nothing changed.** At the median of the differences of the rounds, the default build is 16 ns slower (-95 to +164)
 and the aligned one 42 ns (-121 to +244): each is slower in half of the rounds, or one more, and the medians of the
 rounds disagree in sign.
+
+### UDP over QUIC
+
+The UDP nodes with `quic`: each subscriber connects to its publisher, and the messages go in DATAGRAM frames
+([network](network.md#quic)). The round trip through a relay over QUIC (`CASE=quic`): the sender to the relay and the
+relay to the receiver, each subscriber connected to the publisher before it. The relay is a Rust engine, or the C++
+`engine_sample` (nodenative `4eba73e`, built with `NNATIVE_HTTP3=ON`), in turns; then `CASE=udp` the same way. The
+medians of 5 rounds of 20000 round trips each, 2026-12-24 20:35, load 3.3 to 4.1: indicative.
+[2026-12-24-i9-9980HK-relay-quic.tsv](../bench/results/2026-12-24-i9-9980HK-relay-quic.tsv).
+
+| Relay | Case | Fastest | Median | 99th percentile |
+|---|---|---:|---:|---:|
+| Rust | QUIC | 29.4 | 32.6 | 105.2 |
+| C++ | QUIC | 28.0 | 33.0 | 98.0 |
+| Rust | UDP | 18.6 | 20.5 | 63.2 |
+| C++ | UDP | 19.6 | 21.0 | 43.2 |
+
+- **Rust and C++ talk QUIC to each other.** With the C++ relay, a Rust publisher sends to a C++ subscriber, and a C++
+  publisher to a Rust subscriber; the round trip is the same as through the Rust relay.
+- **QUIC adds about 12 µs to the round trip, in both**: two connections, each packet encrypted and decrypted, and
+  the state of each connection (packet numbers, acknowledgements, congestion window) on both sides.
+- **The 99th percentile of UDP is lower in C++** in 4 rounds of 5 (35.6 to 62.4 µs, against 45.5 to 74.4); it was
+  lower in Rust in the run of 2026-12-22 ([Over UDP](#over-udp)). The load was above 3 in both: not looked into until
+  a run at a low load shows it again. Over QUIC it is lower in Rust in 4 rounds of 5.
+
+Plain UDP runs the same code as before: the step of its thread is chosen when the node is made, and its state now
+has a variant for QUIC. The stage `send` of a UdpPublisher, and the round trip through a relay over UDP: the branch
+before QUIC (`81b9c2e`) and with it, in turns, the order swapped each round, 8 rounds, 2026-12-24 20:15 to 20:35,
+load 2.4 to 2.9 at the start of the rounds:
+[2026-12-24-i9-9980HK-udp-quic.tsv](../bench/results/2026-12-24-i9-9980HK-udp-quic.tsv). Medians of the rounds.
+
+| Case | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| UdpPublisher, stage `send`, ns | default | 3672 | 3726 | 4 of 8 |
+| UdpPublisher, stage `send`, ns | aligned to 64 | 3675 | 3697 | 3 of 8 |
+| relay round trip, UDP, µs | aligned to 64 | 20.1 | 19.8 | 2 of 8 |
+
+**Nothing changed.** At the median of the differences of the rounds, the default build is 13 ns slower (-53 to +182),
+the aligned one 27 ns faster (-201 to +884), and the round trip 0.25 µs faster. Round 5 of the aligned build after
+had a stall of the machine (the 99th percentile of its stage at 11 ms, a round trip at 55 µs): the medians of the
+rounds leave it out.
 
 ## URI templates
 
