@@ -815,6 +815,8 @@ dependencies = [
  "nodenative-macros",
  "parking_lot",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

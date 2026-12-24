@@ -220,7 +220,8 @@ all. With `symbols` on both sides, the symbols go with the messages, and each pr
   per connection; the UdpPublisher once, then with each announcement. A message for an ID that is not in its table
   goes without symbol.
 - The TcpSubscriber adds each symbol to its table, or finds it there by its identity, as `get_index` does
-  (`SymbolStore::intern_received`). A symbol already there stays as it is. One of another version is converted: fields
+  (`SymbolStore::intern_received`). A symbol already there gets the fields that no key filled yet
+  ([symbols](symbols.md#filling-the-levels)), and keeps its arrays. One of another version is converted: fields
   that its version doesn't have are 0, those that it has in addition are dropped, arrays are cut to the capacities of
   the table. It publishes each message with the ID of its symbol in its own table.
 

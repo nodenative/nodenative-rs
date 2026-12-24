@@ -201,8 +201,9 @@ fn trades(engine: &mut Engine) -> Vec<(u64, SymbolId)> {
 }
 
 /// Checks the trades of a subscriber with the table of version 1: each has the symbol of its feed, as this table has
-/// it, with at most 2 listings. Symbol `S{kept}` was in the table before: it stays as it was, without fields.
-fn check_by_identity(engine: &mut Engine, first: u64, last: u64, kept: Option<u64>) {
+/// it, with at most 2 listings. Symbol `S{named}` was in the table before, by its name: the record fills its fields,
+/// but not its listings, which only an add fills.
+fn check_by_identity(engine: &mut Engine, first: u64, last: u64, named: Option<u64>) {
     let table = engine.symbol_table::<Flex<StockSym>>().unwrap();
     let trades = trades(engine);
     assert_eq!(trades.iter().map(|&(n, _)| n).collect::<Vec<_>>(), (first..=last).collect::<Vec<_>>());
@@ -215,11 +216,11 @@ fn check_by_identity(engine: &mut Engine, first: u64, last: u64, kept: Option<u6
         let symbol = table.at(id);
         let venues: Vec<u64> = symbol.array(StockSym::LISTINGS).iter().map(|listing| listing.venue).collect();
         assert_eq!(symbol.h.name(), format!("S{k}"), "trade {n}");
-        if kept == Some(k) {
-            assert_eq!((symbol.currency, venues.len()), (0, 0), "trade {n}");
+        assert_eq!(symbol.currency, 100 + k, "trade {n}");
+        if named == Some(k) {
+            assert_eq!(venues.len(), 0, "trade {n}");
             continue;
         }
-        assert_eq!(symbol.currency, 100 + k, "trade {n}");
         assert_eq!(venues, (0..(k % 4).min(2)).map(|i| 10 * k + i).collect::<Vec<_>>(), "trade {n}");
     }
 }

@@ -14,6 +14,8 @@ foldhash.workspace = true
 nodenative-macros.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
+# The warning of a symbol key with other values
+tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
@@ -23,6 +25,8 @@ workspace = true
 
 [dev-dependencies]
 bytemuck.workspace = true
+# The warnings of the symbol tests
+tracing-subscriber.workspace = true
 
 [[bench]]
 name = "symbols"

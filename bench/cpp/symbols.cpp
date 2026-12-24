@@ -33,9 +33,33 @@ std::vector<MainSymbol> names(size_t count, const char *prefix) {
   return symbols;
 }
 
-std::unique_ptr<SymbolStore> store() {
+struct BenchStock {
+  NN_SYM("bench.Stock", 1)
+  MainSymbol h;
+  uint32_t currency;
+  uint32_t lotSize;
+};
+
+/// A table of 3 levels: main, stock, option
+struct BenchOption {
+  NN_SYM("bench.Option", 1)
+  BenchStock h;
+  int64_t strike;
+};
+
+std::unique_ptr<SymbolStore> store(const RecordInfo &info = symInfo<MainSymbol>()) {
   const uint32_t dims[MaxDims] = {};
-  return std::make_unique<SymbolStore>(symInfo<MainSymbol>(), Capacity, dims);
+  return std::make_unique<SymbolStore>(info, Capacity, dims);
+}
+
+/// The option of a name, with all its fields
+BenchOption option(const MainSymbol &name) {
+  BenchOption option{};
+  option.h.h = name;
+  option.h.currency = 840;
+  option.h.lotSize = 100;
+  option.strike = 150;
+  return option;
 }
 
 template <typename F> void measure(const char *name, int samples, F sample) {
@@ -62,8 +86,17 @@ int main() {
   const std::vector<MainSymbol> known = names(Symbols, "SYM"), missing = names(Symbols, "NONE");
   auto main = store();
   SymbolTable<MainSymbol> table(*main);
+  std::vector<SymbolId> ids;
+  std::vector<BenchOption> optionKeys;
   for (const MainSymbol &symbol : known) {
-    table.getIndex(symbol);
+    ids.push_back(table.getIndex(symbol));
+    optionKeys.push_back(option(symbol));
+  }
+  auto fullStore = store(symInfo<BenchOption>());
+  SymbolTable<BenchOption> full(*fullStore);
+  SymbolTable<MainSymbol> fullNames(*fullStore);
+  for (const BenchOption &key : optionKeys) {
+    full.getIndex(key);
   }
 
   measure("find, 10000 symbols", 201, [&] {
@@ -100,6 +133,48 @@ int main() {
     for (const MainSymbol &symbol : known) {
       keep(symbol);
       SymbolId id = empty.getIndex(symbol);
+      keep(id);
+    }
+    return since(start, Symbols);
+  });
+  measure("at, 10000 symbols", 201, [&] {
+    const auto start = Clock::now();
+    for (SymbolId id : ids) {
+      keep(id);
+      const unsigned char first = *reinterpret_cast<const unsigned char *>(&table.at(id));
+      keep(first);
+    }
+    return since(start, Symbols);
+  });
+  measure("get_index through a parent view, 3 levels", 201, [&] {
+    const auto start = Clock::now();
+    for (const MainSymbol &symbol : known) {
+      keep(symbol);
+      SymbolId id = fullNames.getIndex(symbol);
+      keep(id);
+    }
+    return since(start, Symbols);
+  });
+  measure("get_index of a known symbol, all its fields", 201, [&] {
+    const auto start = Clock::now();
+    for (const BenchOption &key : optionKeys) {
+      keep(key);
+      SymbolId id = full.getIndex(key);
+      keep(id);
+    }
+    return since(start, Symbols);
+  });
+  measure("get_index that fills the levels a parent added", 51, [&] {
+    auto fresh = store(symInfo<BenchOption>());
+    SymbolTable<MainSymbol> names(*fresh);
+    for (const MainSymbol &symbol : known) {
+      names.getIndex(symbol);
+    }
+    SymbolTable<BenchOption> options(*fresh);
+    const auto start = Clock::now();
+    for (const BenchOption &key : optionKeys) {
+      keep(key);
+      SymbolId id = options.getIndex(key);
       keep(id);
     }
     return since(start, Symbols);

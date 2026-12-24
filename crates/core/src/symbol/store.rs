@@ -1,9 +1,12 @@
 use std::cell::UnsafeCell;
 use std::fmt;
+use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
+use crossbeam_utils::CachePadded;
 use parking_lot::Mutex;
+use tracing::warn;
 
 use super::{MainSymbol, SymbolError, SymbolId, SymbolKey};
 use crate::record::{Dim, RawRecord, Record, RecordInfo};
@@ -26,7 +29,14 @@ struct Entry {
 ///
 /// Any thread can add symbols and look them up. Looking up a symbol that is there takes no lock: the index never grows
 /// and loses no entry, and an entry gets its ID (release) after the symbol and its hash are written. Adding a symbol
-/// takes a mutex, which only the threads that add symbols wait for. A symbol never changes after it got its ID.
+/// takes a mutex, which only the threads that add symbols wait for.
+///
+/// The fields of a symbol are filled level by level. A parent is the first field, and a version adds fields at the end:
+/// a key of a parent type, or of an older version, is a shorter start of the struct. The first key that is longer than
+/// what a symbol has filled fills the rest, under the mutex; later keys keep the first values, and one with other
+/// values for filled fields is logged, once per symbol and level. A fill writes a new version of the symbol, a copy,
+/// then publishes it (release): a version never changes, so a reference to a symbol stays valid, with the values it
+/// had. The versions that fills replaced are freed with the store.
 pub struct SymbolStore {
     info: &'static RecordInfo,
     key: SymbolKey,
@@ -35,15 +45,78 @@ pub struct SymbolStore {
     slot_size: usize,
     /// Symbols with an ID: each of them is fully written
     size: AtomicU64,
+    /// The first version of each symbol, which has its identity: lookups compare it
     slots: Box<[UnsafeCell<u64>]>,
+    /// The version of each symbol that readers get: its slot, or the copy of its last fill
+    versions: Box<[AtomicPtr<u8>]>,
+    /// Bytes of the struct of each symbol that keys filled, stored (release) after its version
+    filled: Box<[AtomicU32]>,
+    /// The smallest of `filled`: a key no longer than it fills nothing. Only decreases, before the ID of the symbol
+    /// that lowers it is visible.
+    min_filled: AtomicU32,
+    /// Bytes of the struct of the identity: a key no longer than it has nothing to fill or compare
+    identity_size: u32,
+    /// By symbol, the levels whose other values were logged: bit `depth` from the base, bit 7 for the deeper ones
+    warned: Box<[AtomicU8]>,
     /// Open addressing, hash -> ID, at most half full
     index: Box<[Entry]>,
-    adding: Mutex<()>,
+    /// The threads that add or fill a symbol, and the versions the fills made. On its own cache line: lookups don't
+    /// write it.
+    adding: CachePadded<Mutex<Versions>>,
 }
 
-// SAFETY: a slot is written by one thread, under the mutex, before its ID is visible (release), and only read after an
-// ID or the size that covers it was read (acquire).
+// SAFETY: a slot, or the version of a fill, is written by one thread, under the mutex, before its ID or its pointer is
+// visible (release), and only read after an ID, the size that covers it or the pointer was read (acquire). Neither
+// changes after.
 unsafe impl Sync for SymbolStore {}
+
+/// The versions of symbols that fills make, in chunks of words that the store frees with it
+#[derive(Default)]
+struct Versions {
+    /// Each chunk, from `Box::into_raw`, and its words
+    chunks: Vec<(NonNull<u64>, usize)>,
+    /// Words given from the last chunk
+    used: usize,
+}
+
+// SAFETY: words that the store owns and frees once, in its drop; nobody writes a version after its publication
+unsafe impl Send for Versions {}
+
+/// Words of a chunk of versions: 64 KiB, or one version if it is larger
+const CHUNK_WORDS: usize = 8 << 10;
+
+impl Versions {
+    /// `words` words for a new version: from the last chunk if it has room, else from a new one, twice as large as the
+    /// last (4 versions first)
+    fn allocate(&mut self, words: usize) -> NonNull<u64> {
+        if let Some(&(chunk, size)) = self.chunks.last()
+            && size - self.used >= words
+        {
+            let at = self.used;
+            self.used += words;
+            // SAFETY: inside the chunk
+            return unsafe { chunk.add(at) };
+        }
+        let size = self.chunks.last().map_or(4 * words, |&(_, size)| (2 * size).min(CHUNK_WORDS)).max(words);
+        let chunk = Box::into_raw(Box::<[u64]>::new_uninit_slice(size)).cast::<u64>();
+        // SAFETY: from into_raw, so not null
+        let chunk = unsafe { NonNull::new_unchecked(chunk) };
+        self.chunks.push((chunk, size));
+        self.used = words;
+        chunk
+    }
+}
+
+impl Drop for Versions {
+    fn drop(&mut self) {
+        for &(chunk, size) in &self.chunks {
+            let words =
+                std::ptr::slice_from_raw_parts_mut(chunk.as_ptr().cast::<std::mem::MaybeUninit<u64>>(), size);
+            // SAFETY: a Box of `size` words from into_raw(), freed once; the store goes, so no reference to it is left
+            drop(unsafe { Box::from_raw(words) });
+        }
+    }
+}
 
 /// Where the search for a key ended
 struct Probe<'a> {
@@ -75,10 +148,21 @@ impl SymbolStore {
         if words > isize::MAX as usize / 8 || index_size > isize::MAX as usize / size_of::<Entry>() {
             return Err(too_large());
         }
-        // SAFETY: zeros are a valid u64, so also a valid UnsafeCell<u64>
-        let slots = unsafe { Box::<[UnsafeCell<u64>]>::new_zeroed_slice(words).assume_init() };
+        // Each slot has a word at least: the arrays per symbol have fewer bytes than the slots
+        let symbols = capacity as usize;
+        // SAFETY: zeros are a valid u64, so also a valid UnsafeCell<u64>; and a valid AtomicPtr (null), AtomicU32 and
+        // AtomicU8
+        let (slots, versions, filled, warned) = unsafe {
+            (
+                Box::<[UnsafeCell<u64>]>::new_zeroed_slice(words).assume_init(),
+                Box::<[AtomicPtr<u8>]>::new_zeroed_slice(symbols).assume_init(),
+                Box::<[AtomicU32]>::new_zeroed_slice(symbols).assume_init(),
+                Box::<[AtomicU8]>::new_zeroed_slice(symbols).assume_init(),
+            )
+        };
         let index =
             (0..index_size).map(|_| Entry { hash: AtomicU64::new(0), id: AtomicU64::new(EMPTY) }).collect();
+        let identity = info.identity.and_then(|id| info.level(id)).map_or(info.size, |level| level.size);
         Ok(Self {
             info,
             key,
@@ -87,8 +171,13 @@ impl SymbolStore {
             slot_size,
             size: AtomicU64::new(0),
             slots,
+            versions,
+            filled,
+            min_filled: AtomicU32::new(info.size),
+            identity_size: identity,
+            warned,
             index,
-            adding: Mutex::new(()),
+            adding: CachePadded::new(Mutex::new(Versions::default())),
         })
     }
 
@@ -96,10 +185,12 @@ impl SymbolStore {
         self.info
     }
 
+    #[inline]
     pub fn len(&self) -> u64 {
         self.size.load(Ordering::Acquire)
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -117,11 +208,20 @@ impl SymbolStore {
         &self.max_dims
     }
 
-    /// The bytes of a symbol, in the layout of [`info`](Self::info)
+    /// The bytes of a symbol, in the layout of [`info`](Self::info): its last version. The fields that no key filled
+    /// yet are 0; they stay so in these bytes, and a later `get` gives them once they are filled.
     #[inline]
     pub fn get(&self, id: SymbolId) -> Option<RawRecord<'_>> {
-        // SAFETY: the symbol has an ID, so it is fully written, and never changes
-        (id.0 < self.len()).then(|| unsafe { self.slot(id.0) })
+        // SAFETY: below the size, read with acquire
+        (id.0 < self.len()).then(|| unsafe { self.version(id.0) })
+    }
+
+    /// Bytes of the struct of a symbol that keys filled: its fields up to there are set, and don't change anymore. The
+    /// table's type has [`info().size`](RecordInfo::size) bytes. `None` for an ID that is not in the table.
+    #[inline]
+    pub fn filled(&self, id: SymbolId) -> Option<u32> {
+        // Acquire: then a get() has the version with these fields
+        (id.0 < self.len()).then(|| self.filled[id.0 as usize].load(Ordering::Acquire))
     }
 
     #[inline]
@@ -133,12 +233,29 @@ impl SymbolStore {
         unsafe { NonNull::new_unchecked(UnsafeCell::raw_get(self.slots.as_ptr().add(word)).cast()) }
     }
 
+    /// The first version of a symbol, which keeps its identity
+    ///
     /// # Safety
     /// The symbol has an ID, that this thread read with acquire.
     #[inline]
     unsafe fn slot(&self, index: u64) -> RawRecord<'_> {
         // SAFETY: nobody writes a slot after its ID is visible
         unsafe { RawRecord::from_parts(self.slot_ptr(index), self.slot_size) }
+    }
+
+    /// The last version of a symbol
+    ///
+    /// # Safety
+    /// The symbol has an ID, that this thread read with acquire.
+    #[inline]
+    unsafe fn version(&self, index: u64) -> RawRecord<'_> {
+        // SAFETY: index is below the size, so below the capacity
+        let version = unsafe { self.versions.get_unchecked(index as usize) };
+        // Acquire: the version of a fill is written before its pointer
+        let ptr = version.load(Ordering::Acquire);
+        // SAFETY: the slot, set before the ID was visible, or a version of a fill: neither changes after it is
+        // visible, and both live as long as the store
+        unsafe { RawRecord::from_parts(NonNull::new_unchecked(ptr), self.slot_size) }
     }
 
     #[inline]
@@ -167,8 +284,9 @@ impl SymbolStore {
         self.probe(hash, equal).id
     }
 
-    /// The same, added if there is none: `key` is its struct, maybe in an older version or of a parent type, whose
-    /// missing fields are 0. `fill` completes the new symbol before its ID is visible.
+    /// The same, added if there is none: `key` is the start of its struct, maybe in an older version or of a parent
+    /// type, whose missing fields are 0 and not filled. A symbol that is there gets the fields it didn't have filled.
+    /// `fill` completes a new symbol before its ID is visible.
     pub(super) fn intern(
         &self,
         key: &[u8],
@@ -176,38 +294,141 @@ impl SymbolStore {
         equal: impl Fn(RawRecord<'_>) -> bool,
         fill: impl FnOnce(*mut u8, usize),
     ) -> Result<SymbolId, TableFull> {
+        let key = &key[..key.len().min(self.info.size as usize)];
         if let Some(id) = self.find(hash, &equal) {
+            self.fill_known(id, key);
             return Ok(id);
         }
-        let _adding = self.adding.lock();
+        let mut versions = self.adding.lock();
         // Another thread may have added it meanwhile: entries change only under the lock
         let probe = self.probe(hash, equal);
         if let Some(id) = probe.id {
+            self.fill_locked(&mut versions, id, key);
             return Ok(id);
         }
         let id = self.size.load(Ordering::Relaxed);
         let entry = probe.entry.filter(|_| id < self.capacity).ok_or(TableFull(self.info.name))?;
 
         let slot = self.slot_ptr(id).as_ptr();
-        // The fields come from the key, but the descriptors have the capacities of the table
-        let copied = key.len().min(self.info.size as usize);
-        let dims = self.info.dims_offset as usize;
-        let dims_end = dims + self.info.arrays.len() * size_of::<Dim>();
         // SAFETY: the slot has no ID and we hold the lock, so nothing else accesses its slot_size bytes. It may have
         // the rest of a symbol whose fill panicked: cleared first.
         unsafe {
             slot.write_bytes(0, self.slot_size);
-            slot.copy_from_nonoverlapping(key.as_ptr(), copied);
-            debug_assert!(dims_end <= self.info.size as usize);
+            // The fields come from the key, but the descriptors have the capacities of the table
+            slot.copy_from_nonoverlapping(key.as_ptr(), key.len());
             crate::record::init_dims(self.info, slot, &self.max_dims);
         }
         fill(slot, self.slot_size);
 
+        // Its version and what it filled, published with the size and the entry (release)
+        let index = id as usize;
+        self.versions[index].store(slot, Ordering::Relaxed);
+        let filled = key.len() as u32; // at most info.size
+        self.filled[index].store(filled, Ordering::Relaxed);
+        if filled < self.min_filled.load(Ordering::Relaxed) {
+            self.min_filled.store(filled, Ordering::Relaxed);
+        }
         // The size before the entry: a thread that finds the ID also finds it below len()
         self.size.store(id + 1, Ordering::Release);
         entry.hash.store(hash, Ordering::Relaxed);
         entry.id.store(id, Ordering::Release);
         Ok(SymbolId(id))
+    }
+
+    /// A key of a symbol that is there: fills the fields it doesn't have, and logs other values for those it has
+    #[inline(always)]
+    fn fill_known(&self, id: SymbolId, key: &[u8]) {
+        if key.len() <= self.identity_size as usize {
+            return; // its identity, which is the same: a table of names pays this compare only
+        }
+        if key.len() <= self.min_filled.load(Ordering::Relaxed) as usize {
+            // Every symbol had these fields at its add: its first version has them, as the later ones. The lookup
+            // just read it.
+            // SAFETY: the caller found its ID, with acquire
+            let slot = unsafe { self.slot(id.0) };
+            self.check_values(id, key, slot.bytes(), key.len());
+        } else {
+            self.fill_or_check(id, key);
+        }
+    }
+
+    /// The same, in a table whose symbols were added at several levels
+    #[inline(never)]
+    fn fill_or_check(&self, id: SymbolId, key: &[u8]) {
+        let filled = self.filled[id.0 as usize].load(Ordering::Acquire) as usize;
+        if key.len() > filled {
+            let mut versions = self.adding.lock();
+            self.fill_locked(&mut versions, id, key);
+        } else {
+            // SAFETY: the caller found its ID, with acquire; its version has the fields up to filled (acquire)
+            let version = unsafe { self.version(id.0) };
+            self.check_values(id, key, version.bytes(), key.len());
+        }
+    }
+
+    /// Fills the fields of a symbol from what it has to the end of `key`, in a new version, and logs other values of
+    /// the key for the fields it has. Under the mutex, whose content is `versions`.
+    #[cold]
+    fn fill_locked(&self, versions: &mut Versions, id: SymbolId, key: &[u8]) {
+        let index = id.0 as usize;
+        let filled = self.filled[index].load(Ordering::Relaxed) as usize; // written under the mutex only
+        // SAFETY: the caller found its ID, with acquire; its versions change under the mutex only
+        let current = unsafe { self.version(id.0) };
+        self.check_values(id, key, current.bytes(), filled.min(key.len()));
+        if key.len() <= filled {
+            return;
+        }
+        let to = versions.allocate(self.slot_size / 8).as_ptr().cast::<u8>();
+        // SAFETY: slot_size new bytes that only this thread sees, written whole before they are read: the current
+        // version, then the fields of the key
+        unsafe {
+            to.copy_from_nonoverlapping(current.as_ptr().as_ptr(), self.slot_size);
+            for range in self.fields(filled, key.len()) {
+                to.add(range.start).copy_from_nonoverlapping(key[range.clone()].as_ptr(), range.len());
+            }
+        }
+        // The version, then its size: a thread that reads the size (acquire) gets this version or a later one
+        self.versions[index].store(to, Ordering::Release);
+        self.filled[index].store(key.len() as u32, Ordering::Release);
+    }
+
+    /// The bytes of the fields from `begin` to `end` of the struct, without the descriptors of the arrays: theirs are
+    /// those of the table
+    #[inline]
+    fn fields(&self, begin: usize, end: usize) -> [Range<usize>; 2] {
+        let end = end.max(begin);
+        let dims = self.info.dims_offset as usize;
+        let dims_end = dims + self.info.arrays.len() * size_of::<Dim>();
+        [begin..dims.clamp(begin, end), dims_end.clamp(begin, end)..end]
+    }
+
+    /// Logs, once per symbol and level, a key whose fields from the identity to `end` differ from the symbol's
+    #[inline(always)]
+    fn check_values(&self, id: SymbolId, key: &[u8], symbol: &[u8], end: usize) {
+        let fields = self.fields(self.identity_size as usize, end);
+        if !fields.iter().all(|range| same(&key[range.clone()], &symbol[range.clone()])) {
+            self.warn_values(id, key, symbol, fields);
+        }
+    }
+
+    #[cold]
+    fn warn_values(&self, id: SymbolId, key: &[u8], symbol: &[u8], fields: [Range<usize>; 2]) {
+        let Some(at) = fields.into_iter().flatten().find(|&at| key[at] != symbol[at]) else { return };
+        // The level of the field: the first one from the base that has the byte
+        let mut levels: Vec<&RecordInfo> =
+            std::iter::successors(Some(self.info), |info| info.parent).collect();
+        levels.reverse();
+        let depth = levels.iter().position(|level| level.size as usize > at).unwrap_or(levels.len() - 1);
+        let bit = 1u8 << depth.min(7);
+        if self.warned[id.0 as usize].fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            warn!(
+                "symbol table {}: symbol {}: a key has other values for the fields of {}, filled before: they keep \
+                 the first ones",
+                self.info.name,
+                self.text(id),
+                levels[depth].name
+            );
+        }
     }
 
     /// The ID of the symbol that `record` tells apart: its bytes start with the struct of the table's type, aligned to
@@ -247,7 +468,8 @@ impl SymbolStore {
     /// The ID of a symbol of the type of the table that comes from another process, added if there is none.
     /// [`check_received`](RecordInfo::check_received) of [`info`](Self::info) accepted `record`: a struct of
     /// `from_size` bytes, maybe of another version, then its arrays. Fields the table's version doesn't have are dropped,
-    /// those `record` doesn't have are 0. The arrays of a new symbol are copied up to the capacities of the table.
+    /// those `record` doesn't have are 0 and not filled. The arrays of a new symbol are copied up to the capacities of
+    /// the table; a symbol that is there keeps its own.
     /// `key` is a buffer for the struct in the table's version. As `internRecord` of the C++ nodenative.
     pub fn intern_received(
         &self,
@@ -265,7 +487,8 @@ impl SymbolStore {
         let key = &*key;
         let hash = self.key.hash(key);
         self.intern(
-            key,
+            // The fields that the record has: the others are 0, and not filled
+            &key[..copied],
             hash,
             |raw| self.key.equal(raw.bytes(), key),
             |slot, len| {
@@ -275,6 +498,15 @@ impl SymbolStore {
             },
         )
     }
+}
+
+/// Whether two slices of the same length have the same bytes: by words, inline, where `==` calls `memcmp`. The fields
+/// of a level are a few words.
+#[inline(always)]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    a.iter().zip(b).all(|(x, y)| u64::from_ne_bytes(*x) == u64::from_ne_bytes(*y))
+        && a_rest.iter().zip(b_rest).all(|(x, y)| x == y)
 }
 
 /// The arrays of a received symbol into its new slot, up to the capacities of the slot. Its elements are 0.

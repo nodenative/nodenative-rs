@@ -42,11 +42,65 @@ bytes, is the usual base. Applications can write others, and derive on several l
 - One type of a hierarchy can declare arrays (`arrays(...)`); types derived from it say `inherit_arrays`. Such symbols
   are seen as `Flex<T>`, and `maxDims` in the config gives the capacities.
 
+## Filling the levels
+
+Nodes know a symbol at different levels: a feed that has only names adds `AAPL 150C` through the `MainSymbol` view, a
+node that knows stocks gives its currency and lot size, an option pricer its strike. They get the same ID, and each
+fills the fields of its level:
+
+```rust
+use std::sync::Arc;
+use nodenative::{MainSymbol, Record, SymbolStore, SymbolTable, symbol};
+
+#[symbol("equity.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u32,
+    lot_size: u32,
+}
+
+#[symbol("equity.Option", version = 1)]
+struct OptionSym {
+    #[parent]
+    h: StockSym,
+    strike: i64,
+}
+
+let store = Arc::new(SymbolStore::new(OptionSym::INFO, 5000, &[])?);
+let names = SymbolTable::<MainSymbol>::new(store.clone())?;
+let stocks = SymbolTable::<StockSym>::new(store.clone())?;
+let options = SymbolTable::<OptionSym>::new(store)?;
+
+let id = names.get_index(&MainSymbol::new("AAPL 150C")?)?; // the feed: the name only
+assert!(!stocks.filled(id)); // currency and lot_size are 0
+let stock = StockSym { h: MainSymbol::new("AAPL 150C")?, currency: 840, lot_size: 100 };
+assert_eq!(stocks.get_index(&stock)?, id);
+assert_eq!(options.get_index(&OptionSym { h: stock, strike: 150 })?, id);
+assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- A parent is the first field, and a version adds fields at the end: each level, and each newer version, is a longer
+  start of the struct. The table keeps for each symbol the bytes that keys filled: `store().filled(id)`.
+- `get_index()` with a longer key fills the rest, once. A later key with other values for filled fields keeps the
+  first ones, and the table logs a warning, once per symbol and level. The arrays are not filled this way: the thread
+  that adds a symbol fills them, with `get_index_with()`.
+- `filled(id)` of a view is true when the fields of its type are filled. Until then they read 0.
+- A fill writes a new version of the symbol, a copy of the last one with the new fields, and publishes it. A
+  reference to the symbol keeps the values it had; a later `at(id)` or `get(id)` has the new ones. The versions that
+  fills replaced stay until the table goes: a copy of the slot, once per symbol and level filled after the add.
+- `get_index()` of a known symbol with a key no longer than every symbol filled fills nothing, without a look at the
+  symbol: a table whose nodes all add at one level pays nothing. A key longer than the identity compares its other
+  fields with the symbol's. `find()` fills and compares nothing.
+
 ## Symbols from other processes
 
 An ID is an index in the table of one process. Between processes, a symbol goes with its record, and the other process
 finds it in its own table by its identity: `SymbolStore::intern_received`, which the TcpSubscriber uses (see
-[Network](network.md#symbols)). The record may be of another version, as for messages.
+[Network](network.md#symbols)). The record may be of another version, as for messages: the fields of an older version
+are not filled, and a later key fills them. A symbol that a node fills after it was sent doesn't reach the other
+processes yet.
 
 Code that has only the bytes of a symbol finds its identity in `RecordInfo::key`, a `SymbolKey` that `#[symbol]` makes:
 the `Hash` and `Eq` of the identity, as functions of the bytes. Its hash is the one of `SymbolTable`, so a symbol added
@@ -60,7 +114,14 @@ Any thread can use a table, and it is allocated once.
   symbol is written. A find takes about 33 ns in a table of 10000 symbols, also on 4 threads at once
   ([benchmarks](benchmarks.md#symbols)).
 - Adding a symbol takes a mutex, which only the threads that add symbols wait for.
-- A symbol doesn't change once it has an ID. `get_index_with(key, |symbol| ...)` completes a new symbol, e.g. its
-  arrays, before others can see it.
+- A version of a symbol doesn't change once others can see it: a fill makes a new one. `get_index_with(key, |symbol|
+  ...)` completes a new symbol, e.g. its arrays, before others can see it.
 
 `get_index()` returns `TableFull` when the table has as many symbols as its capacity.
+
+## Different from the C++ version
+
+| C++ | Rust | Why |
+|---|---|---|
+| A fill writes the fields of a level in place: `at(id)` gives a reference to fields that may change, read them once `filled(id)` is true | A fill writes a new version of the symbol: a reference keeps the values it had, a later `at(id)` has the new ones | Rust allows no reference to bytes that another thread writes. A version costs a slot, once per symbol and level filled after its add; `get()` loads a pointer more |
+| A key with other values for filled fields keeps the first ones without a word ([nodenative#65](https://github.com/nodenative/nodenative/issues/65)) | It keeps them, and logs a warning, once per symbol and level | Two nodes that disagree on a symbol learn it |
