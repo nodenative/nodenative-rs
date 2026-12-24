@@ -1,0 +1,2 @@
+# LF everywhere, also in a Windows checkout: tests compare bytes and columns of files
+* text=auto eol=lf

@@ -202,14 +202,26 @@ impl Cpp {
 
     /// Asks it to stop, as a signal would, so that it writes its log; kills it after 5 s
     fn stop(&mut self) -> String {
-        // SAFETY: a call without memory; the child is ours and not reaped yet
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        terminate(&mut self.child);
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         self.log()
     }
+}
+
+/// Asks `child` to stop: SIGTERM, which the engine handles
+#[cfg(unix)]
+fn terminate(child: &mut Child) {
+    // SAFETY: a call without memory; the child is ours and not reaped yet
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+}
+
+/// Ends `child`: Windows has no signal that a program may handle, so the C++ engine writes no last lines
+#[cfg(not(unix))]
+fn terminate(child: &mut Child) {
+    let _ = child.kill();
 }
 
 impl Drop for Cpp {

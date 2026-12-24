@@ -21,7 +21,7 @@ use crate::params::{
     address, bytes, interface, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
 use crate::quic::{self, Change, Link, Server};
-use crate::sockets::{quic_socket, udp_sender, write_some};
+use crate::sockets::{error, quic_socket, udp_sender, write_some};
 use crate::stream::{Feed, Latest, PART, Snapshot, Stream};
 use crate::{tls, wire};
 
@@ -445,8 +445,8 @@ impl UdpPublisher {
         self.lost_datagrams.get()
     }
 
-    /// The error (`errno`) of the last datagram the system refused for another reason than a full buffer: `EMSGSIZE`
-    /// for one too large. Logged once as a warning.
+    /// The error (`errno`, or the code of Windows Sockets) of the last datagram the system refused for another reason
+    /// than a full buffer: `EMSGSIZE` (`WSAEMSGSIZE`) for one too large. Logged once as a warning.
     pub fn send_error(&self) -> Option<i32> {
         self.send_error.get()
     }
@@ -824,12 +824,12 @@ impl UdpPublisher {
         self.lost_datagrams.set(self.lost_datagrams.get() + 1);
         self.heartbeat_due.set(true); // the lost datagram may hold the last message
         let code = error.raw_os_error();
-        if error.kind() == ErrorKind::WouldBlock || code == Some(libc::ENOBUFS) {
+        if error.kind() == ErrorKind::WouldBlock || code == Some(error::NO_BUFFERS) {
             return; // a full buffer: nothing to say
         }
         if code != self.send_error.get() {
             // Said once: the next datagrams likely fail the same way
-            let hint = if code == Some(libc::EMSGSIZE) {
+            let hint = if code == Some(error::TOO_LARGE) {
                 " (lower maxDatagram, or raise sendBuffer: on macOS it limits datagrams to 9216 bytes by default)"
             } else {
                 ""

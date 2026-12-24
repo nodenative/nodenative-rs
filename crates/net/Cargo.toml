@@ -15,7 +15,6 @@ nodenative-config.workspace = true
 nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
 serde.workspace = true
-libc.workspace = true
 # QUIC of the UDP nodes: the protocol without I/O, driven by the node's thread, with the rustls of TLS (aws-lc-rs)
 quinn-proto = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs"] }
 # TLS with the default provider, aws-lc-rs (rustls deprecated ring: no post-quantum key exchange); without `log`
@@ -23,6 +22,12 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-native-certs = "0.8"
 socket2 = { version = "0.6", features = ["all"] }
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Networking_WinSock"] }
 
 [dev-dependencies]
 nodenative = { path = "../nodenative" }
