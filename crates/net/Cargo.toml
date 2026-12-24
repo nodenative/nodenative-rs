@@ -44,3 +44,7 @@ harness = false
 [[bench]]
 name = "send"
 harness = false
+
+[[bench]]
+name = "snapshot"
+harness = false

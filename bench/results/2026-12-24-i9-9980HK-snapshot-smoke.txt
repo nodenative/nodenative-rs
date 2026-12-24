@@ -1,0 +1,6 @@
+Smoke: the Rust snapshot bench once, 3 rounds per size (ROUNDS=3), right after its build, 2026-12-24 11:48.
+11:48  up 7 days, 14:18, 2 users, load averages: 4.36 3.26 4.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           68.5        3           23.3           69.7
+10000           1760096          798.1       27           22.9           41.2
+100000         17600096        17283.1      269           23.2           29.0

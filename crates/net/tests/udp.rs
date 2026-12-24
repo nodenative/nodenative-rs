@@ -656,6 +656,7 @@ fn config_errors() {
         ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], recovery: '0.0.0.0:0'", "'0.0.0.0:0'"),
         ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], quic: true", "true"),
         ("UdpSubscriber", "address: '127.0.0.1:0', messages: {}, recover: true", "true"),
+        ("UdpSubscriber", "address: '127.0.0.1:0', messages: {}, snapshot: true", "true"),
     ];
     for (node_type, params, value) in cases {
         let config = node(node_type, ", thread: t", params);

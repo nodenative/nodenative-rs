@@ -54,12 +54,19 @@ static GO: AtomicBool = AtomicBool::new(false);
 #[serde(deny_unknown_fields)]
 struct FeedParams {
     count: u64,
+    #[serde(default = "five")]
+    symbols: u64,
 }
 
-/// Publishes quotes 1..=count of version 2 for symbol `seq % 5`, bid `10 * seq`, ask `bid + 1`, and a book with
-/// `seq % 4` levels for every tenth, once GO is set
+fn five() -> u64 {
+    5
+}
+
+/// Publishes quotes 1..=count of version 2 for symbol `seq % symbols` (5 by default), bid `10 * seq`, ask `bid + 1`,
+/// and a book with `seq % 4` levels for every tenth, once GO is set
 struct FeedNode {
     count: u64,
+    symbols: u64,
     sent: Cell<u64>,
     quotes: Publisher<QuoteV2Msg>,
     books: Publisher<Flex<BookMsg>>,
@@ -69,9 +76,10 @@ struct FeedNode {
 impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
-        let FeedParams { count } = ctx.params()?;
+        let FeedParams { count, symbols } = ctx.params()?;
         Ok(Self {
             count,
+            symbols,
             sent: Cell::new(0),
             quotes: ctx.publisher("Quotes", &[])?,
             books: ctx.publisher("Books", &[4])?,
@@ -88,7 +96,8 @@ impl FeedNode {
         let seq = self.sent.get() + 1;
         self.sent.set(seq);
         let bid = 10 * seq as i64;
-        self.quotes.publish(SymbolId(seq % 5), &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
+        let symbol = SymbolId(seq % self.symbols);
+        self.quotes.publish(symbol, &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
         if seq.is_multiple_of(10) {
             let mut book = self.book.borrow_mut();
             book.clear();
@@ -96,7 +105,7 @@ impl FeedNode {
             for price in 0..seq % 4 {
                 book.array_mut(BookMsg::LEVELS).push(Level { price: price as i64 }).unwrap();
             }
-            self.books.publish(SymbolId(seq % 5), &book).unwrap();
+            self.books.publish(symbol, &book).unwrap();
         }
         true
     }
@@ -112,7 +121,7 @@ struct FeedV1Node {
 impl Node for FeedV1Node {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
-        let FeedParams { count } = ctx.params()?;
+        let FeedParams { count, .. } = ctx.params()?;
         Ok(Self { count, sent: Cell::new(0), quotes: ctx.publisher("Quotes", &[])? })
     }
 }
@@ -194,6 +203,30 @@ impl Node for TallyV2Node {
     }
 }
 
+/// Keeps the symbol and seq of each quote it gets as version 1, and counts the books
+#[derive(Default)]
+struct RecorderNode {
+    quotes: RefCell<Vec<(u64, u64)>>,
+    books: Cell<u64>,
+}
+
+impl Node for RecorderNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+            node.quotes.borrow_mut().push((symbol.0, quote.seq));
+        })?;
+        ctx.subscribe("Books", |node: &Self, _, _: &Flex<BookMsg>| node.books.set(node.books.get() + 1))?;
+        Ok(Self::default())
+    }
+}
+
+/// The quotes a recorder got, and its books
+fn recorded(engine: &mut Engine) -> (Vec<(u64, u64)>, u64) {
+    engine
+        .with_node("recorder", |node: &RecorderNode| (node.quotes.borrow().clone(), node.books.get()))
+        .unwrap()
+}
+
 /// Keeps the latencies of its engine: node, stage, count, max
 #[derive(Default)]
 struct LatencySinkNode {
@@ -220,7 +253,11 @@ fn registry(quote_version: u32) -> Registry {
     registry.add_message::<Flex<BookMsg>>().unwrap().add_message::<ThingMsg>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<FeedV1Node>("FeedV1").unwrap();
     registry.add_node::<TallyNode>("Tally").unwrap().add_node::<TallyV2Node>("TallyV2").unwrap();
-    registry.add_node::<LatencySinkNode>("LatencySink").unwrap();
+    registry
+        .add_node::<LatencySinkNode>("LatencySink")
+        .unwrap()
+        .add_node::<RecorderNode>("Recorder")
+        .unwrap();
     add_nodes(&mut registry).unwrap();
     registry
 }
@@ -602,6 +639,231 @@ nodes:
         checked = reader.seen.runs.len();
         assert_eq!(reader.seen.latest, latest_of_feed(messages));
     }
+}
+
+/// The messages of a Feed of 5 symbols for its first `quotes` quotes: a book after every tenth
+fn messages_of_feed(quotes: u64) -> u64 {
+    quotes + quotes / 10
+}
+
+/// A subscribing engine with `snapshot`, and a recorder on its thread
+fn snapshotting(port: u16) -> String {
+    format!(
+        "
+nodes:
+  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{port}', reconnect: 10ms, messages: \
+         {QUOTES_AND_BOOKS}, snapshot: true }} }}
+  - {{ type: Recorder, name: recorder, thread: net }}
+"
+    )
+}
+
+/// With `snapshot`, a subscriber that connects gets the latest value of each name and symbol published before, then
+/// every message
+#[test]
+fn a_subscriber_gets_the_latest_values_when_it_connects() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let config = "
+nodes:
+  - { type: Feed, name: feed, thread: feed, params: { count: 100 } }
+  - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [Quotes, '/Bo.*/'], \
+               snapshot: true } }
+";
+    let mut a = engine(2, config);
+    GO.store(true, Ordering::Release);
+    wait_for("the first quotes", || a.with_node("feed", |feed: &FeedNode| feed.sent.get()).unwrap() >= 50);
+    GO.store(false, Ordering::Release);
+    let fed = a.with_node("feed", |feed: &FeedNode| feed.sent.get()).unwrap();
+    wait_for("the ring", || publisher(&mut a, |node| node.sent()) == messages_of_feed(fed));
+
+    let port = publisher(&mut a, |node| node.port());
+    let mut b = engine(1, &snapshotting(port));
+    wait_for("the snapshot", || {
+        subscriber(&mut b, |node| node.snapshots()) == 1 && publisher(&mut a, |node| node.snapshots()) == 1
+    });
+    let (quotes, books) = recorded(&mut b);
+    let mut latest: Vec<(u64, u64)> =
+        (0..5).map(|symbol| (symbol, (1..=fed).rev().find(|seq| seq % 5 == symbol).unwrap())).collect();
+    let mut got = quotes.clone();
+    got.sort();
+    latest.sort();
+    assert_eq!(got, latest, "the latest quote of each symbol");
+    assert_eq!(books, 1, "the latest book, of symbol 0");
+    assert_eq!(counts(&mut b), (6, 0, 0, 6, 1), "received, dropped, gaps, conflated, connections");
+
+    GO.store(true, Ordering::Release);
+    let more = messages_of_feed(100) - messages_of_feed(fed);
+    wait_for("the next messages", || counts(&mut b).0 == 6 + more);
+    let (quotes, _) = recorded(&mut b);
+    let next: Vec<(u64, u64)> = (fed + 1..=100).map(|seq| (seq % 5, seq)).collect();
+    assert_eq!(quotes[5..], next, "then every quote, in order");
+    assert_eq!(counts(&mut b), (6 + more, 0, 0, 6, 1));
+}
+
+/// The latest values come after the messages published since the subscriber connected: only a newer message of a
+/// name and symbol is published
+#[test]
+fn the_newest_value_wins() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = FakePublisher::new();
+    let mut b = engine(1, &snapshotting(fake.port()));
+    fake.accept();
+    let stream = fake.stream.as_mut().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut request = [0; 16];
+    stream.read_exact(&mut request).unwrap();
+    let mut snapshot = Vec::new();
+    wire::append_snapshot(&mut snapshot);
+    assert_eq!(request[..], snapshot, "a Snapshot frame");
+
+    let latest = |out: &mut Vec<u8>, sequence: u64, seq: u64| {
+        let record = QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 0 };
+        wire::append_message(out, sequence, 0, seq % 5, bytemuck::bytes_of(&record), wire::CONFLATED);
+    };
+    let mut out = Vec::new();
+    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
+    quote(&mut out, 5, 5); // symbol 0, live
+    quote(&mut out, 6, 6); // symbol 1, live
+    latest(&mut out, 5, 5); // the same message: not again
+    latest(&mut out, 3, 3); // symbol 3: published
+    latest(&mut out, 1, 1); // symbol 1: older than the live one
+    wire::append_heartbeat(&mut out, 4, wire::CONFLATED);
+    quote(&mut out, 7, 7); // symbol 2, live
+    let record = QuoteV2Msg { seq: 8, bid: 80, ask: 0 };
+    wire::append_message(&mut out, 8, 0, 1 << 24, bytemuck::bytes_of(&record), 0); // beyond the symbols kept: dropped
+    fake.send(&out);
+    wait_for("the messages", || counts(&mut b).0 + counts(&mut b).1 == 5);
+    assert_eq!(recorded(&mut b).0, [(0, 5), (1, 6), (3, 3), (2, 7)]);
+    assert_eq!(counts(&mut b), (4, 1, 0, 1, 1), "received, dropped, gaps, conflated, connections");
+    assert_eq!(subscriber(&mut b, |node| node.snapshots()), 1);
+}
+
+/// A publisher without `snapshot` or `conflate` keeps no latest values: it says so, and sends the messages
+#[test]
+fn a_snapshot_from_a_publisher_without_latest_values() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let mut a = engine(2, &publishing("Feed", 10, "127.0.0.1:0"));
+    let port = publisher(&mut a, |node| node.port());
+    let mut b = connected(&mut a, &snapshotting(port));
+    wait_for("the messages", || counts(&mut b).0 == messages_of_feed(10));
+    std::thread::sleep(Duration::from_millis(50)); // the request, read within a millisecond
+    assert_eq!(counts(&mut b), (11, 0, 0, 0, 1));
+    assert_eq!(subscriber(&mut b, |node| node.snapshots()), 0);
+    assert_eq!(publisher(&mut a, |node| (node.snapshots(), node.clients())), (0, 1));
+}
+
+/// A subscriber sends Snapshot frames, or nothing: another frame, or a frame larger than a Snapshot, disconnects it
+#[test]
+fn wrong_data_from_a_subscriber() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let mut a = engine(2, &publishing("Feed", 0, "127.0.0.1:0"));
+    let port = publisher(&mut a, |node| node.port());
+    let mut heartbeat = Vec::new();
+    wire::append_heartbeat(&mut heartbeat, 1, 0);
+    let mut larger = Vec::new();
+    wire::append_message(&mut larger, 1, 0, 0, &[0; 64], 0);
+    for (frame, sent) in [(&heartbeat[..], heartbeat.len()), (&larger[..], 16)] {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        wait_for("the connection", || publisher(&mut a, |node| node.clients()) == 1);
+        stream.write_all(&frame[..sent]).unwrap();
+        wait_for("the disconnection", || publisher(&mut a, |node| node.clients()) == 0);
+    }
+}
+
+/// The latest values of 200000 symbols go in parts, and the live messages between them: the other subscribers never
+/// wait for a whole snapshot. The next part goes once the subscriber took the last: 11 MB of them never wait in the
+/// publisher, whose `maxClientBuffer` is 8 MiB. Their sequence is the one when the subscriber asked: what it lost after
+/// is a gap. A second request while the snapshot goes on asks for the same.
+#[test]
+fn a_snapshot_in_parts() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    const SYMBOLS: u64 = 200_000;
+    let config = format!(
+        "
+nodes:
+  - {{ type: Feed, name: feed, thread: feed, params: {{ count: {count}, symbols: {SYMBOLS} }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Quotes], \
+               snapshot: true, maxClientBuffer: 8388608 }} }}
+",
+        count = SYMBOLS + 100_000
+    );
+    let mut a = engine(2, &config);
+    let fed = |a: &mut Engine| a.with_node("feed", |feed: &FeedNode| feed.sent.get()).unwrap();
+    GO.store(true, Ordering::Release);
+    wait_for("a quote of each symbol", || fed(&mut a) >= SYMBOLS);
+    GO.store(false, Ordering::Release);
+    let up_to = fed(&mut a);
+    wait_for("the ring", || publisher(&mut a, |node| node.sent()) == up_to);
+
+    // 11 MB of latest values: more than the system holds for a subscriber that doesn't read yet
+    let port = publisher(&mut a, |node| node.port());
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    wait_for("the connection", || publisher(&mut a, |node| node.clients()) == 1);
+    let mut request = Vec::new();
+    wire::append_snapshot(&mut request);
+    stream.write_all(&request).unwrap();
+    std::thread::sleep(Duration::from_millis(50)); // the request, read within a millisecond
+    GO.store(true, Ordering::Release);
+    let total = SYMBOLS + 100_000;
+    wait_for("the next quotes", || publisher(&mut a, |node| node.sent()) == total);
+
+    let mut data = Vec::new();
+    let mut offset = 0;
+    let mut buffer = vec![0; 1 << 16];
+    let (mut next, mut latest, mut live_before_end, mut end) = (up_to + 1, BTreeMap::new(), 0, None);
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    while end.is_none() || next <= total {
+        let count = stream.read(&mut buffer).unwrap();
+        assert_ne!(count, 0, "closed");
+        data.extend_from_slice(&buffer[..count]);
+        while let Some(frame) = wire::read_frame(&data, &mut offset).unwrap() {
+            let conflated = frame.header.flags & wire::CONFLATED != 0;
+            match frame.kind {
+                wire::Kind::Message => {
+                    let message = frame.message().unwrap();
+                    let record: QuoteV2Msg = bytemuck::pod_read_unaligned(message.record);
+                    let sequence = frame.header.sequence;
+                    assert_eq!((message.message.symbol, record.seq), (sequence % SYMBOLS, sequence));
+                    if conflated {
+                        assert!(
+                            latest.insert(message.message.symbol, sequence).is_none(),
+                            "each symbol once"
+                        );
+                        if latest.len() == 1 {
+                            stream.write_all(&request).unwrap(); // while the snapshot goes on: 11 MB
+                        }
+                    } else {
+                        assert_eq!(sequence, next, "the live messages, in order");
+                        next += 1;
+                        live_before_end += u64::from(end.is_none());
+                    }
+                }
+                wire::Kind::Heartbeat if conflated => end = Some(frame.heartbeat().unwrap().last_sequence),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(end, Some(up_to), "the sequence when the subscriber asked");
+    assert_eq!(latest.len() as u64, SYMBOLS, "a value of each symbol");
+    for (symbol, sequence) in &latest {
+        let then = up_to - (up_to - symbol) % SYMBOLS; // its last quote when the subscriber asked
+        assert!(*sequence >= then, "symbol {symbol}: message {sequence}, older than {then}");
+    }
+    assert!(live_before_end > 0, "live messages between the parts");
+    assert_eq!(publisher(&mut a, |node| (node.snapshots(), node.clients())), (1, 1));
+
+    // The parts: 64 KiB or a little more each, the same bytes as at once
+    let (whole, at_once) =
+        a.with_node("out", |node: &TcpPublisher| node.time_snapshot(usize::MAX)).unwrap().unwrap();
+    let (bytes, parts) =
+        a.with_node("out", |node: &TcpPublisher| node.time_snapshot(65536)).unwrap().unwrap();
+    assert_eq!((at_once.len(), bytes), (1, whole));
+    assert_eq!(parts.len(), whole.div_ceil(65536 + 56), "parts of 64 KiB and a message at most");
 }
 
 #[test]

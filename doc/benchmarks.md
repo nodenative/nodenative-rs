@@ -13,8 +13,8 @@ here:
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
-  symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers, and
-  [conflation](#conflation)
+  symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
+  [conflation](#conflation) and [snapshots](#snapshots)
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -691,6 +691,63 @@ of rounds 1 to 7 ([2026-12-24-i9-9980HK-send-conflate.tsv](../bench/results/2026
 - **`conflate` costs about 11 ns a message** in a burst: 10.6 at the median of the differences, 3.4 to 14.6, more in
   every round. It is the copy of the message into the table: a few compares, and a call to `memcpy`, as C++ does. In
   the stage `send`, it is 70 ns more at the median (6 rounds of 7), within the spread of a round.
+
+### Snapshots
+
+When a subscriber asks for the latest values ([snapshot](network.md#snapshot-at-connect)), the TcpPublisher encodes
+the latest message of every name and symbol, with its Symbol frame, and the live messages of all its subscribers wait
+meanwhile. It encodes them in parts of 64 KiB. [snapshot.rs](../crates/net/benches/snapshot.rs) and
+`samples/snapshot_benchmark.cpp` of nodenative measure it with a quote of each of 1000, 10000 and 100000 symbols:
+
+- whole: the snapshot encoded at once into a new buffer, the median of the rounds: what C++ did before the parts;
+- part: one part, its median and 99th percentile over every part of every round: how long the live messages wait.
+
+Rust encodes on the publisher's thread, through `with_node`, while the engine runs: the node stays on its thread. C++
+stops its engine first, and encodes on the main thread.
+
+5 runs in turns, 30 rounds per size each, 2026-12-24 11:50, load 3.4 to 3.9: indicative. The medians of the runs, in
+µs; nodenative `d9aa34a`, built in a clone by its CMake (`-O2`)
+([2026-12-24-i9-9980HK-snapshot.txt](../bench/results/2026-12-24-i9-9980HK-snapshot.txt)).
+
+| Symbols | Bytes | Parts | Whole, C++ | Whole, Rust | Part p50, C++ | Part p50, Rust | Part p99, C++ | Part p99, Rust |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 176096 | 3 | 61.5 | 56.1 | 19.7 | 19.1 | 52.0 | 108.5 |
+| 10000 | 1760096 | 27 | 855.7 | 599.5 | 19.2 | 18.8 | 104.0 | 35.1 |
+| 100000 | 17600096 | 269 | 9706.2 | 11139.2 | 20.5 | 19.4 | 51.1 | 29.0 |
+
+- **A part takes about 19 µs, whatever the number of symbols**: 372 values of 176 bytes, 52 ns each, a Symbol frame
+  and a message. The same bytes and the same parts in both languages; Rust is 0.4 to 1.1 µs faster at the median of
+  a part. At 1000 symbols a run has 90 parts, and its p99 is the slowest of them.
+- **At once, Rust is slower at 100000 symbols: the growth of its buffer, not the encoding.** The parts add up to
+  5.2 ms (269 × 19.4 µs) of the 11.1. A probe build that reserved 32 MiB before it started took 5.0 ms, and 509 µs at
+  10000 symbols against 590, load 22 after its build: indicative
+  ([2026-12-24-i9-9980HK-snapshot-reserve.txt](../bench/results/2026-12-24-i9-9980HK-snapshot-reserve.txt)). The
+  rest is the buffer that grows from empty to 17.6 MB. C++ grows its buffer too: 4.2 ms over its parts at 100000
+  symbols, 340 µs at 10000, where Rust takes 90. The publisher never encodes a snapshot at once: it encodes a part
+  into the buffer of the subscriber, which keeps its capacity.
+
+Without `snapshot`, the publisher checks an `Option` more at each write, and the subscriber a `bool` more for each
+message. [send.rs](../crates/net/benches/send.rs) (the stage `send`, and the burst) and
+[relay.rs](../crates/net/benches/relay.rs) (`CASE=plain`) measured `main` (`83fca4a`) and the change in turns, the
+order swapped each round, 8 rounds from 12:00, each started at a load under 3. The load rose to 11 by the end: the
+medians are of rounds 1 to 6
+([2026-12-24-i9-9980HK-snapshot-hot.tsv](../bench/results/2026-12-24-i9-9980HK-snapshot-hot.tsv)). Then the same, both
+built with every function aligned to 64 bytes, 8 rounds from 12:32, load 2.0 to 3.0
+([2026-12-24-i9-9980HK-snapshot-hot-a64.tsv](../bench/results/2026-12-24-i9-9980HK-snapshot-hot-a64.tsv)).
+
+| Build | Stage `send`, median ns | Burst, ns per message | Relay round trip, median µs |
+|---|---:|---:|---:|
+| before | 3564 | 41.4 | 22.6 |
+| after | 3650 | 43.4 | 22.4 |
+| before, functions aligned to 64 | 3549 | 42.2 | 22.5 |
+| after, functions aligned to 64 | 3498 | 40.6 | 22.7 |
+
+- **The change costs nothing measurable; where the code lands did.** In the default builds the stage `send` was
+  119 ns longer after at the median of the differences of the rounds (5 rounds of 6), and the burst 1.8 ns (5 of 6).
+  Yet `Stream::encode_flagged`, which encodes each message, has the same instructions in both builds, 16 bytes further
+  modulo 32 after. With every function aligned to 64 bytes (`RUSTFLAGS="-C llvm-args=-align-all-functions=6"`), the
+  stage differs by 16 ns (0.5%, less than a round spreads), and the burst is 2.0 ns faster after (6 rounds of 8).
+- The relay round trip, through a TcpSubscriber that decodes each message, is the same: 0.2 µs less, then 0.35 more.
 ## URI templates
 
 The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:
@@ -1052,6 +1109,7 @@ cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, 
 cargo bench -p nodenative-net --bench announce         # An announcement of the symbols
 cargo bench -p nodenative-net --bench announcing       # Messages during an announcement; CASE=announcing or quiet
 cargo bench -p nodenative-net --bench send             # The stage send and bursts; CASE=tcp-burst-conflate...
+cargo bench -p nodenative-net --bench snapshot         # Snapshots; ROUNDS=30, 50 by default
 cargo bench -p nodenative-http --bench uri_template    # URI templates
 cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2 or h3
 cargo bench -p nodenative --bench engine -- 100000     # Engine: messages; `-- 100000 2 3` pins to CPUs 2, 3

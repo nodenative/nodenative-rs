@@ -1,0 +1,37 @@
+Why Rust encodes 100k symbols at once slower than C++: the growth of the buffer. A probe build of the Rust bench
+(not committed) reserved RESERVE bytes in the new stream before the whole snapshot, outside the timer: "grows" with
+RESERVE=0 (as committed), "reserved" with 32 MiB. The parts don't change. 3 runs in turns, 30 rounds per size,
+2026-12-24 11:53, right after the build of the probe: the load was 22 (its 1-minute average still had the build),
+indicative.
+
+run 1 grows 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           56.1        3           18.9          105.5
+10000           1760096          633.2       27           18.7           37.3
+100000         17600096        11345.1      269           19.2           33.0
+run 1 reserved 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           51.8        3           19.1          104.0
+10000           1760096          508.6       27           18.5           27.3
+100000         17600096         4737.7      269           17.1           36.7
+run 2 grows 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           54.5        3           18.4           71.0
+10000           1760096          589.5       27           15.4           39.8
+100000         17600096        11182.8      269           19.2           32.1
+run 2 reserved 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           51.7        3           19.1          100.4
+10000           1760096          507.2       27           18.5           28.0
+100000         17600096         4976.3      269           18.0           36.0
+run 3 grows 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           54.6        3           18.9           92.5
+10000           1760096          576.6       27           16.3           55.8
+100000         17600096        10960.5      269           19.1           30.1
+run 3 reserved 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           52.0        3           18.9          115.4
+10000           1760096          515.1       27           18.5           30.2
+100000         17600096         5153.1      269           17.4           52.5
+end 11:53  up 7 days, 14:23, 2 users, load averages: 21.96 11.52 7.46

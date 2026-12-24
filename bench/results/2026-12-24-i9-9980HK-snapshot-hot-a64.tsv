@@ -1,0 +1,118 @@
+# The same before and after, both built with every function aligned to 64 bytes
+# (RUSTFLAGS="-C llvm-args=-align-all-functions=6"): Stream::encode_flagged, the same instructions in both default
+# builds, was 16 bytes further modulo 32 after. 8 rounds in turns, started 2026-12-24 12:32, ended 12:52, load 1.95 to 2.99 at the
+# start of the rounds. Before it, a build with -x86-branches-within-32B-boundaries changed nothing in the code (Mach-O):
+# not run.
+build	round	load	bench	columns of the bench
+before	1	2.51	send	tcp: 200000 messages, one every 10 µs	3510	21249	3925	82
+before	1	2.51	send	tcp-burst: 5000000 messages of 1000 symbols	48.08
+before	1	2.51	relay	rust	plain	1	12.4	20.9	103.3
+before	1	2.51	relay	rust	plain	2	12.5	21.5	104.5
+before	1	2.51	relay	rust	plain	3	12.5	21.2	98.7
+before	1	2.51	relay	rust	plain	4	12.5	21.4	98.2
+before	1	2.51	relay	rust	plain	5	12.7	21.0	102.6
+after	1	2.51	send	tcp: 200000 messages, one every 10 µs	3520	20726	3902	39
+after	1	2.51	send	tcp-burst: 5000000 messages of 1000 symbols	39.09
+after	1	2.51	relay	rust	plain	1	12.5	21.8	98.0
+after	1	2.51	relay	rust	plain	2	12.6	21.7	112.8
+after	1	2.51	relay	rust	plain	3	12.6	22.2	82.8
+after	1	2.51	relay	rust	plain	4	12.3	21.3	93.3
+after	1	2.51	relay	rust	plain	5	12.5	21.7	93.5
+after	2	2.99	send	tcp: 200000 messages, one every 10 µs	3464	20810	3879	32
+after	2	2.99	send	tcp-burst: 5000000 messages of 1000 symbols	38.97
+after	2	2.99	relay	rust	plain	1	12.2	21.4	112.6
+after	2	2.99	relay	rust	plain	2	12.6	20.6	90.6
+after	2	2.99	relay	rust	plain	3	12.4	21.8	89.2
+after	2	2.99	relay	rust	plain	4	13.0	21.8	94.4
+after	2	2.99	relay	rust	plain	5	12.3	21.6	78.2
+before	2	2.99	send	tcp: 200000 messages, one every 10 µs	3453	20405	3833	38
+before	2	2.99	send	tcp-burst: 5000000 messages of 1000 symbols	42.34
+before	2	2.99	relay	rust	plain	1	12.4	21.6	94.9
+before	2	2.99	relay	rust	plain	2	12.5	20.8	89.5
+before	2	2.99	relay	rust	plain	3	13.2	21.7	68.5
+before	2	2.99	relay	rust	plain	4	12.3	20.7	98.4
+before	2	2.99	relay	rust	plain	5	13.0	22.5	88.9
+before	3	2.97	send	tcp: 200000 messages, one every 10 µs	3536	23337	4086	53
+before	3	2.97	send	tcp-burst: 5000000 messages of 1000 symbols	42.58
+before	3	2.97	relay	rust	plain	1	12.4	21.7	97.0
+before	3	2.97	relay	rust	plain	2	12.5	21.8	116.6
+before	3	2.97	relay	rust	plain	3	12.7	22.0	91.3
+before	3	2.97	relay	rust	plain	4	13.4	22.1	102.4
+before	3	2.97	relay	rust	plain	5	13.1	22.2	80.7
+after	3	2.97	send	tcp: 200000 messages, one every 10 µs	3558	21192	4021	45
+after	3	2.97	send	tcp-burst: 5000000 messages of 1000 symbols	40.81
+after	3	2.97	relay	rust	plain	1	13.6	23.6	85.1
+after	3	2.97	relay	rust	plain	2	13.4	23.7	82.5
+after	3	2.97	relay	rust	plain	3	13.7	24.5	78.9
+after	3	2.97	relay	rust	plain	4	14.2	25.7	84.9
+after	3	2.97	relay	rust	plain	5	14.0	24.4	78.0
+after	4	2.60	send	tcp: 200000 messages, one every 10 µs	3475	21225	3916	43
+after	4	2.60	send	tcp-burst: 5000000 messages of 1000 symbols	38.86
+after	4	2.60	relay	rust	plain	1	12.9	21.7	96.9
+after	4	2.60	relay	rust	plain	2	12.3	21.4	95.5
+after	4	2.60	relay	rust	plain	3	13.6	22.6	73.5
+after	4	2.60	relay	rust	plain	4	13.3	22.2	91.8
+after	4	2.60	relay	rust	plain	5	13.2	22.9	73.9
+before	4	2.60	send	tcp: 200000 messages, one every 10 µs	3391	19924	3787	40
+before	4	2.60	send	tcp-burst: 5000000 messages of 1000 symbols	41.12
+before	4	2.60	relay	rust	plain	1	13.4	23.1	68.2
+before	4	2.60	relay	rust	plain	2	13.1	22.7	70.2
+before	4	2.60	relay	rust	plain	3	13.7	23.6	72.7
+before	4	2.60	relay	rust	plain	4	12.8	22.7	68.0
+before	4	2.60	relay	rust	plain	5	12.6	23.0	70.8
+before	5	2.88	send	tcp: 200000 messages, one every 10 µs	3561	13755	3843	60
+before	5	2.88	send	tcp-burst: 5000000 messages of 1000 symbols	41.00
+before	5	2.88	relay	rust	plain	1	13.0	22.9	72.3
+before	5	2.88	relay	rust	plain	2	13.0	22.7	73.0
+before	5	2.88	relay	rust	plain	3	12.8	24.2	77.5
+before	5	2.88	relay	rust	plain	4	13.6	22.8	70.3
+before	5	2.88	relay	rust	plain	5	13.2	23.6	71.7
+after	5	2.88	send	tcp: 200000 messages, one every 10 µs	3635	8893	3845	18
+after	5	2.88	send	tcp-burst: 5000000 messages of 1000 symbols	40.47
+after	5	2.88	relay	rust	plain	1	13.2	23.7	68.9
+after	5	2.88	relay	rust	plain	2	14.2	22.8	65.3
+after	5	2.88	relay	rust	plain	3	14.3	23.6	71.4
+after	5	2.88	relay	rust	plain	4	14.4	24.9	82.0
+after	5	2.88	relay	rust	plain	5	14.3	24.2	74.0
+after	6	1.95	send	tcp: 200000 messages, one every 10 µs	3460	21424	3901	62
+after	6	1.95	send	tcp-burst: 5000000 messages of 1000 symbols	42.57
+after	6	1.95	relay	rust	plain	1	12.7	23.4	113.7
+after	6	1.95	relay	rust	plain	2	12.7	22.5	113.5
+after	6	1.95	relay	rust	plain	3	12.6	23.0	90.2
+after	6	1.95	relay	rust	plain	4	12.5	23.3	98.8
+after	6	1.95	relay	rust	plain	5	12.6	22.8	92.8
+before	6	1.95	send	tcp: 200000 messages, one every 10 µs	3561	23590	4095	110
+before	6	1.95	send	tcp-burst: 5000000 messages of 1000 symbols	41.98
+before	6	1.95	relay	rust	plain	1	13.7	23.7	79.0
+before	6	1.95	relay	rust	plain	2	12.7	23.7	76.1
+before	6	1.95	relay	rust	plain	3	13.1	23.2	68.8
+before	6	1.95	relay	rust	plain	4	13.6	23.1	67.1
+before	6	1.95	relay	rust	plain	5	12.7	22.7	80.1
+before	7	2.35	send	tcp: 200000 messages, one every 10 µs	3625	20190	3985	26
+before	7	2.35	send	tcp-burst: 5000000 messages of 1000 symbols	41.65
+before	7	2.35	relay	rust	plain	1	13.6	24.0	73.3
+before	7	2.35	relay	rust	plain	2	13.2	22.4	70.3
+before	7	2.35	relay	rust	plain	3	13.2	23.3	68.7
+before	7	2.35	relay	rust	plain	4	14.6	42.3	13607.1
+after	7	2.35	send	tcp: 200000 messages, one every 10 µs	10305	38057543	1288784	66712
+after	7	2.35	send	tcp-burst: 5000000 messages of 1000 symbols	594.67
+after	7	2.35	relay	rust	plain	1	28.0	49.1	468.1
+after	7	2.35	relay	rust	plain	2	26.8	43.1	163.6
+after	7	2.35	relay	rust	plain	3	28.0	44.6	342.8
+after	7	2.35	relay	rust	plain	4	26.8	38.7	127.2
+after	7	2.35	relay	rust	plain	5	24.7	33.9	102.8
+after	8	2.87	send	tcp: 200000 messages, one every 10 µs	3360	20893	3837	52
+after	8	2.87	send	tcp-burst: 5000000 messages of 1000 symbols	40.84
+after	8	2.87	relay	rust	plain	1	12.7	21.8	103.8
+after	8	2.87	relay	rust	plain	2	14.3	22.2	98.3
+after	8	2.87	relay	rust	plain	3	14.4	22.8	101.6
+after	8	2.87	relay	rust	plain	4	14.5	22.3	91.9
+after	8	2.87	relay	rust	plain	5	14.8	23.8	92.0
+before	8	2.87	send	tcp: 200000 messages, one every 10 µs	3788	24347	4518	75
+before	8	2.87	send	tcp-burst: 5000000 messages of 1000 symbols	46.35
+before	8	2.87	relay	rust	plain	1	13.1	22.3	97.3
+before	8	2.87	relay	rust	plain	2	13.5	22.1	92.6
+before	8	2.87	relay	rust	plain	3	12.7	22.0	100.3
+before	8	2.87	relay	rust	plain	4	12.6	21.2	115.2
+before	8	2.87	relay	rust	plain	5	12.8	23.9	101.0
+# end load { 3.73 7.95 9.80 }

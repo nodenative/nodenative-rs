@@ -73,7 +73,7 @@ impl Node for UdpSubscriber {
         let info = ctx.info().clone();
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
-        refuse_later(&params, &["recover", "quic", "reconnect"])?;
+        refuse_later(&params, &["recover", "snapshot", "quic", "reconnect"])?;
         let address = address(&params, "address")?;
         let Params { .. } = params.to()?;
         let interface = interface(&params)?;

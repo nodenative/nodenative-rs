@@ -14,6 +14,8 @@ use crate::wire;
 const BATCH: usize = 256;
 /// Symbols from `SLOTS - 1` on have no latest value kept: their messages go as usual
 const SLOTS: u64 = 1 << 24;
+/// Bytes of a part of a snapshot: about 20 µs of the publisher's thread in C++, which the other subscribers wait
+pub(crate) const PART: usize = 64 << 10;
 
 /// The reader of a publisher's ring, which numbers the messages 1, 2, 3...
 pub(crate) struct Feed {
@@ -65,6 +67,11 @@ impl Feed {
             let message = &messages[frame.kind as usize];
             each(Taken { kind: frame.kind, message, symbol, record, sequence: *sequence }, buffer);
         })
+    }
+
+    /// What the frames of its messages need, with the symbols of `table`
+    pub(crate) fn names<'a>(&'a mut self, table: Option<&'a SymbolStore>) -> Names<'a> {
+        Names { messages: &self.messages, table, buffer: &mut self.symbol }
     }
 
     /// With `latency`: the messages taken since the last call are in the sockets now
@@ -235,8 +242,8 @@ impl Key {
     }
 }
 
-/// The latest message of each name and symbol, for the subscribers that fall behind (TCP `conflate`). One copy of each,
-/// on the publisher's thread.
+/// The latest message of each name and symbol, for the subscribers that fall behind (TCP `conflate`) or ask for them
+/// (`snapshot`). One copy of each, on the publisher's thread.
 pub(crate) struct Latest {
     /// By kind, then slot
     values: Vec<Vec<Value>>,
@@ -279,29 +286,92 @@ impl Latest {
         &self,
         stream: &mut Stream,
         keys: impl Iterator<Item = Key>,
-        messages: &[RingMessage],
-        table: Option<&SymbolStore>,
-        buffer: &mut Vec<u64>,
+        names: &mut Names<'_>,
         last_sequence: u64,
     ) -> usize {
         let mut count = 0;
         for key in keys {
-            let Some(value) = self.values[key.kind as usize].get(key.slot as usize) else { continue };
-            if value.sequence == 0 {
-                continue;
+            if let Some(value) = self.values[key.kind as usize].get(key.slot as usize) {
+                count += usize::from(value.encode(stream, key, names));
             }
-            let taken = Taken {
-                kind: key.kind,
-                message: &messages[key.kind as usize],
-                symbol: key.symbol(),
-                record: &value.record,
-                sequence: value.sequence,
-            };
-            stream.encode_flagged(&taken, table, buffer, wire::CONFLATED);
-            count += 1;
         }
         wire::append_heartbeat(&mut stream.out, last_sequence, wire::CONFLATED);
         count
+    }
+
+    /// Appends the next part of a snapshot: the latest values of the next keys, until the stream grew by `part` bytes
+    /// or more. After the last one, a Heartbeat with the flag [`CONFLATED`](wire::CONFLATED) and the sequence of the
+    /// start of the snapshot: a message lost after it is a gap after it. Returns whether the snapshot ended.
+    pub(crate) fn encode_part(
+        &self,
+        stream: &mut Stream,
+        snapshot: &mut Snapshot,
+        part: usize,
+        names: &mut Names<'_>,
+    ) -> bool {
+        let start = stream.out.len();
+        while let Some(slots) = self.values.get(snapshot.kind) {
+            while let Some(value) = slots.get(snapshot.slot) {
+                if stream.out.len() - start >= part {
+                    snapshot.bytes += stream.out.len() - start;
+                    return false;
+                }
+                let key = Key { kind: snapshot.kind as u32, slot: snapshot.slot as u32 };
+                snapshot.values += usize::from(value.encode(stream, key, names));
+                snapshot.slot += 1;
+            }
+            snapshot.kind += 1;
+            snapshot.slot = 0;
+        }
+        wire::append_heartbeat(&mut stream.out, snapshot.up_to, wire::CONFLATED);
+        snapshot.bytes += stream.out.len() - start;
+        true
+    }
+}
+
+impl Value {
+    /// Appends it, with the flag [`CONFLATED`](wire::CONFLATED) and the sequence it had. Returns whether there was one.
+    fn encode(&self, stream: &mut Stream, key: Key, names: &mut Names<'_>) -> bool {
+        if self.sequence == 0 {
+            return false;
+        }
+        let taken = Taken {
+            kind: key.kind,
+            message: &names.messages[key.kind as usize],
+            symbol: key.symbol(),
+            record: &self.record,
+            sequence: self.sequence,
+        };
+        stream.encode_flagged(&taken, names.table, names.buffer, wire::CONFLATED);
+        true
+    }
+}
+
+/// What the frames of a message need besides it: the names of the ring, the table of the symbols, and a buffer for a
+/// symbol's record
+pub(crate) struct Names<'a> {
+    pub(crate) messages: &'a [RingMessage],
+    pub(crate) table: Option<&'a SymbolStore>,
+    pub(crate) buffer: &'a mut Vec<u64>,
+}
+
+/// A snapshot that goes on: the latest value of every name and symbol, sent in parts
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    /// The next key
+    kind: usize,
+    slot: usize,
+    /// The sequence when it started: its values are at least that recent
+    pub(crate) up_to: u64,
+    /// Bytes, and latest values, appended so far
+    pub(crate) bytes: usize,
+    pub(crate) values: usize,
+}
+
+impl Snapshot {
+    /// A snapshot from the first key, of the values up to the message `sequence`
+    pub(crate) fn new(sequence: u64) -> Self {
+        Self { kind: 0, slot: 0, up_to: sequence, bytes: 0, values: 0 }
     }
 }
 
