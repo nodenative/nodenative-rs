@@ -1,5 +1,6 @@
 //! The frames that the network nodes send and read, the same as the C++ nodenative's (`Wire.hpp`): records as they are
-//! in memory, little endian, with a header. A TCP connection is a stream of frames; a UDP datagram holds whole frames.
+//! in memory, little endian, with a header. A TCP connection is a stream of frames; a UDP datagram holds whole frames,
+//! or a Part of a larger one.
 //!
 //! Every frame starts with a [`Header`] and is a multiple of 8 bytes, so the records in it stay aligned to 8 when frames
 //! follow each other in an aligned buffer. The publisher numbers its Message frames 1, 2, 3...: the same sequence for
@@ -13,6 +14,7 @@
 //! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
 //! | Heartbeat | the sequence of the last Message, sent when there is nothing else to send |
 //! | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values. Only a header. |
+//! | Part | a piece of a frame larger than a datagram (`maxDatagram`), alone in its datagram: the pieces of a frame go one after the other, and the subscriber handles the frame once it has all of them. A piece lost loses the frame. |
 //!
 //! A Message with the flag [`CONFLATED`] is the latest message of its name and symbol, with the sequence it had: its
 //! sequence is not checked for gaps. A Heartbeat with the flag ends such a run. The answer to a Snapshot is such a run,
@@ -46,6 +48,7 @@ pub enum Kind {
     Message = 4,
     Heartbeat = 5,
     Snapshot = 6,
+    Part = 7,
 }
 
 impl Kind {
@@ -57,6 +60,7 @@ impl Kind {
             4 => Self::Message,
             5 => Self::Heartbeat,
             6 => Self::Snapshot,
+            7 => Self::Part,
             _ => return None,
         })
     }
@@ -140,6 +144,18 @@ pub struct Heartbeat {
     pub last_sequence: u64,
 }
 
+/// The body of a Part frame, before the bytes of its piece
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Part {
+    /// The publisher's number of the frame in parts: 1, 2, 3...
+    pub id: u64,
+    /// Bytes of the whole frame
+    pub total: u32,
+    /// Of this piece in the frame, a multiple of 8; its bytes follow, up to the end of the Part
+    pub offset: u32,
+}
+
 const _: () = assert!(
     size_of::<Header>() == 16
         && size_of::<Hello>() == 24
@@ -147,7 +163,11 @@ const _: () = assert!(
         && size_of::<Symbol>() == 32
         && size_of::<Message>() == 16
         && size_of::<Heartbeat>() == 8
+        && size_of::<Part>() == 16
 );
+
+/// What a Part frame takes besides the piece: its header and its [`Part`]
+pub const PART_OVERHEAD: usize = HEADER + size_of::<Part>();
 
 const HEADER: usize = size_of::<Header>();
 
@@ -244,6 +264,18 @@ pub fn append_heartbeat(out: &mut Vec<u8>, last_sequence: u64, flags: u16) {
 /// A Snapshot frame: a subscriber asks for the latest values
 pub fn append_snapshot(out: &mut Vec<u8>) {
     append(out, Kind::Snapshot, 0, 0, &[]);
+}
+
+/// A piece of the frame `whole`: its bytes from `offset`, as many as fit in a Part frame of at most `part_size` bytes,
+/// so that the next piece starts at a multiple of 8. Returns how many went. `whole` is a frame, a multiple of 8 bytes;
+/// `part_size` is at least [`PART_OVERHEAD`] + 8.
+pub fn append_part(out: &mut Vec<u8>, id: u64, whole: &[u8], offset: u32, part_size: usize) -> u32 {
+    let room = (part_size - PART_OVERHEAD) & !7;
+    let start = offset as usize;
+    let count = room.min(whole.len() - start);
+    let part = Part { id, total: whole.len() as u32, offset };
+    append(out, Kind::Part, 0, 0, &[bytemuck::bytes_of(&part), &whole[start..start + count]]);
+    count as u32
 }
 
 // Reading
@@ -395,4 +427,37 @@ impl<'a> Frame<'a> {
     pub fn heartbeat(&self) -> Result<Heartbeat, WireError> {
         Ok(self.split::<Heartbeat>("Heartbeat")?.0)
     }
+
+    /// A piece of a frame: inside a frame from 16 bytes to [`MAX_FRAME_SIZE`], a multiple of 8, from a multiple of 8,
+    /// with at least a byte
+    pub fn part(&self) -> Result<PartView<'a>, WireError> {
+        let (part, rest) = self.split::<Part>("Part")?;
+        let Part { total, offset, .. } = part;
+        if total < HEADER as u32
+            || !total.is_multiple_of(8)
+            || total > MAX_FRAME_SIZE
+            || !offset.is_multiple_of(8)
+            || offset >= total
+        {
+            return Err(WireError(format!(
+                "Part frame of a frame of {total} bytes at {offset}: a frame from 16 bytes to 64 MiB, a multiple of \
+                 8, and a piece inside it from a multiple of 8"
+            )));
+        }
+        // The padding of the last piece is not in the frame: its bytes end at total
+        let count = rest.len().min((total - offset) as usize);
+        if count == 0 {
+            return Err(WireError("Part frame without bytes".into()));
+        }
+        Ok(PartView { part, bytes: &rest[..count] })
+    }
+}
+
+/// A Part frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartView<'a> {
+    /// Which frame, its size, and where the piece starts in it
+    pub part: Part,
+    /// The piece: the bytes of the frame from `part.offset`
+    pub bytes: &'a [u8],
 }

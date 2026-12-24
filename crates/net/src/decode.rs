@@ -91,6 +91,23 @@ pub(crate) struct Source {
     /// With `track_keys`: by the publisher's number of a name, then its symbol's index + 1 (0 without symbol), the
     /// sequence of the last message published
     last: Vec<Vec<u64>>,
+    /// The frame that comes in Part frames
+    part: Assembly,
+}
+
+/// A frame larger than a datagram, put together from its Part frames
+#[derive(Default)]
+struct Assembly {
+    /// The publisher's number of the frame
+    id: u64,
+    /// Bytes of the frame
+    total: u32,
+    /// Bytes put together so far
+    filled: u32,
+    /// A piece was lost: the next pieces of the frame are not read
+    done: bool,
+    /// Aligned to 8, as the records in it
+    data: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -266,8 +283,57 @@ impl Decoder {
             wire::Kind::Snapshot => {
                 return Err(WireError("a Snapshot frame, which only subscribers send".into()));
             }
+            wire::Kind::Part => self.handle_part(source, frame, origin)?,
         }
         Ok(())
+    }
+
+    /// A piece of a frame larger than a datagram: put together with the pieces before it, and the frame handled once
+    /// all of them came, in order. A piece lost or out of order loses the frame; the pieces of the next frame start
+    /// another one.
+    fn handle_part(&self, source: &mut Source, frame: Frame<'_>, origin: Origin) -> Result<(), WireError> {
+        let view = frame.part()?;
+        let wire::Part { id, total, offset } = view.part;
+        let part = &mut source.part;
+        if id != part.id {
+            // The next frame in parts: the one before is given up if it didn't end
+            *part = Assembly { id, total, filled: 0, done: false, data: std::mem::take(&mut part.data) };
+            let words = total as usize / 8;
+            if part.data.len() < words {
+                part.data = vec![0; words];
+            }
+        } else if total != part.total {
+            return Err(WireError(format!("Part frames of one frame with sizes {} and {total}", part.total)));
+        }
+        if part.done {
+            return Ok(());
+        }
+        if offset != part.filled {
+            part.done = true; // a piece lost or out of order: the frame is lost (a Message: the next one shows the gap)
+            return Ok(());
+        }
+        let at = offset as usize;
+        bytemuck::cast_slice_mut::<u64, u8>(&mut part.data)[at..at + view.bytes.len()]
+            .copy_from_slice(view.bytes);
+        part.filled += view.bytes.len() as u32;
+        if part.filled < total {
+            return Ok(()); // once all came, no piece is at `filled`: a piece is inside its frame
+        }
+        // The frame's own Hello may start the source again: its bytes are taken out until it is handled
+        let whole = std::mem::take(&mut part.data);
+        let bytes = &bytemuck::cast_slice::<u64, u8>(&whole)[..total as usize];
+        let header: wire::Header = bytemuck::pod_read_unaligned(&bytes[..size_of::<wire::Header>()]);
+        let result = if header.size != total || header.kind == wire::Kind::Part as u16 {
+            Err(WireError(format!("Part frames of {total} bytes that don't make one frame")))
+        } else {
+            // All of the frame is there: never `None`
+            wire::read_frame(bytes, &mut 0)
+                .and_then(|inner| inner.map_or(Ok(()), |inner| self.handle(source, inner, origin)))
+        };
+        if source.part.data.is_empty() {
+            source.part.data = whole;
+        }
+        result
     }
 
     /// The ID in our table of a symbol of the publisher, added if it is not there; `UNDEFINED` for one of another type,
@@ -434,5 +500,128 @@ impl fmt::Display for Decoder {
             Some(table) => write!(f, "; symbols {}", table.info().name),
             None => f.write_str("; symbols as they are"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A decoder of no message name, for the frames that publish nothing
+    fn decoder() -> Decoder {
+        Decoder {
+            kind: "udp subscriber",
+            name: "in".into(),
+            symbols: None,
+            names: Vec::new(),
+            latency: None,
+            read_ticks: Cell::new(0),
+            locals: RefCell::default(),
+            received: Cell::new(0),
+            dropped: Cell::new(0),
+            gaps: Cell::new(0),
+            conflated: Cell::new(0),
+            track_keys: false,
+        }
+    }
+
+    fn hello(session: u64, publisher: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        wire::append_hello(&mut out, session, publisher, 0);
+        out
+    }
+
+    /// The Part frames of `whole` numbered `id`, of 48 bytes: 16 bytes of it in each
+    fn parts(whole: &[u8], id: u64) -> Vec<Vec<u8>> {
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        while (offset as usize) < whole.len() {
+            let mut part = Vec::new();
+            offset += wire::append_part(&mut part, id, whole, offset, 48);
+            parts.push(part);
+        }
+        parts
+    }
+
+    fn handle(decoder: &Decoder, source: &mut Source, frame: &[u8]) -> Result<(), String> {
+        let frame = wire::read_frame(frame, &mut 0).unwrap().unwrap();
+        decoder.handle(source, frame, Origin::Live).map_err(|e| e.0)
+    }
+
+    /// The pieces of a frame make it once all came in order; one lost or out of order loses it
+    #[test]
+    fn a_frame_in_parts() {
+        let decoder = decoder();
+        let mut source = Source::default();
+        let mut handle =
+            |frame: &[u8]| handle(&decoder, &mut source, frame).map(|()| source.publisher.clone());
+        let first = parts(&hello(7, "the first"), 1); // 56 bytes: the last piece has 8
+        assert_eq!(first.len(), 4);
+        for piece in &first[..3] {
+            assert_eq!(handle(piece).unwrap(), "");
+        }
+        assert_eq!(handle(&first[3]).unwrap(), "the first");
+        assert_eq!(handle(&first[3]).unwrap(), "the first", "a piece again: not read");
+
+        let second = parts(&hello(8, "second"), 2);
+        handle(&second[0]).unwrap();
+        handle(&second[2]).unwrap(); // the second piece lost
+        handle(&second[1]).unwrap(); // too late
+        assert_eq!(handle(&second[2]).unwrap(), "the first", "lost, even when its pieces come again");
+        let third = parts(&hello(9, "third"), 3);
+        handle(&third[1]).unwrap(); // out of order
+        handle(&third[0]).unwrap();
+        assert_eq!(handle(&third[2]).unwrap(), "the first");
+
+        let fourth = parts(&hello(10, "fourth"), 4);
+        handle(&first[0]).unwrap(); // a piece of a frame before: starts it again, alone
+        for part in &fourth {
+            handle(part).unwrap();
+        }
+        assert_eq!(source.publisher, "fourth");
+        assert_eq!(source.part.data.len(), 7, "the Hello started the source again, and kept the buffer");
+    }
+
+    #[test]
+    fn wrong_parts() {
+        let decoder = decoder();
+        let mut source = Source::default();
+        let mut handle = |frame: &[u8]| handle(&decoder, &mut source, frame);
+        let whole = hello(7, "first");
+        let pieces = parts(&whole, 1);
+        handle(&pieces[0]).unwrap();
+        let mut other = pieces[1].clone();
+        other[24..28].copy_from_slice(&56u32.to_le_bytes());
+        assert_eq!(handle(&other).unwrap_err(), "Part frames of one frame with sizes 48 and 56");
+        let mut empty = pieces[1][..32].to_vec();
+        empty[..4].copy_from_slice(&32u32.to_le_bytes());
+        assert_eq!(handle(&empty).unwrap_err(), "Part frame without bytes", "the Part's own errors");
+
+        // Parts that make a Part, or not one frame of their size, or a frame that is wrong
+        let mut nested = Vec::new();
+        wire::append_part(&mut nested, 9, &pieces[0], 0, 4096);
+        let mut longer = whole.clone();
+        longer[..4].copy_from_slice(&56u32.to_le_bytes());
+        let mut shorter = whole.clone();
+        shorter[..4].copy_from_slice(&40u32.to_le_bytes());
+        let mut unknown = whole.clone();
+        unknown[4..6].copy_from_slice(&9u16.to_le_bytes());
+        let cases = [
+            (nested, "Part frames of 80 bytes that don't make one frame"),
+            (longer, "Part frames of 48 bytes that don't make one frame"),
+            (shorter, "Part frames of 48 bytes that don't make one frame"),
+            (unknown, "a frame of unknown kind 9"),
+        ];
+        for (id, (frame, error)) in (2..).zip(cases) {
+            let pieces = parts(&frame, id);
+            for piece in &pieces[..pieces.len() - 1] {
+                handle(piece).unwrap();
+            }
+            assert_eq!(handle(pieces.last().unwrap()).unwrap_err(), error);
+        }
+        for piece in parts(&whole, 20) {
+            handle(&piece).unwrap();
+        }
+        assert_eq!(source.publisher, "first", "the next frame is read");
     }
 }

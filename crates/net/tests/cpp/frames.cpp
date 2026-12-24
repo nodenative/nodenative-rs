@@ -62,5 +62,12 @@ int main() {
   out.clear();
   wire::appendSnapshot(out);
   print("snapshot", out);
+
+  // The message from its byte 16, in a Part of at most 48 bytes: 16 bytes of it
+  std::string whole;
+  wire::appendMessage(whole, 1000, 3, 12, record, 24, wire::Conflated);
+  out.clear();
+  wire::appendPart(out, 5, std::as_bytes(std::span(whole)), 16, 48);
+  print("part", out);
   return 0;
 }

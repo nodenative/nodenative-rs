@@ -57,7 +57,7 @@ struct Params {
 /// It checks what a `TcpSubscriber` checks, for each publisher that sends to it: a publisher is the address its
 /// datagrams come from. A message whose Name or Symbol didn't come yet is dropped: they come again with the next
 /// announcement of the publisher. `gaps()` counts the messages lost; a datagram that doesn't hold whole and valid
-/// frames is counted by `invalid_datagrams()`.
+/// frames is counted by `invalid_datagrams()`. A frame in Part frames is read once all its pieces came, in order.
 ///
 /// With `recover`, after a gap it connects to the `recovery` of the publisher, at the address of its datagrams and the
 /// port of its Hello, and gets the latest message of each name and symbol. Live messages keep coming meanwhile: a
