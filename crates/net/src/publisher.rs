@@ -20,7 +20,7 @@ use tracing::{info, warn};
 use crate::params::{
     address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
-use crate::stream::{Feed, Stream};
+use crate::stream::{Changes, Feed, Latest, Stream};
 use crate::{tls, wire};
 
 /// How often new and closed connections are checked
@@ -51,6 +51,10 @@ struct Params {
     heartbeat: Duration,
     #[serde(default = "default_max_client_buffer")]
     max_client_buffer: usize,
+    #[serde(default)]
+    conflate: bool,
+    #[serde(default = "default_conflate_after")]
+    conflate_after: usize,
 }
 
 fn default_capacity() -> usize {
@@ -59,6 +63,10 @@ fn default_capacity() -> usize {
 
 fn default_max_client_buffer() -> usize {
     64 << 20
+}
+
+fn default_conflate_after() -> usize {
+    1 << 20
 }
 
 fn five_seconds() -> Duration {
@@ -80,12 +88,19 @@ fn five_seconds() -> Duration {
 /// With `tls`, it speaks TLS with each subscriber: nothing goes before the handshake, and a subscriber without one
 /// after `handshakeTimeout` is disconnected. With its `clientCa`, a subscriber needs a certificate that one of these
 /// authorities signed. `refused_clients()` counts the failed handshakes.
+///
+/// With `conflate`, it keeps the latest message of each name and symbol. A subscriber that `conflateAfter` bytes wait
+/// for gets no more messages: the publisher notes which names and symbols changed. Once the subscriber has taken all
+/// but a quarter of `conflateAfter`, it gets the latest message of each, with the flag
+/// [`CONFLATED`](crate::wire::CONFLATED), then every message again. `conflations()` counts the times.
 pub struct TcpPublisher {
     name: String,
     address: SocketAddr,
     symbols: Option<Arc<SymbolStore>>,
     heartbeat: Duration,
     max_client_buffer: usize,
+    /// With `conflate`: `conflateAfter`
+    conflate_after: Option<usize>,
     tls: Option<Arc<ServerConfig>>,
     handshake_timeout: Duration,
     ring: NodeRing,
@@ -96,10 +111,13 @@ pub struct TcpPublisher {
     clients: Cell<usize>,
     slow_clients: Cell<u64>,
     refused_clients: Cell<u64>,
+    conflations: Cell<u64>,
 }
 
 struct Running {
     feed: Feed,
+    /// With `conflate`
+    latest: Option<Latest>,
     listener: TcpListener,
     clients: Vec<Client>,
     session: u64,
@@ -117,6 +135,9 @@ struct Client {
     /// With `tls`: until its handshake ends, `out` waits
     tls: Option<Box<ServerConnection>>,
     accepted: Instant,
+    /// `conflateAfter` bytes behind: gets the latest values of `changes` when it catches up
+    conflating: bool,
+    changes: Changes,
 }
 
 impl Node for TcpPublisher {
@@ -124,12 +145,26 @@ impl Node for TcpPublisher {
         let info = ctx.info().clone();
         require_thread(&info, "sends from a thread of its own, not one that publishes its messages")?;
         let params = params(&info);
-        refuse_later(
-            &params,
-            &["conflate", "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval", "sendBuffer"],
-        )?;
+        refuse_later(&params, &["fullDisruptorReport", "fullDisruptorInterval", "sendBuffer"])?;
         let address = address(&params, "listen")?;
-        let Params { capacity, heartbeat, max_client_buffer, handshake_timeout, .. } = params.to()?;
+        let Params {
+            capacity,
+            heartbeat,
+            max_client_buffer,
+            handshake_timeout,
+            conflate,
+            conflate_after,
+            ..
+        } = params.to()?;
+        if conflate && conflate_after >= max_client_buffer {
+            let value = params.get("conflateAfter").or(params.get("conflate")).unwrap_or(&params);
+            return Err(value
+                .error(format!(
+                    "conflateAfter ({conflate_after} bytes) must be below maxClientBuffer ({max_client_buffer}): \
+                     the subscriber would be disconnected first"
+                ))
+                .into());
+        }
         let tls = params.get("tls").map(tls::server_config).transpose()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
@@ -146,6 +181,7 @@ impl Node for TcpPublisher {
             symbols,
             heartbeat,
             max_client_buffer,
+            conflate_after: conflate.then_some(conflate_after),
             tls,
             handshake_timeout,
             ring,
@@ -156,6 +192,7 @@ impl Node for TcpPublisher {
             clients: Cell::new(0),
             slow_clients: Cell::new(0),
             refused_clients: Cell::new(0),
+            conflations: Cell::new(0),
         })
     }
 
@@ -167,6 +204,7 @@ impl Node for TcpPublisher {
         self.port.set(listener.local_addr()?.port());
         let now = Instant::now();
         *self.running.borrow_mut() = Some(Running {
+            latest: self.conflate_after.map(|_| Latest::new(feed.messages.len())),
             feed,
             listener,
             clients: Vec::new(),
@@ -216,17 +254,27 @@ impl TcpPublisher {
         self.refused_clients.get()
     }
 
+    /// With `conflate`: times a subscriber fell `conflateAfter` bytes behind, and got the latest values instead of every
+    /// message
+    pub fn conflations(&self) -> u64 {
+        self.conflations.get()
+    }
+
     /// One turn of its thread: the messages of the ring into the buffers of the subscribers, the buffers into the
     /// sockets. Then the clock: every millisecond the new and closed connections, and a heartbeat when nothing was sent
     /// for `heartbeat`. What they add goes at the next step, which comes at once: the step is busy.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
-        let Running { feed, clients, .. } = &mut *running;
+        let Running { feed, clients, latest, .. } = &mut *running;
         let symbols = self.symbols.as_deref();
         let taken = feed.take(|taken, buffer| {
+            let key = latest.as_mut().and_then(|latest| latest.store(&taken));
             for client in clients.iter_mut() {
-                client.frames.encode(&taken, symbols, buffer);
+                match key {
+                    Some(key) if client.conflating => client.changes.mark(key),
+                    _ => client.frames.encode(&taken, symbols, buffer),
+                }
             }
         });
         self.sent.set(self.sent.get() + taken as u64);
@@ -244,7 +292,8 @@ impl TcpPublisher {
             busy |= self.check_closed(running);
             busy |= self.check_handshakes(running, now);
             if now.duration_since(running.last_send) >= self.heartbeat {
-                for client in &mut running.clients {
+                for client in running.clients.iter_mut().filter(|client| !client.conflating) {
+                    // Not to one that conflates: it would count the messages it skips as lost
                     wire::append_heartbeat(&mut client.frames.out, running.feed.sequence, 0);
                 }
                 running.last_send = now;
@@ -254,15 +303,20 @@ impl TcpPublisher {
         busy
     }
 
-    /// Writes what waits for each subscriber, as much as its socket takes. Returns whether it sent anything.
+    /// Writes what waits for each subscriber, as much as its socket takes; with `conflate`, starts or ends its
+    /// conflation. Returns whether it sent or appended anything.
     fn flush(&self, running: &mut Running) -> bool {
+        let Running { feed, latest, clients, .. } = running;
         let mut sent = false;
         let mut at = 0;
-        while at < running.clients.len() {
-            let client = &mut running.clients[at];
+        while at < clients.len() {
+            let client = &mut clients[at];
             let error = match client.handshake(&self.name).and_then(|()| client.write()) {
                 Ok(count) => {
                     sent |= count != 0;
+                    if let (Some(latest), Some(after)) = (latest.as_ref(), self.conflate_after) {
+                        sent |= self.conflate(client, feed, latest, after);
+                    }
                     let pending = client.frames.out.len() - client.sent;
                     if pending > self.max_client_buffer {
                         self.slow_clients.set(self.slow_clients.get() + 1);
@@ -274,11 +328,45 @@ impl TcpPublisher {
                 Err(e) => Some(self.failure(client, &e)),
             };
             match error {
-                Some(why) => self.drop_client(running, at, &why),
+                Some(why) => self.drop_client(clients, at, &why),
                 None => at += 1,
             }
         }
         sent
+    }
+
+    /// A subscriber `after` bytes behind starts to conflate: it gets no more messages of the names and symbols kept,
+    /// which are noted instead. Once all but a quarter of `after` wait, it gets their latest values, then every message
+    /// again. Returns whether it appended them.
+    fn conflate(&self, client: &mut Client, feed: &mut Feed, latest: &Latest, after: usize) -> bool {
+        let pending = client.frames.out.len() - client.sent;
+        if !client.conflating {
+            if pending > after {
+                client.conflating = true;
+                self.conflations.set(self.conflations.get() + 1);
+                info!(
+                    "tcp publisher {}: subscriber {} is {pending} bytes behind: it gets the latest values when it \
+                     catches up",
+                    self.name, client.peer
+                );
+            }
+            return false;
+        }
+        if pending > after / 4 {
+            return false;
+        }
+        let symbols = self.symbols.as_deref();
+        let Feed { messages, sequence, symbol: buffer, .. } = feed;
+        let keys = client.changes.drain();
+        let count = latest.encode(&mut client.frames, keys, messages, symbols, buffer, *sequence);
+        info!(
+            "tcp publisher {}: subscriber {} caught up: {count} latest values, then from message {}",
+            self.name,
+            client.peer,
+            *sequence + 1
+        );
+        client.conflating = false;
+        true
     }
 
     fn accept(&self, running: &mut Running) -> bool {
@@ -317,6 +405,8 @@ impl TcpPublisher {
                 sent: 0,
                 tls,
                 accepted: Instant::now(),
+                conflating: false,
+                changes: Changes::default(),
             });
             self.clients.set(running.clients.len());
         }
@@ -330,12 +420,12 @@ impl TcpPublisher {
             let client = &mut running.clients[at];
             match client.read() {
                 Ok(true) => {
-                    self.drop_client(running, at, "closed by the subscriber");
+                    self.drop_client(&mut running.clients, at, "closed by the subscriber");
                     any = true;
                 }
                 Err(e) => {
                     let why = self.failure(client, &e);
-                    self.drop_client(running, at, &why);
+                    self.drop_client(&mut running.clients, at, &why);
                     any = true;
                 }
                 Ok(false) => at += 1,
@@ -353,7 +443,7 @@ impl TcpPublisher {
             if client.handshaking() && now.duration_since(client.accepted) > self.handshake_timeout {
                 self.refused_clients.set(self.refused_clients.get() + 1);
                 let why = format!("no TLS handshake in {}", format_nanos(self.handshake_timeout.as_nanos()));
-                self.drop_client(running, at, &why);
+                self.drop_client(&mut running.clients, at, &why);
                 any = true;
             } else {
                 at += 1;
@@ -372,10 +462,10 @@ impl TcpPublisher {
         }
     }
 
-    fn drop_client(&self, running: &mut Running, at: usize, why: &str) {
-        let client = running.clients.remove(at);
+    fn drop_client(&self, clients: &mut Vec<Client>, at: usize, why: &str) {
+        let client = clients.remove(at);
         warn!("tcp publisher {}: subscriber {} disconnected: {why}", self.name, client.peer);
-        self.clients.set(running.clients.len());
+        self.clients.set(clients.len());
     }
 }
 

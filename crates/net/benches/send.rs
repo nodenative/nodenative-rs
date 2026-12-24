@@ -7,8 +7,14 @@
 //! CASE=udp cargo bench -p nodenative-net --bench send
 //! ```
 //!
-//! Cases: `udp` (a UdpPublisher), `tcp` (a TcpPublisher and one subscriber). Prints the median, the 99th percentile
-//! and the mean, in ns, and the measures above the 65 µs of the buckets.
+//! Cases: `udp` (a UdpPublisher), `tcp` (a TcpPublisher and one subscriber), `tcp-conflate` (the same with
+//! `conflate: true`: it keeps the latest message of each name and symbol). Prints the median, the 99th percentile and
+//! the mean, in ns, and the measures above the 65 µs of the buckets.
+//!
+//! Then the throughput: `tcp-burst` and `tcp-burst-conflate`, the same TcpPublishers without `latency`, and a feed
+//! that publishes 5 million messages of 1000 symbols as fast as the ring takes them. Prints the ns per message, from
+//! the start of the feed to the last message taken from the ring. With `conflate`, `conflateAfter` is 32 MiB: the
+//! subscriber keeps up, and gets every message.
 
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -33,11 +39,15 @@ struct TickMsg {
 /// Messages measured
 const MESSAGES: u64 = 200_000;
 const PERIOD: Duration = Duration::from_micros(10);
+/// Messages of a burst
+const BURST: u64 = 5_000_000;
+/// Symbols of a burst
+const SYMBOLS: u64 = 1000;
 
 /// The feed may start: the socket is read
 static GO: AtomicBool = AtomicBool::new(false);
 
-/// Publishes MESSAGES messages, one every PERIOD
+/// Publishes MESSAGES messages, one every PERIOD, of symbol 0
 struct FeedNode {
     sent: Cell<u64>,
     next: Cell<Instant>,
@@ -48,6 +58,34 @@ impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
         Ok(Self { sent: Cell::new(0), next: Cell::new(Instant::now()), ticks: ctx.publisher("Ticks", &[])? })
+    }
+}
+
+/// Publishes BURST messages, of the symbols 0 to SYMBOLS - 1 in turn, as fast as the ring takes them
+struct BurstNode {
+    sent: Cell<u64>,
+    symbol: Cell<u64>,
+    ticks: Publisher<TickMsg>,
+}
+
+impl Node for BurstNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        ctx.poll(Self::poll);
+        Ok(Self { sent: Cell::new(0), symbol: Cell::new(0), ticks: ctx.publisher("Ticks", &[])? })
+    }
+}
+
+impl BurstNode {
+    fn poll(&self) -> bool {
+        let sent = self.sent.get();
+        if !GO.load(Ordering::Acquire) || sent == BURST {
+            return false;
+        }
+        let symbol = self.symbol.get();
+        self.symbol.set(if symbol + 1 == SYMBOLS { 0 } else { symbol + 1 }); // no division
+        self.sent.set(sent + 1);
+        self.ticks.publish(SymbolId(symbol), &TickMsg { n: sent + 1, value: symbol }).unwrap();
+        true
     }
 }
 
@@ -83,25 +121,29 @@ impl Node for LatencySinkNode {
     }
 }
 
-/// A feed and a publisher of the type `node`, with `address` in its params
-fn engine(node: &str, address: &str) -> Engine {
-    let mut registry = Registry::new();
-    registry.add_message::<TickMsg>().unwrap();
-    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<LatencySinkNode>("LatencySink").unwrap();
-    add_nodes(&mut registry).unwrap();
-    let config = format!(
+/// A feed and a publisher of the type `node`, with `params` and `latency`
+fn engine(node: &str, params: &str) -> Engine {
+    configured(&format!(
         "
 latency: {{ interval: 1h, thread: stats }}
 threads: [{{ name: feed, wait: spin }}, {{ name: out, wait: spin }}]
 nodes:
   - {{ type: Feed, name: feed, thread: feed }}
-  - {{ type: {node}, name: out, thread: out, params: {{ {address}, messages: [Ticks], \
+  - {{ type: {node}, name: out, thread: out, params: {{ {params}, messages: [Ticks], \
          latency: {{ publish: true, bucketSize: 1ns, bucketCount: 65536 }} }} }}
   - {{ type: LatencySink, name: sink, thread: stats }}
 "
-    );
+    ))
+}
+
+fn configured(config: &str) -> Engine {
+    let mut registry = Registry::new();
+    registry.add_message::<TickMsg>().unwrap();
+    registry.add_node::<FeedNode>("Feed").unwrap().add_node::<BurstNode>("Burst").unwrap();
+    registry.add_node::<LatencySinkNode>("LatencySink").unwrap();
+    add_nodes(&mut registry).unwrap();
     let mut engine = Engine::new(registry);
-    engine.configure(&parse_yaml(&config, "send.yaml").unwrap()).unwrap();
+    engine.configure(&parse_yaml(config, "send.yaml").unwrap()).unwrap();
     engine.start().unwrap();
     engine
 }
@@ -146,7 +188,27 @@ fn udp() -> LatencyMsg {
 }
 
 fn tcp() -> LatencyMsg {
-    let mut engine = engine("TcpPublisher", "listen: '127.0.0.1:0'");
+    tcp_with("listen: '127.0.0.1:0'")
+}
+
+fn tcp_conflate() -> LatencyMsg {
+    tcp_with(CONFLATE)
+}
+
+/// Conflates when 32 MiB wait: never, the subscriber keeps up
+const CONFLATE: &str = "listen: '127.0.0.1:0', conflate: true, conflateAfter: 33554432";
+
+fn tcp_with(params: &str) -> LatencyMsg {
+    let mut engine = engine("TcpPublisher", params);
+    let reader = subscribed(&mut engine);
+    let latency =
+        measured(&mut engine, |engine| engine.with_node("out", |node: &TcpPublisher| node.sent()).unwrap());
+    finish(engine, reader);
+    latency
+}
+
+/// A subscriber that reads all, on a thread of its own, once the publisher accepted it
+fn subscribed(engine: &mut Engine) -> std::thread::JoinHandle<()> {
     let port = engine.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let reader = std::thread::spawn(move || {
@@ -158,23 +220,75 @@ fn tcp() -> LatencyMsg {
         assert!(Instant::now() < deadline, "waited 20 s for the subscriber");
         std::thread::sleep(Duration::from_millis(1));
     }
-    let latency =
-        measured(&mut engine, |engine| engine.with_node("out", |node: &TcpPublisher| node.sent()).unwrap());
+    reader
+}
+
+fn finish(mut engine: Engine, reader: std::thread::JoinHandle<()>) {
     engine.stop().unwrap(); // closes the connection: the reader ends
     reader.join().unwrap();
-    latency
 }
+
+fn tcp_burst() -> f64 {
+    burst("listen: '127.0.0.1:0'")
+}
+
+fn tcp_burst_conflate() -> f64 {
+    burst(CONFLATE)
+}
+
+/// ns per message of a burst
+fn burst(params: &str) -> f64 {
+    let mut engine = configured(&format!(
+        "
+threads: [{{ name: feed, wait: spin }}, {{ name: out, wait: spin }}]
+nodes:
+  - {{ type: Burst, name: feed, thread: feed }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ {params}, messages: [Ticks] }} }}
+"
+    ));
+    let reader = subscribed(&mut engine);
+    let sent = |engine: &mut Engine| engine.with_node("out", |node: &TcpPublisher| node.sent()).unwrap();
+    let start = Instant::now();
+    GO.store(true, Ordering::Release);
+    let deadline = start + Duration::from_secs(60);
+    while sent(&mut engine) != BURST {
+        assert!(Instant::now() < deadline, "waited 60 s: {} sent", sent(&mut engine));
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    let elapsed = start.elapsed();
+    GO.store(false, Ordering::Release);
+    let clients = engine.with_node("out", |node: &TcpPublisher| node.clients()).unwrap();
+    assert_eq!(clients, 1, "the subscriber kept up");
+    finish(engine, reader);
+    elapsed.as_nanos() as f64 / BURST as f64
+}
+
+/// A case: its name, and what it measures
+type Case<T> = (&'static str, fn() -> T);
 
 fn main() {
     let case = std::env::var("CASE").ok();
-    println!("case\tmedian\tp99\tmean\tabove 65 µs");
-    for (name, run) in [("udp", udp as fn() -> LatencyMsg), ("tcp", tcp)] {
-        if case.as_deref().is_none_or(|case| case == name) {
+    let chosen = |name: &str| case.as_deref().is_none_or(|case| case == name);
+    let latencies: [Case<LatencyMsg>; 3] = [("udp", udp), ("tcp", tcp), ("tcp-conflate", tcp_conflate)];
+    if latencies.iter().any(|(name, _)| chosen(name)) {
+        println!("case\tmedian\tp99\tmean\tabove 65 µs");
+    }
+    for (name, run) in latencies {
+        if chosen(name) {
             let latency = run();
             println!(
                 "{name}: {MESSAGES} messages, one every 10 µs\t{}\t{}\t{}\t{}",
                 latency.p50, latency.p99, latency.mean, latency.upper_outliers
             );
+        }
+    }
+    let bursts: [Case<f64>; 2] = [("tcp-burst", tcp_burst), ("tcp-burst-conflate", tcp_burst_conflate)];
+    if bursts.iter().any(|(name, _)| chosen(name)) {
+        println!("case\tns per message");
+    }
+    for (name, run) in bursts {
+        if chosen(name) {
+            println!("{name}: {BURST} messages of {SYMBOLS} symbols\t{:.2}", run());
         }
     }
 }
