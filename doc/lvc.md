@@ -156,6 +156,46 @@ from 2 reads of each cell in a cycle, and loses with one: a cycle that reads eac
 the time, reads them directly. With 4096 quotes read 4 times for their mid price, the transform takes 33 µs, against
 48 µs keeping the quotes and 107 µs direct ([benchmarks](benchmarks.md#cycle-cache)).
 
+## One thread's table
+
+An `LvcLocal` keeps the latest value of each cell for the one thread that sets and reads them: a plain table, without
+atomics or copies between threads. The thread feeds it from what reaches it, for example a `Disruptor` it drains at
+the start of each cycle, the cell in the kind of each frame; its calculation then reads its own memory only.
+
+```rust
+use nodenative::channel::{Disruptor, LvcLocal};
+
+let (_ring, mut feeds, mut strategies) =
+    Disruptor::builder(1024, 16).publisher("feed").subscriber("strategy").build()?;
+let mut claim = feeds[0].claim(42, 16)?; // a quote of the symbol 42: bid, ask
+claim.copy_from_slice(bytemuck::bytes_of(&[1.5_f64, 1.7]));
+claim.commit();
+
+let mut mids = LvcLocal::<f64>::new(1000)?; // on the thread of the strategy
+// At the start of a cycle: the quotes that arrived since the last one
+strategies[0].poll(1024, |frame| {
+    let [bid, ask]: [f64; 2] = bytemuck::pod_read_unaligned(frame.bytes);
+    mids.set(frame.kind as usize, (bid + ask) / 2.0);
+});
+assert_eq!((*mids.get(42), mids.version(42)), (1.6, 1)); // version: the number of set()
+assert_eq!((*mids.get(7), mids.version(7)), (0.0, 0)); // never set: T::default()
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`set()` replaces a value and increments the version of its cell, `get()` and `version()` read them; a cell beyond the
+table panics. `T` is `Copy + Default`. The cells start on a cache line, and no other data shares their lines:
+`cells * size_of::<(u64, T)>()` bytes, rounded up to a cache line.
+
+It is the push side of a choice. A cycle cache pulls: each cycle reads the cells it is asked for, a load of each cell's
+state even when it didn't change, and the writer of the `LastValueCache` never waits. An `LvcLocal` fed by a ring is
+pushed to: each cycle handles every value that arrived, then reads local memory, and a full ring makes its publisher
+wait (`claim()`) or lose values (`try_claim()`).
+
+With few cells changing, push wins: a cycle that reads each of 4096 quotes once for its mid price takes about 1 µs
+pushed against 17 µs pulled, and with 16 quotes 9 against 57 ns. With 4096 cells and a writer that publishes all the
+time push still wins about 5 times, and its writer waits for room in the ring; with 16 cells neither wins, as a push
+cycle then handles up to 230 quotes for 16 cells ([benchmarks](benchmarks.md#push-or-pull)).
+
 ## Errors of the start
 
 - a reader reads a name that no LVC keeps, or two do;
@@ -182,5 +222,7 @@ lvc prices (symbols main, 1000 cells, 2 copies): Quotes published by feed, read 
 | A transform takes `(const In &)` or `(uint32_t cell, const In &)` | It takes `(cell, &In)` | One signature, without overloads |
 | A transform that reads its own cycle: undefined | It panics | Safe code can't make undefined behaviour |
 | `subscriber.readChanged(cell, out, capacity, known)` | `cache.read_changed(cell, out, known)` | Readers read the cache itself |
+| `LvcLocal(cells)` takes `cells > 0`, not checked | `LvcLocal::new(cells)` returns `LvcError::Cells` or `TooLarge` | As `LastValueCache::new` |
+| `LvcLocal::get(cell)` beyond the table: undefined | It panics | Safe code can't make undefined behaviour |
 
 Not there yet: `shm: true` (cells in shared memory, for other processes) and `from` (the LVC of another instance).

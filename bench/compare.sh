@@ -3,11 +3,11 @@
 #
 #   bench/compare.sh [ROUNDS] [RESULTS.tsv]
 #
-# BENCHES chooses them: "dispatcher ring lvc symbols" without, latency, lvc_cycle and uri_template too (uri_template
-# links RE2 from the C++ build, out/cmake). NODENATIVE is the folder of the C++ sources, ../nodenative without. Builds
-# four programs for each, and runs them in turns, so that a change of the machine's speed hits all of them. Prints the
-# median of the rounds' medians, in nanoseconds for one operation. Refuses a busy machine: it gives wrong numbers.
-# FORCE=1 runs anyway. CASE=text runs only the cases with the text.
+# BENCHES chooses them: "dispatcher ring lvc symbols" without, latency, lvc_cycle, lvc_local and uri_template too
+# (uri_template links RE2 from the C++ build, out/cmake). NODENATIVE is the folder of the C++ sources, ../nodenative
+# without. Builds four programs for each, and runs them in turns, so that a change of the machine's speed hits all of
+# them. Prints the median of the rounds' medians, in nanoseconds for one operation. Refuses a busy machine: it gives
+# wrong numbers. FORCE=1 runs anyway. CASE=text runs only the cases with the text.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 rounds=${1:-7}
@@ -28,6 +28,8 @@ sources() {
   lvc) echo "$cpp/src/util/LastValueCache.cpp $cpp/src/util/Endpoints.cpp $cpp/src/util/SpscRing.cpp" ;;
   lvc_cycle) echo "$cpp/src/util/LastValueCache.cpp $cpp/src/util/LvcCycleCache.cpp $cpp/src/util/Endpoints.cpp \
     $cpp/src/util/SpscRing.cpp" ;;
+  lvc_local) echo "$cpp/src/util/LastValueCache.cpp $cpp/src/util/LvcCycleCache.cpp $cpp/src/util/Disruptor.cpp \
+    $cpp/src/util/Endpoints.cpp $cpp/src/util/SpscRing.cpp" ;;
   symbols) echo "$cpp/src/engine/Symbol.cpp $cpp/src/engine/Record.cpp $cpp/src/engine/SharedMemory.cpp \
     $cpp/src/util/MappedFile.cpp" ;;
   latency) echo "$cpp/src/util/LatencyReporter.cpp $cpp/src/util/CpuTicks.cpp $cpp/src/util/NanoTime.cpp" ;;
@@ -49,7 +51,7 @@ libs() {
 package() {
   case $1 in
   dispatcher) echo nodenative ;;
-  ring | lvc | lvc_cycle) echo nodenative-channel ;;
+  ring | lvc | lvc_cycle | lvc_local) echo nodenative-channel ;;
   symbols | latency) echo nodenative-core ;;
   uri_template) echo nodenative-http ;;
   esac
