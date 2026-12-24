@@ -353,12 +353,15 @@ trip: [benchmarks](benchmarks.md#tcp-relay).
         cert: quotes.pem
         key: quotes-key.pem
         clientCa: subscribers-ca.pem   # optional: subscribers need a certificate signed by one of these
+      recovery: true                   # optional: keeps the latest values, for the subscribers that ask (false)
   - type: UdpSubscriber
     params:
       address: feedhost:9001           # the publisher's
       messages: { Quotes: md.Quote }
       quic: { ca: quotes-ca.pem }      # as tls of a TcpSubscriber: true, or { ca, cert, key, serverName }
       reconnect: 1s                    # optional: the next connection after one failed or ended (1s)
+      recover: true                    # optional: the latest values after a gap (false)
+      snapshot: true                   # optional: the latest values at each connection (false)
 ```
 
 The publisher listens on `address`; `port()` gives its port, also when the system chose it. It takes at most 1024
@@ -384,8 +387,17 @@ The subscriber counts as connected at the first frames (`connected()`, `connecti
 connection that fails or ends is made again after `reconnect`. It acknowledges at most once a millisecond: a packet for
 many datagrams (`packets_sent()`).
 
-`interface` and `ttl` are refused: they are for multicast. `recovery`, `recover` and `snapshot` are not there yet with
-QUIC.
+`interface` and `ttl` are refused: they are for multicast.
+
+With `recovery: true`, the publisher keeps the latest values, and its Hello says so: it gives the port it listens on.
+A subscriber with `recover` or `snapshot` asks for them as a [recovery](#recovery) does, on a stream of its connection
+instead of a TCP connection: it opens one, and ends it at once. The publisher answers on that stream with a Hello, the
+latest message of each name and symbol, and a Heartbeat with the flag `CONFLATED`, then ends it. The messages go on
+meanwhile, first: each packet takes the DATAGRAM frames before the data of the stream. The publisher encodes the next
+part of 64 KiB once the connection takes it, and the connection keeps at most 1 MiB of latest values that the
+subscriber didn't acknowledge. With `snapshot`, the subscriber asks at each connection, also to the same session of the
+publisher: what was published between two connections is lost. A publisher without `recovery` gives port 0: the
+subscriber doesn't ask, and says so, as without QUIC. One that asks anyway gets the end of the stream at once.
 
 QUIC is [quinn-proto](https://docs.rs/quinn-proto), which does no I/O: the node's thread drives it in its loop, over the
 node's own socket, without an async runtime. The publisher reads its socket at every turn while a handshake goes on, or
@@ -447,13 +459,13 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | A heartbeat goes to every TCP subscriber, also one that conflates | Not to one that conflates | Its sequence would make the subscriber count the messages it skips as lost |
 | `conflateAfter` at or above `maxClientBuffer` disconnects a subscriber before it conflates | Refused by the config | A conflation that never happens is a mistake in the config |
 | The TcpPublisher reads a subscriber when its socket is readable, and waits for a whole frame | Every millisecond, with the new connections; a frame larger than a header disconnects at once | A Snapshot is only a header: nothing waits for a frame a subscriber shouldn't send |
-| A UDP recovery is given up 5 seconds after it started | 5 seconds after the last bytes it received | A large recovery over a slow link ends, instead of starting again every 6 seconds ([nodenative#73](https://github.com/nodenative/nodenative/issues/73)) |
+| A UDP recovery, also on a QUIC stream, is given up 5 seconds after it started | 5 seconds after the last bytes it received | A large recovery over a slow link ends, instead of starting again every 6 seconds ([nodenative#73](https://github.com/nodenative/nodenative/issues/73)) |
 | A gap from a publisher without `recovery`: nothing said | A warning, once per publisher | `recover` without `recovery` on the other side is a mistake in a config |
 | QUIC: ngtcp2, with OpenSSL | quinn-proto, with rustls | The same protocol, certificates and checks |
 | The log of a QUIC connection names the TLS version, the cipher and the peer's certificate | `QUIC, TLS 1.3`, and whether the subscriber has a certificate | quinn doesn't give the cipher |
 | QUIC subscribers beyond 1024 are ignored: they time out | Refused at once | The subscriber knows, and tries again after `reconnect` |
 | A frame that started in QUIC Parts may go whole, once the connection's datagrams grew | It ends in Parts | The next frame in Parts lost its start ([nodenative#78](https://github.com/nodenative/nodenative/issues/78)) |
 | The QUIC publisher reads its socket when the system says it is readable | At every turn while a handshake goes on or frames wait, otherwise every millisecond | A system call less at each turn: the messages don't wait for it |
+| The next part of a QUIC recovery once less than 64 KiB of its stream is unsent | Once the connection takes it: it keeps at most 1 MiB that the subscriber didn't acknowledge | quinn-proto doesn't say what it didn't send yet |
 
-Not there yet, refused by the config: `fullDisruptorReport`; `recovery`, `recover` and `snapshot` with QUIC;
-`sendBuffer` and `receiveBuffer` of the TCP nodes.
+Not there yet, refused by the config: `fullDisruptorReport`; `sendBuffer` and `receiveBuffer` of the TCP nodes.

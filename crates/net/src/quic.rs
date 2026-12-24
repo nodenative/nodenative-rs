@@ -1,7 +1,8 @@
 //! QUIC on the UDP nodes, as the C++ nodenative has it (`src/engine/NetQuic.cpp`): the messages in DATAGRAM frames
 //! (RFC 9221), which are lost rather than sent again, as plain UDP datagrams are; TLS 1.3 with the certificates of
-//! `quic`, and the protocol `nn-engine`. quinn-proto does no I/O: the node's thread drives it in its step, over the
-//! node's own UDP socket, without an async runtime.
+//! `quic`, and the protocol `nn-engine`. The latest values go on streams, which the subscriber opens to ask for them.
+//! quinn-proto does no I/O: the node's thread drives it in its step, over the node's own UDP socket, without an async
+//! runtime.
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
@@ -11,8 +12,9 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{
-    ClientConfig, Connection, ConnectionHandle, DatagramEvent, Endpoint, EndpointConfig, Event, IdleTimeout,
-    ServerConfig, Transmit, TransportConfig, VarInt,
+    ClientConfig, Connection, ConnectionHandle, DatagramEvent, Dir, Endpoint, EndpointConfig, Event,
+    IdleTimeout, ReadError, ServerConfig, StreamEvent, StreamId, Transmit, TransportConfig, VarInt,
+    WriteError,
 };
 
 use crate::wire;
@@ -32,16 +34,37 @@ const PACKET: usize = 65536;
 const PACKETS_PER_STEP: usize = 64;
 /// Once connected, the subscriber acknowledges at most this often: a packet for many datagrams
 const ACK_INTERVAL: Duration = Duration::from_millis(1);
+/// Requests of the latest values a subscriber makes at once, each on a stream it opens
+const REQUESTS: u32 = 4;
+/// What a publisher takes on the stream of a request, which is empty
+const REQUEST_WINDOW: u32 = 64 << 10;
+/// What a subscriber takes on a stream before it reads it: latest values
+const LATEST_WINDOW: u32 = 64 << 20;
+/// Bytes of latest values a publisher keeps for a subscriber until it acknowledges them: the node encodes the next
+/// part once the connection takes it, and the messages don't wait for all of them
+const LATEST_QUEUE: u64 = 1 << 20;
 
-/// The transport of both sides: 5 s of idle time, DATAGRAM frames up to 65535 bytes, and no streams
-fn transport() -> Arc<TransportConfig> {
+/// The transport of a side: 5 s of idle time, DATAGRAM frames up to 65535 bytes, and the streams that the
+/// subscriber opens to ask for the latest values
+fn transport(server: bool) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport
         .max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(IDLE_TIMEOUT.as_millis() as u32))))
         .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVED))
         .datagram_send_buffer_size(DATAGRAM_QUEUE)
-        .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .max_concurrent_bidi_streams(VarInt::from_u32(0));
+        .max_concurrent_uni_streams(VarInt::from_u32(0));
+    if server {
+        transport
+            .max_concurrent_bidi_streams(VarInt::from_u32(REQUESTS))
+            .stream_receive_window(VarInt::from_u32(REQUEST_WINDOW))
+            .receive_window(VarInt::from_u32(REQUEST_WINDOW * REQUESTS))
+            .send_window(LATEST_QUEUE);
+    } else {
+        transport
+            .max_concurrent_bidi_streams(VarInt::from_u32(0))
+            .stream_receive_window(VarInt::from_u32(LATEST_WINDOW))
+            .receive_window(VarInt::from_u32(LATEST_WINDOW));
+    }
     Arc::new(transport)
 }
 
@@ -49,7 +72,7 @@ fn transport() -> Arc<TransportConfig> {
 pub(crate) fn server_config(tls: Arc<rustls::ServerConfig>) -> Result<Arc<ServerConfig>, String> {
     let crypto = QuicServerConfig::try_from(tls).map_err(|e| e.to_string())?;
     let mut config = ServerConfig::with_crypto(Arc::new(crypto));
-    config.transport_config(transport());
+    config.transport_config(transport(true));
     Ok(Arc::new(config))
 }
 
@@ -57,7 +80,7 @@ pub(crate) fn server_config(tls: Arc<rustls::ServerConfig>) -> Result<Arc<Server
 pub(crate) fn client_config(tls: Arc<rustls::ClientConfig>) -> Result<ClientConfig, String> {
     let crypto = QuicClientConfig::try_from(tls).map_err(|e| e.to_string())?;
     let mut config = ClientConfig::new(Arc::new(crypto));
-    config.transport_config(transport());
+    config.transport_config(transport(false));
     Ok(config)
 }
 
@@ -266,9 +289,80 @@ pub(crate) struct Link {
     ready: bool,
     /// It ended, and was told
     lost: bool,
+    /// Streams the subscriber opened, until their request ended
+    opened: Vec<StreamId>,
+    /// Requests of the latest values that ended: the node answers each on its stream
+    requests: Vec<StreamId>,
 }
 
 impl Link {
+    fn new(handle: ConnectionHandle, connection: Connection, address: SocketAddr) -> Self {
+        Self {
+            handle,
+            connection,
+            address,
+            outbox: Outbox::default(),
+            ready: false,
+            lost: false,
+            opened: Vec::new(),
+            requests: Vec::new(),
+        }
+    }
+
+    /// The subscriber's address
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// The subscriber asked for the latest values
+    pub(crate) fn asked(&self) -> bool {
+        !self.requests.is_empty()
+    }
+
+    /// The next request of the latest values: the answer goes on its stream
+    pub(crate) fn request(&mut self) -> Option<StreamId> {
+        self.requests.pop()
+    }
+
+    /// Writes to stream `id` what the connection takes now. Returns how many bytes, or why the stream can't take more.
+    pub(crate) fn write(&mut self, id: StreamId, data: &[u8]) -> Result<usize, String> {
+        match self.connection.send_stream(id).write(data) {
+            Ok(count) => Ok(count),
+            Err(WriteError::Blocked) => Ok(0),
+            Err(WriteError::Stopped(_)) => Err("the subscriber gave it up".into()),
+            Err(WriteError::ClosedStream) => Err("its stream ended".into()),
+        }
+    }
+
+    /// Ends stream `id` after what was written to it
+    pub(crate) fn finish(&mut self, id: StreamId) {
+        let _ = self.connection.send_stream(id).finish(); // a stream the subscriber gave up: nothing to end
+    }
+
+    /// Reads the streams the subscriber opened: a request ends with its stream
+    fn read_requests(&mut self) {
+        let Self { connection, opened, requests, .. } = self;
+        opened.retain(|&id| {
+            let mut stream = connection.recv_stream(id);
+            let Ok(mut chunks) = stream.read(true) else { return false };
+            let ended = loop {
+                match chunks.next(usize::MAX) {
+                    Ok(Some(_)) => {} // a request says nothing more
+                    Ok(None) => break Some(true),
+                    Err(ReadError::Blocked) => break None,
+                    Err(ReadError::Reset(_)) => break Some(false),
+                }
+            };
+            let _ = chunks.finalize(); // its credit goes with the next packet
+            match ended {
+                Some(true) => requests.push(id),
+                Some(false) => {}
+                None => return true,
+            }
+            false
+        });
+    }
+
     /// Bytes of `out` not given to the connection yet
     pub(crate) fn waiting(&self, out: &[u8]) -> usize {
         out.len() - self.outbox.sent
@@ -348,9 +442,7 @@ impl<T> Server<T> {
                 let address = incoming.remote_address();
                 match endpoint.accept(incoming, now, buffer, None) {
                     Ok((handle, connection)) => {
-                        let outbox = Outbox::default();
-                        let link = Link { handle, connection, address, outbox, ready: false, lost: false };
-                        peers.push(Peer { link, state: None });
+                        peers.push(Peer { link: Link::new(handle, connection, address), state: None });
                         None
                     }
                     Err(e) => e.response,
@@ -404,8 +496,17 @@ impl<T> Server<T> {
                         };
                         change(link.address, why);
                     }
-                    _ => {} // a subscriber sends no datagram, and opens no stream
+                    Event::Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
+                        while let Some(id) = link.connection.streams().accept(Dir::Bi) {
+                            link.opened.push(id);
+                        }
+                    }
+                    // A subscriber sends no datagram; the node writes the answers when the streams take them
+                    _ => {}
                 }
+            }
+            if !link.opened.is_empty() {
+                link.read_requests();
             }
             if let Some(at) = link.connection.poll_timeout() {
                 next_timeout = Some(next_timeout.map_or(at, |next| next.min(at)));
@@ -527,6 +628,54 @@ impl Client {
             }
         }
         Ok(read != 0)
+    }
+
+    /// Asks the publisher for the latest values: a stream it opens, and ends at once. Returns it; none when the
+    /// publisher takes no more requests now.
+    pub(crate) fn request(&mut self, now: Instant) -> Option<StreamId> {
+        let (handle, connection) = self.connection.as_mut()?;
+        let id = connection.streams().open(Dir::Bi)?;
+        connection.send_stream(id).finish().ok()?;
+        self.io.drive(*handle, connection, now);
+        self.last_drive = now;
+        Some(id)
+    }
+
+    /// Gives `each` what came on stream `id`, in order, until it fails. Returns whether the stream ended, or why it
+    /// failed.
+    pub(crate) fn read(
+        &mut self,
+        id: StreamId,
+        mut each: impl FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let Some((_, connection)) = &mut self.connection else { return Err("no connection".into()) };
+        let mut stream = connection.recv_stream(id);
+        let mut chunks = stream.read(true).map_err(|e| e.to_string())?;
+        let read = loop {
+            match chunks.next(usize::MAX) {
+                Ok(Some(chunk)) => {
+                    if let Err(why) = each(&chunk.bytes) {
+                        break Err(why);
+                    }
+                }
+                Ok(None) => break Ok(true),
+                Err(ReadError::Blocked) => break Ok(false),
+                Err(ReadError::Reset(code)) => {
+                    break Err(format!("the publisher ended the stream: code {code}"));
+                }
+            }
+        };
+        let _ = chunks.finalize(); // the credit goes with the next acknowledgement
+        read
+    }
+
+    /// Reads no more of stream `id`, and tells the publisher at once: it stops sending it
+    pub(crate) fn stop(&mut self, id: StreamId, now: Instant) {
+        if let Some((handle, connection)) = &mut self.connection {
+            let _ = connection.recv_stream(id).stop(VarInt::from_u32(0)); // one that ended: nothing to stop
+            self.io.drive(*handle, connection, now);
+            self.last_drive = now;
+        }
     }
 
     /// Closes the connection, and sends its close: the publisher knows at once

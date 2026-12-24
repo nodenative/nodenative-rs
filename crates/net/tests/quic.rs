@@ -1,18 +1,28 @@
 //! UdpPublisher and UdpSubscriber with QUIC: two engines in one process, with certificates made when the tests run.
 //! The cases of `Quic`, `QuicRefused`, `QuicReconnects`, `QuicAcknowledgesInBatches`, `QuicLargeMessages`,
-//! `QuicLossShownAtOnce` and `QuicAnnouncementInSlices` of the C++ nodenative.
+//! `QuicLossShownAtOnce`, `QuicAnnouncementInSlices` and `QuicRecovery` of the C++ nodenative. A QUIC peer of the
+//! tests' own does what the nodes never do: a publisher that ends a recovery early, a subscriber that gives one up.
 
 use std::cell::{Cell, RefCell};
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bytes::{Bytes, BytesMut};
 use nodenative::config::parse_yaml;
-use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes};
+use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes, wire};
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, element, message,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
+    message,
 };
+use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn_proto::{
+    ClientConfig, Connection, ConnectionHandle, DatagramEvent, Dir, Endpoint, EndpointConfig, Event,
+    ReadError, ServerConfig, StreamEvent, StreamId, VarInt,
+};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 
 mod common;
@@ -586,24 +596,33 @@ fn lost_symbols_come_with_the_next_announcement() {
 }
 
 /// A publisher that the network loses: the subscriber knows after 5 s without packets, as the publisher does, and
-/// connects again once the network is back
+/// connects again once the network is back. With `snapshot`, it gets the latest values at each connection, also to the
+/// same session: what was published between them is lost.
 #[test]
 fn a_lost_publisher_times_out() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     TO_SEND.store(0, Ordering::Release);
     SYMBOL.store(u64::MAX, Ordering::Release);
-    let mut a = engine(&publishing("127.0.0.1:0", "", SERVER, ""));
+    let mut a = engine(&publishing("127.0.0.1:0", "", SERVER, ", recovery: true"));
     let (lose, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (port, thread) = relay(publisher(&mut a, |node| node.port()), lose.clone(), done.clone());
-    let mut b = engine(&subscribing(port, 1, CLIENT, ""));
+    let mut b = engine(&subscribing(port, 1, CLIENT, ", snapshot: true"));
     wait_connected(&mut a, &mut b);
+    wait_for("the first snapshot", || subscriber(&mut b, |node| node.snapshots()) == 1);
     lose.store(true, Ordering::Release); // the subscriber gets nothing more, and sends nothing
     let lost = Instant::now();
+    send_up_to(&mut a, 5, 5); // lost
     wait_for("the subscriber to know", || !subscriber(&mut b, |node| node.connected()));
     assert!(lost.elapsed() >= Duration::from_secs(4), "after 5 s without packets: {:?}", lost.elapsed());
     wait_for("the publisher to know", || publisher(&mut a, |node| node.clients()) == 0);
     lose.store(false, Ordering::Release);
     wait_for("the next connection", || subscriber(&mut b, |node| node.connections()) == 2);
+    wait_for("the second snapshot", || subscriber(&mut b, |node| node.snapshots()) == 2);
+    let mut seqs: Vec<u64> = quotes(&mut b).iter().map(|&(seq, _)| seq).collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, [1, 2, 3, 4, 5], "the latest quote of each symbol");
+    assert_eq!(subscriber(&mut b, |node| (node.conflated(), node.recoveries())), (5, 0));
+    assert_eq!(publisher(&mut a, |node| node.recoveries()), 2);
     done.store(true, Ordering::Release);
     thread.join().unwrap();
     a.stop().unwrap();
@@ -669,7 +688,7 @@ fn config_errors() {
         (
             publisher(&format!("address: '127.0.0.1:0', quic: {SERVER}, recovery: '127.0.0.1:0'")),
             "'127.0.0.1:0' }",
-            "recovery is not there yet with quic",
+            "recovery is true or false with quic: the latest values go on a stream of each connection",
         ),
         (
             subscriber(&format!("address: '239.1.1.1:9001', quic: {CLIENT}")),
@@ -697,16 +716,6 @@ fn config_errors() {
             "quic: not a name is neither a host name nor an IP address",
         ),
         (
-            subscriber(&format!("address: '127.0.0.1:9', quic: {CLIENT}, recover: true")),
-            "true",
-            "recover is not there yet with quic",
-        ),
-        (
-            subscriber(&format!("address: '127.0.0.1:9', quic: {CLIENT}, snapshot: true")),
-            "true",
-            "snapshot is not there yet with quic",
-        ),
-        (
             subscriber(&format!("address: '127.0.0.1:9', quic: {CLIENT}, reconnect: soon")),
             "soon",
             "wrong duration soon: expected a number and a unit",
@@ -726,4 +735,472 @@ fn config_errors() {
     let mut plain = engine(&subscriber("address: '127.0.0.1:0', quic: false, interface: 127.0.0.1"));
     assert!(!plain.with_node("in", |node: &UdpSubscriber| node.to_string()).unwrap().contains("quic"));
     plain.stop().unwrap();
+}
+
+/// A QUIC peer of the tests' own, on quinn-proto: a publisher, or a subscriber, of one connection at a time
+struct Peer {
+    socket: UdpSocket,
+    endpoint: Endpoint,
+    /// To this address, for a subscriber
+    to: Option<SocketAddr>,
+    client: Option<ClientConfig>,
+    connection: Option<(ConnectionHandle, Connection)>,
+    packet: Vec<u8>,
+}
+
+/// The TLS of both sides: the certificates of `certificates()`, and the protocol of the nodes
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+impl Peer {
+    fn new(server: Option<Arc<ServerConfig>>, to: Option<SocketAddr>, client: Option<ClientConfig>) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        let endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), server, true, None);
+        Self { socket, endpoint, to, client, connection: None, packet: vec![0; 65536] }
+    }
+
+    /// A publisher with the certificate of localhost, on a port the system chooses
+    fn publisher() -> Self {
+        let file = |name: &str| certificates().join(name);
+        let chain: Vec<_> =
+            CertificateDer::pem_file_iter(file("cert.pem")).unwrap().map(Result::unwrap).collect();
+        let key = PrivateKeyDer::from_pem_file(file("key.pem")).unwrap();
+        let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
+        tls.alpn_protocols = vec![b"nn-engine".to_vec()];
+        let config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
+        Self::new(Some(Arc::new(config)), None, None)
+    }
+
+    /// A subscriber of the publisher on `port`, which trusts the authority of its certificate
+    fn subscriber(port: u16) -> Self {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(certificates().join("ca.pem")).unwrap()).unwrap();
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"nn-engine".to_vec()];
+        let config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls).unwrap()));
+        Self::new(None, Some(SocketAddr::from(([127, 0, 0, 1], port))), Some(config))
+    }
+
+    fn port(&self) -> u16 {
+        self.socket.local_addr().unwrap().port()
+    }
+
+    fn connection(&mut self) -> &mut Connection {
+        &mut self.connection.as_mut().expect("a connection").1
+    }
+
+    /// Reads the packets that came, accepts a new connection in place of the last one, and sends what the connection
+    /// has to send. Returns its events.
+    fn step(&mut self) -> Vec<Event> {
+        let now = Instant::now();
+        if self.connection.is_none()
+            && let (Some(to), Some(config)) = (self.to, &self.client)
+        {
+            self.connection = Some(self.endpoint.connect(now, config.clone(), to, "localhost").unwrap());
+        }
+        while let Ok((size, from)) = self.socket.recv_from(&mut self.packet) {
+            let mut response = Vec::new();
+            let data = BytesMut::from(&self.packet[..size]);
+            match self.endpoint.handle(now, from, None, None, data, &mut response) {
+                Some(DatagramEvent::NewConnection(incoming)) => {
+                    let accepted = self.endpoint.accept(incoming, now, &mut response, None);
+                    self.connection = Some(accepted.unwrap_or_else(|e| panic!("{}", e.cause)));
+                }
+                Some(DatagramEvent::ConnectionEvent(handle, event)) => {
+                    if let Some((ours, connection)) = &mut self.connection
+                        && *ours == handle
+                    {
+                        connection.handle_event(event);
+                    }
+                }
+                Some(DatagramEvent::Response(transmit)) => {
+                    self.socket.send_to(&response[..transmit.size], transmit.destination).unwrap();
+                }
+                None => {}
+            }
+        }
+        let Some((handle, connection)) = &mut self.connection else { return Vec::new() };
+        if connection.poll_timeout().is_some_and(|at| at <= now) {
+            connection.handle_timeout(now);
+        }
+        while let Some(event) = connection.poll_endpoint_events() {
+            if let Some(event) = self.endpoint.handle_event(*handle, event) {
+                connection.handle_event(event);
+            }
+        }
+        let mut packet = Vec::new();
+        while let Some(transmit) = connection.poll_transmit(now, 1, &mut packet) {
+            self.socket.send_to(&packet[..transmit.size], transmit.destination).unwrap();
+            packet.clear();
+        }
+        let mut events = Vec::new();
+        while let Some(event) = connection.poll() {
+            events.push(event);
+        }
+        events
+    }
+
+    /// Steps until `done` returns something, at most 20 s
+    fn until<R>(&mut self, what: &str, mut done: impl FnMut(&mut Self, &[Event]) -> Option<R>) -> R {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "waited 20 s for {what}");
+            let events = self.step();
+            if let Some(result) = done(self, &events) {
+                return result;
+            }
+        }
+    }
+
+    /// Steps until the handshake ended
+    fn connected(&mut self) {
+        self.until("the handshake", |_, events| {
+            events.iter().any(|e| matches!(e, Event::Connected)).then_some(())
+        });
+    }
+
+    /// Sends a DATAGRAM frame of these frames
+    fn datagram(&mut self, frames: impl FnOnce(&mut Vec<u8>)) {
+        let mut datagram = Vec::new();
+        frames(&mut datagram);
+        self.connection().datagrams().send(Bytes::from(datagram), false).unwrap();
+        self.step();
+    }
+
+    /// Steps until the subscriber opened a stream, and ended its request. Returns the stream, and when it ended.
+    fn request(&mut self) -> (StreamId, Instant) {
+        let mut stream = None;
+        self.until("a request", |peer, events| {
+            if events.iter().any(|e| matches!(e, Event::Stream(StreamEvent::Opened { dir: Dir::Bi }))) {
+                stream = peer.connection().streams().accept(Dir::Bi);
+            }
+            let id = stream?;
+            let mut stream = peer.connection().recv_stream(id);
+            let mut chunks = stream.read(true).unwrap();
+            let ended = loop {
+                match chunks.next(usize::MAX) {
+                    Ok(Some(chunk)) => assert!(chunk.bytes.is_empty(), "a request says nothing"),
+                    Ok(None) => break true,
+                    Err(ReadError::Blocked) => break false,
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            let _ = chunks.finalize();
+            ended.then(|| (id, Instant::now()))
+        })
+    }
+
+    /// Writes these frames on stream `id`, and ends it
+    fn answer(&mut self, id: StreamId, frames: impl FnOnce(&mut Vec<u8>)) {
+        let mut data = Vec::new();
+        frames(&mut data);
+        let mut stream = self.connection().send_stream(id);
+        assert_eq!(stream.write(&data).unwrap(), data.len());
+        stream.finish().unwrap();
+        self.step();
+    }
+
+    /// Reads stream `id` until it ends, or until `enough` bytes came. Returns what came, aligned to 8 as the frames,
+    /// and whether it ended.
+    fn read(&mut self, id: StreamId, enough: usize) -> (Vec<u64>, usize, bool) {
+        let mut data = Vec::new();
+        let ended = self.until("the latest values", |peer, _| {
+            let mut stream = peer.connection().recv_stream(id);
+            let mut chunks = stream.read(true).unwrap();
+            let ended = loop {
+                match chunks.next(usize::MAX) {
+                    Ok(Some(chunk)) => data.extend_from_slice(&chunk.bytes),
+                    Ok(None) => break Some(true),
+                    Err(ReadError::Blocked) => break (data.len() >= enough).then_some(false),
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            let _ = chunks.finalize();
+            ended
+        });
+        let mut words = vec![0u64; data.len().div_ceil(8)];
+        bytemuck::cast_slice_mut::<u64, u8>(&mut words)[..data.len()].copy_from_slice(&data);
+        (words, data.len(), ended)
+    }
+}
+
+/// Frames that `frames` appends: the kind of each, and the last sequence of a Heartbeat with the flag CONFLATED
+fn kinds(frames: &[u8]) -> (Vec<wire::Kind>, Option<u64>) {
+    let (mut kinds, mut up_to, mut offset) = (Vec::new(), None, 0);
+    while let Some(frame) = wire::read_frame(frames, &mut offset).unwrap() {
+        if frame.kind == wire::Kind::Heartbeat && frame.header.flags & wire::CONFLATED != 0 {
+            up_to = Some(frame.heartbeat().unwrap().last_sequence);
+        }
+        kinds.push(frame.kind);
+    }
+    assert_eq!(offset, frames.len(), "whole frames");
+    (kinds, up_to)
+}
+
+/// Quote `sequence` of symbol `symbol`, with these flags
+fn quote_of(out: &mut Vec<u8>, sequence: u64, symbol: u64, flags: u16) {
+    wire::append_message(out, sequence, 0, symbol, bytemuck::bytes_of(&QuoteMsg { seq: sequence }), flags);
+}
+
+/// A subscriber without a table of symbols, connected to the peer `fake`
+fn subscribing_to(fake: &Peer, params: &str) -> Engine {
+    engine(&format!(
+        "
+nodes:
+  - {{ type: UdpSubscriber, name: in, thread: net, params: {{ address: '127.0.0.1:{}', messages: {{ Quotes: \
+         md.Quote, Books: {{ type: md.Book, capacities: [1] }} }}, quic: {CLIENT}, reconnect: 50ms{params} }} }}
+  - {{ type: Recorder, name: recorder, thread: net }}
+",
+        fake.port()
+    ))
+}
+
+/// The latest values on a stream of the connection, in parts: the snapshot of a subscriber that connects, more than
+/// the 1 MiB the connection keeps. Live messages go meanwhile.
+#[test]
+fn a_snapshot_on_a_stream() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    const SYMBOLS: u64 = 20000;
+    let feed = format!("symbols: {SYMBOLS}, levels: 3");
+    let (mut a, mut b) = {
+        TO_SEND.store(0, Ordering::Release);
+        SYMBOL.store(u64::MAX, Ordering::Release);
+        let mut a = engine(&publishing("127.0.0.1:0", &feed, SERVER, ", recovery: true"));
+        // Quote k for symbol S(k % 20000): each symbol has its latest quote; the books, of every tenth, too
+        send_up_to(&mut a, SYMBOLS, SYMBOLS + SYMBOLS / 10);
+        let port = publisher(&mut a, |node| node.port());
+        let b = engine(&subscribing(port, 3, CLIENT, ", snapshot: true"));
+        (a, b)
+    };
+    let text = publisher(&mut a, |node| node.to_string());
+    assert!(text.ends_with("; QUIC, latest values on request"), "{text}");
+    assert_eq!(publisher(&mut a, |node| node.recovery_port()), publisher(&mut a, |node| node.port()));
+    wait_connected(&mut a, &mut b);
+    // Live quotes while the latest values come: newer, they are published whichever comes first
+    send_up_to(&mut a, SYMBOLS + 100, SYMBOLS + SYMBOLS / 10 + 110);
+    let snapshots =
+        |b: &mut Engine| subscriber(b, |node| (node.snapshots(), node.recoveries(), node.conflated()));
+    wait_for("the snapshot", || snapshots(&mut b).0 == 1);
+    wait_for("the live quotes", || quotes(&mut b).iter().any(|&(seq, _)| seq == SYMBOLS + 100));
+    let (_, recoveries, conflated) = snapshots(&mut b);
+    assert_eq!(recoveries, 0);
+    let (received, dropped, gaps, invalid) = counts(&mut b);
+    assert_eq!((dropped, gaps, invalid), (0, 0, 0));
+    // A latest value of each quote and book. The 110 live messages may come before theirs, which are then skipped, or
+    // be in it, and skipped themselves.
+    let keys = SYMBOLS + SYMBOLS / 10;
+    assert!((keys - 110..=keys).contains(&conflated), "{conflated} latest values");
+    assert!((keys..=keys + 110).contains(&received), "{received} received");
+    // The newest quote of each symbol, whichever way it came
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    let mut newest = vec![0; SYMBOLS as usize];
+    for (seq, symbol) in quotes(&mut b) {
+        let k: usize = table.at(symbol).name()[1..].parse().unwrap();
+        newest[k] = newest[k].max(seq);
+    }
+    for (k, &seq) in (0..).zip(&newest) {
+        let expected = match k {
+            0 => SYMBOLS,
+            1..=100 => SYMBOLS + k,
+            _ => k,
+        };
+        assert_eq!(seq, expected, "S{k}");
+    }
+    assert_eq!(publisher(&mut a, |node| (node.recoveries(), node.lost_datagrams())), (1, 0));
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// A gap: the subscriber gets the latest values on a stream of its connection, and the newest of each symbol wins
+#[test]
+fn a_gap_is_recovered_on_a_stream() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    SYMBOL.store(u64::MAX, Ordering::Release);
+    let mut a = engine(&publishing("127.0.0.1:0", "", SERVER, ", recovery: true"));
+    let (lose, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (port, thread) = relay(publisher(&mut a, |node| node.port()), lose.clone(), done.clone());
+    let mut b = engine(&subscribing(port, 1, CLIENT, ", recover: true"));
+    wait_connected(&mut a, &mut b);
+    send_up_to(&mut a, 1, 1);
+    wait_for("the quote", || counts(&mut b).0 == 1);
+    lose.store(true, Ordering::Release);
+    send_up_to(&mut a, 100, 100); // the first are lost, those that waited for the congestion window go later
+    std::thread::sleep(Duration::from_millis(50));
+    lose.store(false, Ordering::Release);
+    send_up_to(&mut a, 101, 101);
+    wait_for("the recovery", || subscriber(&mut b, |node| node.recoveries()) == 1);
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    let mut newest = [0; 5];
+    for (seq, symbol) in quotes(&mut b) {
+        let k: usize = table.at(symbol).name()[1..].parse().unwrap();
+        newest[k] = newest[k].max(seq);
+    }
+    assert_eq!(newest, [100, 101, 97, 98, 99], "the newest quote of S0 to S4");
+    // Quotes may also be dropped: the Symbol frames of S0, S2 to S4 were lost, until the latest values brought them
+    let (_, _, gaps, invalid) = counts(&mut b);
+    assert_eq!(invalid, 0);
+    assert!(gaps > 0);
+    std::thread::sleep(Duration::from_millis(200)); // nothing more is asked: the latest values cover the gap
+    assert_eq!(subscriber(&mut b, |node| (node.recoveries(), node.snapshots())), (1, 0));
+    assert_eq!(publisher(&mut a, |node| node.recoveries()), 1);
+    done.store(true, Ordering::Release);
+    thread.join().unwrap();
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// A recovery on a stream that fails is tried again 1 s later: the publisher ends the stream without the latest
+/// values, sends wrong data (the subscriber stops the stream at once), or resets it. When the connection ends, the next
+/// one asks again at once. Packets that keep coming don't hold up the latest values.
+#[test]
+fn a_recovery_on_a_stream_is_tried_again() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fake = Peer::publisher();
+    let mut b = subscribing_to(&fake, ", snapshot: true");
+    let port = fake.port();
+    fake.connected();
+    let hello = |out: &mut Vec<u8>| {
+        wire::append_hello(out, 8, "one", port);
+        wire::append_name(out, 0, "Quotes", QuoteMsg::INFO);
+    };
+    fake.datagram(|out| {
+        hello(out);
+        quote_of(out, 4, 0, 0);
+    });
+    // Ended without the latest values, wrong data, reset: each tried again 1 s later
+    let (first, mut at) = fake.request();
+    fake.answer(first, |_| {});
+    let mut again = |fake: &mut Peer| {
+        let (stream, next) = fake.request();
+        assert!(next - at >= Duration::from_secs(1), "tried again after {:?}", next - at);
+        at = next;
+        stream
+    };
+    let second = again(&mut fake);
+    let wrong = [0xff; 64]; // no frame
+    assert_eq!(fake.connection().send_stream(second).write(&wrong).unwrap(), 64);
+    fake.until("the stream stopped", |_, events| {
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Stream(StreamEvent::Stopped { id, .. }) if *id == second))
+            .then_some(())
+    });
+    let third = again(&mut fake);
+    fake.connection().send_stream(third).reset(VarInt::from_u32(7)).unwrap();
+    fake.step();
+    again(&mut fake);
+    // The connection ends: the next one asks again, at once
+    fake.connection().close(Instant::now(), VarInt::from_u32(0), Bytes::from_static(b"bye"));
+    fake.step();
+    fake.connection = None;
+    fake.connected();
+    fake.datagram(|out| {
+        hello(out);
+        quote_of(out, 5, 1, 0);
+    });
+    let connected = Instant::now();
+    let (fourth, asked) = fake.request();
+    assert!(asked - connected < Duration::from_millis(500), "asked after {:?}", asked - connected);
+    assert_eq!(subscriber(&mut b, |node| node.connections()), 2);
+    // Packets at each step of the subscriber, from threads that send it more than it reads
+    let flooding = Arc::new(AtomicBool::new(true));
+    let to = SocketAddr::from(([127, 0, 0, 1], subscriber(&mut b, |node| node.port())));
+    let floods: Vec<_> = (0..4)
+        .map(|_| {
+            let flooding = flooding.clone();
+            std::thread::spawn(move || {
+                let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+                while flooding.load(Ordering::Acquire) {
+                    let _ = socket.send_to(&[0], to); // not QUIC: dropped
+                }
+            })
+        })
+        .collect();
+    fake.answer(fourth, |out| {
+        hello(out);
+        quote_of(out, 3, 0, wire::CONFLATED); // older than quote 4: skipped
+        quote_of(out, 2, 2, wire::CONFLATED);
+        wire::append_heartbeat(out, 5, wire::CONFLATED);
+    });
+    fake.until("the snapshot", |_, _| (subscriber(&mut b, |node| node.snapshots()) == 1).then_some(()));
+    flooding.store(false, Ordering::Release);
+    for flood in floods {
+        flood.join().unwrap();
+    }
+    let seqs: Vec<u64> = quotes(&mut b).iter().map(|&(seq, _)| seq).collect();
+    assert_eq!(seqs, [4, 5, 2]);
+    assert_eq!(subscriber(&mut b, |node| (node.recoveries(), node.conflated(), node.dropped())), (0, 1, 0));
+    // Nothing more is asked
+    let quiet = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < quiet {
+        let events = fake.step();
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Stream(StreamEvent::Opened { .. }))),
+            "asked again"
+        );
+    }
+    b.stop().unwrap();
+}
+
+/// What a publisher answers on the streams of a subscriber: the latest values, then the end of the stream; a stream
+/// the subscriber gives up is given up; without `recovery`, the end of the stream at once
+#[test]
+fn requests_on_streams() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    SYMBOL.store(u64::MAX, Ordering::Release);
+    let mut a = engine(&publishing("127.0.0.1:0", "symbols: 20000", SERVER, ", recovery: true"));
+    send_up_to(&mut a, 20000, 20000);
+    let mut fake = Peer::subscriber(publisher(&mut a, |node| node.port()));
+    fake.connected();
+    let request = |fake: &mut Peer| {
+        let id = fake.connection().streams().open(Dir::Bi).unwrap();
+        fake.connection().send_stream(id).finish().unwrap();
+        fake.step();
+        id
+    };
+    // Given up after its first bytes: the publisher stops, and the connection stays
+    let first = request(&mut fake);
+    let (_, size, ended) = fake.read(first, 1);
+    assert!(!ended && size > 0, "{size} bytes");
+    fake.connection().recv_stream(first).stop(VarInt::from_u32(0)).unwrap();
+    fake.step();
+    std::thread::sleep(Duration::from_millis(100));
+    fake.step();
+    assert_eq!(publisher(&mut a, |node| (node.recoveries(), node.clients())), (0, 1));
+    // All of them: a Hello, the Symbols and the quotes, then a Heartbeat with the flag CONFLATED
+    let second = request(&mut fake);
+    let (words, size, ended) = fake.read(second, usize::MAX);
+    assert!(ended);
+    assert!(size > 1 << 20, "{size} bytes: more than the connection keeps");
+    let (kinds, up_to) = kinds(&bytemuck::cast_slice(&words)[..size]);
+    assert_eq!(up_to, Some(20000));
+    assert_eq!(kinds.first(), Some(&wire::Kind::Hello));
+    assert_eq!(kinds.last(), Some(&wire::Kind::Heartbeat));
+    let count = |kind: wire::Kind| kinds.iter().filter(|&&k| k == kind).count();
+    assert_eq!((count(wire::Kind::Symbol), count(wire::Kind::Message)), (20000, 20000));
+    assert_eq!(publisher(&mut a, |node| node.recoveries()), 1);
+    a.stop().unwrap();
+    // Without recovery: the end of the stream at once
+    TO_SEND.store(0, Ordering::Release);
+    let mut a = engine(&publishing("127.0.0.1:0", "", SERVER, ""));
+    send_up_to(&mut a, 5, 5);
+    let mut fake = Peer::subscriber(publisher(&mut a, |node| node.port()));
+    fake.connected();
+    let id = request(&mut fake);
+    assert_eq!(fake.read(id, usize::MAX).1, 0);
+    assert_eq!(publisher(&mut a, |node| node.recoveries()), 0);
+    a.stop().unwrap();
 }

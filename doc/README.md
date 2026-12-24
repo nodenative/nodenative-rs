@@ -99,7 +99,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps, frames larger than a datagram in Parts | done |
 | UDP recovery and snapshot: the latest values after a gap, and at each session of a publisher | done |
 | QUIC of the UDP nodes: a connection for each subscriber, the messages in DATAGRAM frames | done |
-| QUIC recovery and snapshot; threads that wait for sockets | next |
+| QUIC recovery and snapshot: the latest values on a stream of the connection | done |
+| Threads that wait for sockets | next |
 | HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |
