@@ -483,9 +483,10 @@ fn large_messages_in_parts() {
 #[test]
 fn a_backlog_is_dropped_and_shown_at_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // A symbol for each quote: their Symbol frames are dropped with them
-    let out = (SERVER, ", heartbeat: 10s, announce: 1h");
-    let (mut a, mut b) = pair("symbols: 32000", 1, out, (CLIENT, ""));
+    // A symbol for each quote: their Symbol frames are dropped with them. Buffers that hold the announcement that
+    // follows: a Symbol frame it loses goes again in 1 h only, and Windows lost some with the system's buffers.
+    let out = (SERVER, ", heartbeat: 10s, announce: 1h, sendBuffer: 1048576");
+    let (mut a, mut b) = pair("symbols: 32000", 1, out, (CLIENT, ", receiveBuffer: 1048576"));
     wait_connected(&mut a, &mut b);
     send_up_to(&mut a, 1, 1);
     wait_for("the quote", || counts(&mut b).0 == 1);
@@ -511,8 +512,7 @@ fn a_backlog_is_dropped_and_shown_at_once() {
     // A symbol of the round before the last, which waited when what waited was dropped: its Symbol frame went again
     let table = b.symbol_table::<MainSymbol>().unwrap();
     let name = MainSymbol::new(&format!("S{}", sent - 1500)).unwrap();
-    // The announcement goes as the congestion window lets it: on Windows, it took more than 500 ms
-    wait_for("its Symbol frame", || table.find(&name).is_some());
+    wait_for("its Symbol frame", || table.find(&name).is_some()); // as the congestion window lets it
     let (before, ..) = counts(&mut b);
     SYMBOL.store(sent - 1500, Ordering::Release);
     send_up_to(&mut a, sent + 5, sent + 5);
