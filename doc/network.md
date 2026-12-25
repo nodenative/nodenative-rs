@@ -214,11 +214,11 @@ dropped, and the sequence goes on from it: the subscriber starts at the first me
 again. `heartbeats()` counts the heartbeats. A datagram that doesn't hold whole and valid frames is counted by
 `invalid_datagrams()`. `port()` gives the port it receives on, also when the system chose it.
 
-A UdpSubscriber at an address of the host has its port alone: a second one fails to start. Several of them may join
-one multicast group on a host. A burst larger than the buffers of the system loses datagrams, also over QUIC: on
-Windows, a test lost some of a 128 KB message with the system's buffers, and none with `sendBuffer` and
-`receiveBuffer` of 1 MiB. On Windows, an ICMP error of an earlier datagram doesn't fail the next receive
-(`SIO_UDP_CONNRESET` is off), as on Linux and macOS.
+A UdpSubscriber at an address of the host has its port alone: a second one fails to start. Several of them may join one
+multicast group on a host. A burst larger than the buffers of the system loses datagrams, also over QUIC: on Windows,
+tests lost some of a 128 KB message, and of the announcement after a dropped backlog, with the system's buffers; none
+with `sendBuffer` and `receiveBuffer` of 1 MiB. On Windows, an ICMP error of an earlier datagram doesn't fail the next
+receive (`SIO_UDP_CONNRESET` is off), as on Linux and macOS.
 
 The subscriber puts the Part frames of each publisher together, and reads the frame once all its pieces came, in order.
 A piece lost or out of order loses the frame: a lost message shows its gap at the next one, as when it is lost whole.
