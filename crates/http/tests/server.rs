@@ -595,7 +595,7 @@ fn http3() {
 #[test]
 fn http3_idle_connections_and_the_stop() {
     let mut engine = engine(&format!(
-        "idleTimeout: 300ms, listeners: [{{ h3: '127.0.0.1:0', {} }}], plugins: [{{ type: Faulty }}]",
+        "idleTimeout: 500ms, listeners: [{{ h3: '127.0.0.1:0', {} }}], plugins: [{{ type: Faulty }}]",
         tls_files()
     ));
     let h3 = address(&mut engine, 0);
@@ -609,14 +609,16 @@ fn http3_idle_connections_and_the_stop() {
         assert!(closed.is_ok(), "closed when idle");
         let start = Instant::now();
         assert!(client.send("GET", "/sleep/0", &[], "").await.is_err());
-        // A connection that is idle, and one with a request that runs while the server stops
+        // A connection that is idle, one that had a request, and one with a request that runs while the server stops.
+        // Each request comes as soon as its connection is open: a slow runner may take longer than idleTimeout to
+        // open the next one.
         let idle = H3Client::connect(h3, None).await.unwrap();
         let mut open = H3Client::connect(h3, None).await.unwrap();
+        assert_eq!(open.send("GET", "/sleep/0", &[], "").await.unwrap().body, "slept");
         let mut busy = H3Client::connect(h3, None).await.unwrap();
         let running = tokio::spawn(async move { busy.send("GET", "/sleep/400", &[], "").await });
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert_eq!(open.send("GET", "/sleep/0", &[], "").await.unwrap().body, "slept");
         (idle, open, running)
     });
     // A client that comes while the server stops is refused at once
