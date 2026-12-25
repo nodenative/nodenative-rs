@@ -1,0 +1,206 @@
+# Before (udp-quic e418eab) and after (udp-quic-recovery), in turns, the order swapped each round, 8 rounds,
+# 2026-12-24 21:06 to 21:18, each round started at a 1-minute load under 3 (the load column): send CASE=udp, in ns,
+# default builds and builds with every function aligned to 64 (-a64); relay CASE=quic and CASE=udp, in µs, the
+# aligned builds only
+build	round	load	bench	columns of the bench
+# round 1 21:06:15
+before	1	2.90	send	udp: 200000 messages, one every 10 µs	3558	18240	3925	37
+after	1	2.90	send	udp: 200000 messages, one every 10 µs	3461	17735	3824	55
+before-a64	1	2.90	send	udp: 200000 messages, one every 10 µs	3530	19138	3897	28
+before-a64	1	2.90	relay	rust	quic	1	25.9	28.8	131.1
+before-a64	1	2.90	relay	rust	quic	2	25.8	27.9	119.5
+before-a64	1	2.90	relay	rust	quic	3	26.3	29.3	122.9
+before-a64	1	2.90	relay	rust	quic	4	26.8	30.0	106.8
+before-a64	1	2.90	relay	rust	quic	5	26.1	29.4	128.1
+before-a64	1	2.90	relay	rust	udp	1	16.0	18.3	97.7
+before-a64	1	2.90	relay	rust	udp	2	15.8	18.3	102.0
+before-a64	1	2.90	relay	rust	udp	3	16.1	18.1	96.8
+before-a64	1	2.90	relay	rust	udp	4	15.6	18.0	87.4
+before-a64	1	2.90	relay	rust	udp	5	15.6	17.3	87.0
+after-a64	1	2.90	send	udp: 200000 messages, one every 10 µs	3515	17888	3853	32
+after-a64	1	2.90	relay	rust	quic	1	26.6	30.2	115.5
+after-a64	1	2.90	relay	rust	quic	2	27.4	31.5	95.9
+after-a64	1	2.90	relay	rust	quic	3	26.1	30.8	118.4
+after-a64	1	2.90	relay	rust	quic	4	27.6	31.4	83.5
+after-a64	1	2.90	relay	rust	quic	5	26.2	31.4	173.6
+after-a64	1	2.90	relay	rust	udp	1	16.1	19.0	93.3
+after-a64	1	2.90	relay	rust	udp	2	16.1	18.3	68.0
+after-a64	1	2.90	relay	rust	udp	3	16.2	18.7	49.1
+after-a64	1	2.90	relay	rust	udp	4	16.8	19.3	72.9
+after-a64	1	2.90	relay	rust	udp	5	15.7	19.2	119.1
+# round 2 21:07:07
+after-a64	2	2.87	send	udp: 200000 messages, one every 10 µs	3650	21677	4207	73
+after-a64	2	2.87	relay	rust	quic	1	26.6	29.5	152.9
+after-a64	2	2.87	relay	rust	quic	2	26.6	29.3	141.9
+after-a64	2	2.87	relay	rust	quic	3	26.3	30.0	120.6
+after-a64	2	2.87	relay	rust	quic	4	26.0	29.8	80.6
+after-a64	2	2.87	relay	rust	quic	5	26.9	31.0	148.4
+after-a64	2	2.87	relay	rust	udp	1	16.3	18.7	47.2
+after-a64	2	2.87	relay	rust	udp	2	15.9	17.8	96.1
+after-a64	2	2.87	relay	rust	udp	3	16.2	18.0	67.8
+after-a64	2	2.87	relay	rust	udp	4	15.8	17.7	78.0
+after-a64	2	2.87	relay	rust	udp	5	16.1	18.1	53.1
+before-a64	2	2.87	send	udp: 200000 messages, one every 10 µs	3599	19760	3984	18
+before-a64	2	2.87	relay	rust	quic	1	26.5	30.6	77.9
+before-a64	2	2.87	relay	rust	quic	2	25.8	30.1	92.6
+before-a64	2	2.87	relay	rust	quic	3	26.7	31.0	109.8
+before-a64	2	2.87	relay	rust	quic	4	26.3	30.7	95.8
+before-a64	2	2.87	relay	rust	quic	5	26.4	31.0	129.2
+before-a64	2	2.87	relay	rust	udp	1	15.8	18.5	68.7
+before-a64	2	2.87	relay	rust	udp	2	16.2	19.1	55.9
+before-a64	2	2.87	relay	rust	udp	3	16.3	18.8	55.7
+before-a64	2	2.87	relay	rust	udp	4	16.3	18.7	64.2
+before-a64	2	2.87	relay	rust	udp	5	16.4	19.1	84.1
+after	2	2.87	send	udp: 200000 messages, one every 10 µs	3579	14306	3904	31
+before	2	2.87	send	udp: 200000 messages, one every 10 µs	3582	17078	3896	15
+# round 3 21:08:28
+before	3	2.34	send	udp: 200000 messages, one every 10 µs	3513	19301	3992	84
+after	3	2.34	send	udp: 200000 messages, one every 10 µs	3505	11312	3844	30
+before-a64	3	2.34	send	udp: 200000 messages, one every 10 µs	3570	21226	4064	39
+before-a64	3	2.34	relay	rust	quic	1	26.9	30.8	127.0
+before-a64	3	2.34	relay	rust	quic	2	25.5	30.2	105.0
+before-a64	3	2.34	relay	rust	quic	3	26.7	30.4	165.9
+before-a64	3	2.34	relay	rust	quic	4	27.3	31.6	166.4
+before-a64	3	2.34	relay	rust	quic	5	27.0	31.1	121.3
+before-a64	3	2.34	relay	rust	udp	1	16.4	18.5	69.3
+before-a64	3	2.34	relay	rust	udp	2	16.3	19.1	76.1
+before-a64	3	2.34	relay	rust	udp	3	16.4	18.4	62.9
+before-a64	3	2.34	relay	rust	udp	4	16.8	19.1	66.6
+before-a64	3	2.34	relay	rust	udp	5	16.1	18.1	61.6
+after-a64	3	2.34	send	udp: 200000 messages, one every 10 µs	3649	17830	4007	78
+after-a64	3	2.34	relay	rust	quic	1	26.7	31.3	108.8
+after-a64	3	2.34	relay	rust	quic	2	27.0	30.6	66.1
+after-a64	3	2.34	relay	rust	quic	3	26.4	30.7	80.5
+after-a64	3	2.34	relay	rust	quic	4	29.1	33.4	103.5
+after-a64	3	2.34	relay	rust	quic	5	27.4	31.9	83.4
+after-a64	3	2.34	relay	rust	udp	1	16.5	19.7	63.1
+after-a64	3	2.34	relay	rust	udp	2	16.1	19.8	81.3
+after-a64	3	2.34	relay	rust	udp	3	16.3	19.3	61.3
+after-a64	3	2.34	relay	rust	udp	4	16.5	19.1	55.3
+after-a64	3	2.34	relay	rust	udp	5	16.4	19.4	40.7
+# round 4 21:09:20
+after-a64	4	2.82	send	udp: 200000 messages, one every 10 µs	3465	17870	3832	29
+after-a64	4	2.82	relay	rust	quic	1	25.9	29.0	106.9
+after-a64	4	2.82	relay	rust	quic	2	26.3	30.2	92.3
+after-a64	4	2.82	relay	rust	quic	3	28.4	31.5	102.0
+after-a64	4	2.82	relay	rust	quic	4	26.7	30.6	147.3
+after-a64	4	2.82	relay	rust	quic	5	26.6	30.9	107.4
+after-a64	4	2.82	relay	rust	udp	1	15.5	18.6	71.2
+after-a64	4	2.82	relay	rust	udp	2	15.9	18.8	93.4
+after-a64	4	2.82	relay	rust	udp	3	15.6	18.4	74.2
+after-a64	4	2.82	relay	rust	udp	4	15.7	18.7	61.8
+after-a64	4	2.82	relay	rust	udp	5	16.3	18.8	66.5
+before-a64	4	2.82	send	udp: 200000 messages, one every 10 µs	3869	19800	4199	41
+before-a64	4	2.82	relay	rust	quic	1	27.9	32.3	118.6
+before-a64	4	2.82	relay	rust	quic	2	29.1	34.5	121.2
+before-a64	4	2.82	relay	rust	quic	3	28.1	32.8	119.4
+before-a64	4	2.82	relay	rust	quic	4	29.6	33.8	113.6
+before-a64	4	2.82	relay	rust	quic	5	28.8	34.2	125.7
+before-a64	4	2.82	relay	rust	udp	1	17.6	21.9	110.6
+before-a64	4	2.82	relay	rust	udp	2	17.1	20.6	75.0
+before-a64	4	2.82	relay	rust	udp	3	17.7	20.0	74.0
+before-a64	4	2.82	relay	rust	udp	4	18.1	20.8	77.5
+before-a64	4	2.82	relay	rust	udp	5	18.5	21.3	97.8
+after	4	2.82	send	udp: 200000 messages, one every 10 µs	4208	11754	4445	16
+before	4	2.82	send	udp: 200000 messages, one every 10 µs	3745	9104	3964	21
+# round 5 21:10:12
+before	5	2.93	send	udp: 200000 messages, one every 10 µs	3825	21146	4238	8
+after	5	2.93	send	udp: 200000 messages, one every 10 µs	3646	19454	4000	18
+before-a64	5	2.93	send	udp: 200000 messages, one every 10 µs	3652	11606	3935	24
+before-a64	5	2.93	relay	rust	quic	1	26.0	31.2	106.1
+before-a64	5	2.93	relay	rust	quic	2	28.5	33.1	111.8
+before-a64	5	2.93	relay	rust	quic	3	26.1	31.9	91.1
+before-a64	5	2.93	relay	rust	quic	4	29.3	32.3	89.6
+before-a64	5	2.93	relay	rust	quic	5	26.9	32.5	122.9
+before-a64	5	2.93	relay	rust	udp	1	17.2	18.9	48.6
+before-a64	5	2.93	relay	rust	udp	2	16.5	19.9	45.3
+before-a64	5	2.93	relay	rust	udp	3	16.3	19.6	75.4
+before-a64	5	2.93	relay	rust	udp	4	17.3	19.3	64.0
+before-a64	5	2.93	relay	rust	udp	5	16.4	19.2	66.4
+after-a64	5	2.93	send	udp: 200000 messages, one every 10 µs	3591	18099	3926	29
+after-a64	5	2.93	relay	rust	quic	1	27.8	33.2	97.0
+after-a64	5	2.93	relay	rust	quic	2	28.3	33.1	106.9
+after-a64	5	2.93	relay	rust	quic	3	28.8	31.9	72.2
+after-a64	5	2.93	relay	rust	quic	4	28.5	33.0	77.7
+after-a64	5	2.93	relay	rust	quic	5	29.4	33.2	98.3
+after-a64	5	2.93	relay	rust	udp	1	16.7	20.4	71.2
+after-a64	5	2.93	relay	rust	udp	2	17.9	19.6	56.2
+after-a64	5	2.93	relay	rust	udp	3	18.4	20.4	72.5
+after-a64	5	2.93	relay	rust	udp	4	17.9	20.6	71.1
+after-a64	5	2.93	relay	rust	udp	5	16.2	20.2	70.3
+# round 6 21:12:04
+after-a64	6	2.60	send	udp: 200000 messages, one every 10 µs	3898	21896	4511	63
+after-a64	6	2.60	relay	rust	quic	1	26.5	32.4	96.5
+after-a64	6	2.60	relay	rust	quic	2	29.2	33.5	66.2
+after-a64	6	2.60	relay	rust	quic	3	27.4	32.7	135.9
+after-a64	6	2.60	relay	rust	quic	4	27.8	33.0	158.6
+after-a64	6	2.60	relay	rust	quic	5	29.1	33.9	122.8
+after-a64	6	2.60	relay	rust	udp	1	16.3	18.8	92.0
+after-a64	6	2.60	relay	rust	udp	2	15.8	19.1	62.8
+after-a64	6	2.60	relay	rust	udp	3	17.7	19.5	72.2
+after-a64	6	2.60	relay	rust	udp	4	16.8	19.5	63.5
+after-a64	6	2.60	relay	rust	udp	5	16.2	19.4	80.4
+before-a64	6	2.60	send	udp: 200000 messages, one every 10 µs	3708	20011	4115	39
+before-a64	6	2.60	relay	rust	quic	1	27.3	32.3	86.6
+before-a64	6	2.60	relay	rust	quic	2	29.7	32.7	100.6
+before-a64	6	2.60	relay	rust	quic	3	27.8	32.7	79.9
+before-a64	6	2.60	relay	rust	quic	4	27.9	32.8	77.3
+before-a64	6	2.60	relay	rust	quic	5	29.3	33.7	120.2
+before-a64	6	2.60	relay	rust	udp	1	17.3	20.3	57.5
+before-a64	6	2.60	relay	rust	udp	2	16.5	19.7	49.5
+before-a64	6	2.60	relay	rust	udp	3	16.9	19.7	60.7
+before-a64	6	2.60	relay	rust	udp	4	16.0	19.9	71.3
+before-a64	6	2.60	relay	rust	udp	5	15.9	19.8	64.4
+after	6	2.60	send	udp: 200000 messages, one every 10 µs	3756	7231	3992	41
+before	6	2.60	send	udp: 200000 messages, one every 10 µs	3764	7872	3976	31
+# round 7 21:17:26
+before	7	2.74	send	udp: 200000 messages, one every 10 µs	3544	19225	3907	36
+after	7	2.74	send	udp: 200000 messages, one every 10 µs	3593	19050	3944	12
+before-a64	7	2.74	send	udp: 200000 messages, one every 10 µs	3451	17549	3801	11
+before-a64	7	2.74	relay	rust	quic	1	27.1	30.8	105.2
+before-a64	7	2.74	relay	rust	quic	2	27.3	30.1	154.2
+before-a64	7	2.74	relay	rust	quic	3	27.6	30.9	130.9
+before-a64	7	2.74	relay	rust	quic	4	27.1	31.0	108.8
+before-a64	7	2.74	relay	rust	quic	5	26.6	30.4	175.7
+before-a64	7	2.74	relay	rust	udp	1	16.3	19.0	99.2
+before-a64	7	2.74	relay	rust	udp	2	15.9	18.8	67.1
+before-a64	7	2.74	relay	rust	udp	3	17.3	19.7	65.9
+before-a64	7	2.74	relay	rust	udp	4	16.2	19.3	76.1
+before-a64	7	2.74	relay	rust	udp	5	16.3	18.3	130.2
+after-a64	7	2.74	send	udp: 200000 messages, one every 10 µs	3609	21280	4121	74
+after-a64	7	2.74	relay	rust	quic	1	26.6	31.4	103.0
+after-a64	7	2.74	relay	rust	quic	2	26.8	31.6	79.5
+after-a64	7	2.74	relay	rust	quic	3	26.7	32.3	140.5
+after-a64	7	2.74	relay	rust	quic	4	27.4	31.9	113.0
+after-a64	7	2.74	relay	rust	quic	5	26.6	31.6	90.7
+after-a64	7	2.74	relay	rust	udp	1	17.0	19.1	70.6
+after-a64	7	2.74	relay	rust	udp	2	16.1	19.4	71.5
+after-a64	7	2.74	relay	rust	udp	3	16.8	19.5	71.2
+after-a64	7	2.74	relay	rust	udp	4	18.2	19.9	68.7
+after-a64	7	2.74	relay	rust	udp	5	18.1	19.7	73.3
+# round 8 21:18:18
+after-a64	8	2.58	send	udp: 200000 messages, one every 10 µs	3471	17060	3802	38
+after-a64	8	2.58	relay	rust	quic	1	27.3	30.5	132.3
+after-a64	8	2.58	relay	rust	quic	2	26.5	30.7	112.2
+after-a64	8	2.58	relay	rust	quic	3	26.6	30.8	96.2
+after-a64	8	2.58	relay	rust	quic	4	26.7	31.7	97.2
+after-a64	8	2.58	relay	rust	quic	5	26.4	31.2	101.4
+after-a64	8	2.58	relay	rust	udp	1	15.8	18.2	89.4
+after-a64	8	2.58	relay	rust	udp	2	16.2	19.1	92.2
+after-a64	8	2.58	relay	rust	udp	3	16.6	19.2	65.3
+after-a64	8	2.58	relay	rust	udp	4	16.6	19.3	72.2
+after-a64	8	2.58	relay	rust	udp	5	15.9	19.0	60.4
+before-a64	8	2.58	send	udp: 200000 messages, one every 10 µs	3600	13082	3901	14
+before-a64	8	2.58	relay	rust	quic	1	26.9	31.3	134.9
+before-a64	8	2.58	relay	rust	quic	2	26.9	31.8	104.1
+before-a64	8	2.58	relay	rust	quic	3	27.0	31.2	76.6
+before-a64	8	2.58	relay	rust	quic	4	26.0	30.7	114.2
+before-a64	8	2.58	relay	rust	quic	5	26.4	32.8	109.8
+before-a64	8	2.58	relay	rust	udp	1	16.2	19.0	72.4
+before-a64	8	2.58	relay	rust	udp	2	16.4	19.6	71.4
+before-a64	8	2.58	relay	rust	udp	3	16.5	19.7	55.8
+before-a64	8	2.58	relay	rust	udp	4	17.4	20.0	75.7
+before-a64	8	2.58	relay	rust	udp	5	17.3	19.8	38.5
+after	8	2.58	send	udp: 200000 messages, one every 10 µs	3769	20646	4145	19
+before	8	2.58	send	udp: 200000 messages, one every 10 µs	3620	18009	3942	46
+# end 21:18:40 load { 3.74 6.48 6.83 }
