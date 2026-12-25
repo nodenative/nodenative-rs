@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use crate::message::Message;
 use crate::record::{MAX_ARRAYS, RawRecord, RecordInfo, convert};
-use crate::symbol::SymbolId;
+use crate::symbol::{MsgSymbol, MsgSymbols, SymbolId};
 
 /// Converted messages nested in handlers that publish again
 const MAX_DEPTH: usize = 4;
@@ -46,13 +46,24 @@ pub enum DispatchError {
     TooLarge(String),
     #[error("message {message}: {conflict}")]
     Versions { message: String, conflict: String },
+    #[error("message {message}: symbols that don't fit together, {conflict}")]
+    Symbols { message: String, conflict: String },
 }
 
-/// A subscriber or a publisher, with the version it uses. `node` is `None` outside a node, e.g. in a test.
+/// A subscriber or a publisher, with the version it uses and the symbols it names. `node` is `None` outside a node,
+/// e.g. in a test.
 #[derive(Clone, Debug)]
 pub struct Endpoint {
     pub node: Option<Rc<str>>,
     pub info: &'static RecordInfo,
+    pub symbols: MsgSymbols,
+}
+
+impl Endpoint {
+    /// `publisher feed`, `subscriber risk`; `publisher (no node)` outside a node
+    pub fn named(&self, role: &str) -> String {
+        format!("{role} {}", self.node.as_deref().unwrap_or("(no node)"))
+    }
 }
 
 /// A closure `Fn(SymbolId, RawRecord)` as a function pointer and its data: a call loads no vtable
@@ -382,14 +393,15 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Calls `handler` for each message, in the version `M`. The dispatcher keeps `node` as its subscriber.
-    pub fn subscribe<M, F>(&self, node: Option<&str>, handler: F) -> Result<(), DispatchError>
-    where
-        M: Message + ?Sized,
-        F: Fn(SymbolId, &M) + 'static,
-    {
+    /// Calls `handler` for each message, in the version `M`, about symbols of type `S` ([`NoSymbol`](crate::NoSymbol)
+    /// for none): `subscribe::<BookMsg, StockSym>(node, handler)`. The dispatcher keeps `node` as its subscriber.
+    pub fn subscribe<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
+        &self,
+        node: Option<&str>,
+        handler: impl Fn(SymbolId, &M) + 'static,
+    ) -> Result<(), DispatchError> {
         self.check(M::INFO, node)?;
-        self.add_subscriber(node, M::INFO, move |symbol, raw| {
+        self.add_subscriber(node, M::INFO, S::msg_symbols(), move |symbol, raw| {
             // SAFETY: the subscriber is registered with M::INFO, so it gets records that read as it
             handler(symbol, unsafe { M::from_raw(raw) });
         });
@@ -398,24 +410,30 @@ impl Dispatcher {
 
     /// Calls `handler` with the bytes of each message, in the version of the dispatcher ([`info`](Self::info)): for a
     /// node that handles any type, e.g. to record or forward messages
-    pub fn subscribe_raw<F>(&self, node: Option<&str>, handler: F) -> Result<(), DispatchError>
+    pub fn subscribe_raw<F>(
+        &self,
+        node: Option<&str>,
+        symbols: MsgSymbols,
+        handler: F,
+    ) -> Result<(), DispatchError>
     where
         F: Fn(SymbolId, RawRecord<'_>) + 'static,
     {
         self.check(self.info, node)?;
-        self.add_subscriber(node, self.info, handler);
+        self.add_subscriber(node, self.info, symbols, handler);
         Ok(())
     }
 
     /// The same for what forwards the messages of this thread elsewhere, e.g. to other threads: it is called before
     /// the other subscribers, so that a message that another handler publishes because of this one is forwarded after
-    /// it. It doesn't get what a [`relay_publisher`](Self::relay_publisher) publishes, which came from elsewhere.
+    /// it. It doesn't get what a [`relay_publisher`](Self::relay_publisher) publishes, which came from elsewhere. It
+    /// carries any symbols.
     pub fn subscribe_forward<F>(&self, node: Option<&str>, handler: F) -> Result<(), DispatchError>
     where
         F: Fn(SymbolId, RawRecord<'_>) + 'static,
     {
         self.check(self.info, node)?;
-        let endpoint = Endpoint { node: node.map(Rc::from), info: self.info };
+        let endpoint = Endpoint { node: node.map(Rc::from), info: self.info, symbols: MsgSymbols::Any };
         let subscriber = Subscriber { endpoint, handler: Handler::new(handler), forwards: true };
         self.wiring.borrow_mut().subscribers.insert(0, subscriber);
         Ok(())
@@ -425,48 +443,59 @@ impl Dispatcher {
         &self,
         node: Option<&str>,
         info: &'static RecordInfo,
+        symbols: MsgSymbols,
         handler: impl Fn(SymbolId, RawRecord<'_>) + 'static,
     ) {
-        let endpoint = Endpoint { node: node.map(Rc::from), info };
+        let endpoint = Endpoint { node: node.map(Rc::from), info, symbols };
         let subscriber = Subscriber { endpoint, handler: Handler::new(handler), forwards: false };
         self.wiring.borrow_mut().subscribers.push(subscriber);
     }
 
-    /// A publisher of the version `M`, maybe an older one than the dispatcher's. The dispatcher keeps `node`.
-    pub fn publisher<M: Message + ?Sized>(&self, node: Option<&str>) -> Result<Publisher<M>, DispatchError> {
-        Ok(Publisher { route: self.add_publisher(node, M::INFO)?, _message: PhantomData })
+    /// A publisher of the version `M`, maybe an older one than the dispatcher's, about symbols of type `S`
+    /// ([`NoSymbol`](crate::NoSymbol) for none): `publisher::<BookMsg, StockSym>(node)`. The dispatcher keeps `node`.
+    pub fn publisher<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
+        &self,
+        node: Option<&str>,
+    ) -> Result<Publisher<M>, DispatchError> {
+        Ok(Publisher {
+            route: self.add_route(node, M::INFO, S::msg_symbols(), false)?,
+            _message: PhantomData,
+        })
     }
 
     /// A publisher of records that come as bytes, in the version of the dispatcher
-    pub fn raw_publisher(&self, node: Option<&str>) -> Result<RawPublisher, DispatchError> {
-        Ok(RawPublisher { route: self.add_route(node, self.info, false)? })
+    pub fn raw_publisher(
+        &self,
+        node: Option<&str>,
+        symbols: MsgSymbols,
+    ) -> Result<RawPublisher, DispatchError> {
+        Ok(RawPublisher { route: self.add_route(node, self.info, symbols, false)? })
     }
 
     /// The same for messages that come from elsewhere, e.g. another thread: they go to the subscribers, but not to
-    /// those of [`subscribe_forward`](Self::subscribe_forward), which would send them back
+    /// those of [`subscribe_forward`](Self::subscribe_forward), which would send them back. It carries any symbols:
+    /// their publishers are elsewhere.
     pub fn relay_publisher(&self, node: Option<&str>) -> Result<RawPublisher, DispatchError> {
-        Ok(RawPublisher { route: self.add_route(node, self.info, true)? })
+        Ok(RawPublisher { route: self.add_route(node, self.info, MsgSymbols::Any, true)? })
     }
 
-    fn add_publisher(
-        &self,
-        node: Option<&str>,
-        info: &'static RecordInfo,
-    ) -> Result<Rc<Route>, DispatchError> {
-        self.add_route(node, info, false)
-    }
-
-    /// The route of a version, shared by its publishers. A relay's skips the subscribers that forward.
+    /// The route of a version, shared by its publishers. A relay's skips the subscribers that forward. A node that
+    /// publishes one version with the same symbols twice is kept once.
     fn add_route(
         &self,
         node: Option<&str>,
         info: &'static RecordInfo,
+        symbols: MsgSymbols,
         relay: bool,
     ) -> Result<Rc<Route>, DispatchError> {
         self.check(info, node)?;
         let mut wiring = self.wiring.borrow_mut();
-        if !wiring.publishers.iter().any(|p| p.node.as_deref() == node && p.info.same_layout(info)) {
-            wiring.publishers.push(Endpoint { node: node.map(Rc::from), info });
+        if !wiring
+            .publishers
+            .iter()
+            .any(|p| p.node.as_deref() == node && p.info.same_layout(info) && p.symbols == symbols)
+        {
+            wiring.publishers.push(Endpoint { node: node.map(Rc::from), info, symbols });
         }
         let known = wiring.routes.iter().find(|route| route.relay == relay && route.info.same_layout(info));
         Ok(known.cloned().unwrap_or_else(|| {
@@ -485,12 +514,25 @@ impl Dispatcher {
         self.main.publish(symbol, message.raw())
     }
 
-    /// Checks the versions, and builds the routes from the publishers to the subscribers
+    /// The symbols of the messages, from what the publishers and subscribers name: see [`MsgSymbols::fit`]. The
+    /// engine checks them on all threads, with the nodes that read the name elsewhere.
+    pub fn symbols(&self) -> Result<MsgSymbols, String> {
+        let wiring = self.wiring.borrow();
+        let publishers = wiring.publishers.iter().map(|p| (p.named("publisher"), p.symbols.clone()));
+        let subscribers =
+            wiring.subscribers.iter().map(|s| (s.endpoint.named("subscriber"), s.endpoint.symbols.clone()));
+        MsgSymbols::fit(&publishers.chain(subscribers).collect::<Vec<_>>())
+    }
+
+    /// Checks the symbols and the versions, and builds the routes from the publishers to the subscribers
     pub fn start(&self) -> Result<(), DispatchError> {
-        let mut wiring = self.wiring.borrow_mut();
-        if wiring.started {
+        if self.started() {
             return Ok(());
         }
+        if let Err(conflict) = self.symbols() {
+            return Err(DispatchError::Symbols { message: self.name.clone(), conflict });
+        }
+        let mut wiring = self.wiring.borrow_mut();
         if let Some((array, _)) =
             self.info.arrays.iter().zip(&wiring.capacities).find(|(_, capacity)| **capacity == 0)
         {

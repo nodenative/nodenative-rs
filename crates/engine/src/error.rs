@@ -43,6 +43,11 @@ pub enum EngineError {
     #[error("no publisher for these messages:{0}")]
     NoPublisher(String),
     #[error(
+        "the publishers, subscribers and readers of these messages name symbols that don't fit together, one table \
+         (any of its levels and versions) or NoSymbol:{0}"
+    )]
+    Symbols(String),
+    #[error(
         "message {message} is published on the thread {from} and subscribed on the thread {to}, by {nodes}: add a node \
          of type Disruptor that carries it"
     )]

@@ -6,7 +6,7 @@ use std::hint::black_box;
 use std::rc::Rc;
 use std::time::Instant;
 
-use nodenative::{Dispatcher, Flex, Publisher, SymbolId, element, message};
+use nodenative::{Dispatcher, Flex, NoSymbol, Publisher, SymbolId, element, message};
 
 #[message("trading.Order", version = 1)]
 #[derive(Default)]
@@ -130,9 +130,9 @@ fn orders(name: &str, subscribers: usize) {
     let nodes: Vec<_> = (0..subscribers).map(|_| Rc::new(Node::default())).collect();
     for node in &nodes {
         let node = node.clone();
-        dispatcher.subscribe(None, move |symbol, order| node.on_order(symbol, order)).unwrap();
+        dispatcher.subscribe::<_, NoSymbol>(None, move |symbol, order| node.on_order(symbol, order)).unwrap();
     }
-    let publisher = dispatcher.publisher(None).unwrap();
+    let publisher = dispatcher.publisher::<_, NoSymbol>(None).unwrap();
     dispatcher.start().unwrap();
     publish_orders(name, &publisher);
     black_box(nodes);
@@ -142,8 +142,10 @@ fn converted_order() {
     let dispatcher = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
     let node = Rc::new(Node::default());
     let subscriber = node.clone();
-    dispatcher.subscribe(None, move |symbol, order| subscriber.on_order_v2(symbol, order)).unwrap();
-    let publisher = dispatcher.publisher(None).unwrap();
+    dispatcher
+        .subscribe::<_, NoSymbol>(None, move |symbol, order| subscriber.on_order_v2(symbol, order))
+        .unwrap();
+    let publisher = dispatcher.publisher::<_, NoSymbol>(None).unwrap();
     dispatcher.start().unwrap();
     publish_orders("order v1 to a v2 subscriber (copy)", &publisher);
     black_box(node);
@@ -153,21 +155,21 @@ fn converted_order() {
 fn chain() {
     let last = Rc::new(Node::default());
     let first = Dispatcher::of::<OrderMsg>("Orders0", &[]).unwrap();
-    let publisher = first.publisher::<OrderMsg>(None).unwrap();
+    let publisher = first.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     let mut from = first;
     let mut dispatchers = Vec::new();
     for name in ["Orders1", "Orders2"] {
         let to = Dispatcher::of::<OrderMsg>(name, &[]).unwrap();
-        let (node, next) = (Rc::new(Node::default()), to.publisher::<OrderMsg>(None).unwrap());
+        let (node, next) = (Rc::new(Node::default()), to.publisher::<OrderMsg, NoSymbol>(None).unwrap());
         let handler = move |symbol, order: &OrderMsg| {
             node.on_order(symbol, order);
             let _ = next.publish(symbol, order);
         };
-        from.subscribe(None, handler).unwrap();
+        from.subscribe::<_, NoSymbol>(None, handler).unwrap();
         dispatchers.push(std::mem::replace(&mut from, to));
     }
     let node = last.clone();
-    from.subscribe(None, move |symbol, order| node.on_order(symbol, order)).unwrap();
+    from.subscribe::<_, NoSymbol>(None, move |symbol, order| node.on_order(symbol, order)).unwrap();
     dispatchers.push(from);
     for dispatcher in &dispatchers {
         dispatcher.start().unwrap();
@@ -180,12 +182,14 @@ fn books(name: &str, both_versions: bool) {
     let dispatcher = Dispatcher::of::<Flex<BookV2Msg>>("Book", &[64, 256]).unwrap();
     let node = Rc::new(Node::default());
     let subscriber = node.clone();
-    dispatcher.subscribe(None, move |symbol, book| subscriber.on_book(symbol, book)).unwrap();
+    dispatcher.subscribe::<_, NoSymbol>(None, move |symbol, book| subscriber.on_book(symbol, book)).unwrap();
     if both_versions {
         let subscriber = node.clone();
-        dispatcher.subscribe(None, move |symbol, book| subscriber.on_book_v2(symbol, book)).unwrap();
+        dispatcher
+            .subscribe::<_, NoSymbol>(None, move |symbol, book| subscriber.on_book_v2(symbol, book))
+            .unwrap();
     }
-    let publisher = dispatcher.publisher::<Flex<BookMsg>>(None).unwrap();
+    let publisher = dispatcher.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
     dispatcher.start().unwrap();
     let mut book = BookMsg::boxed(64, 256);
     for price in 0..10 {

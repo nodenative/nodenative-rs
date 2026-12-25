@@ -18,8 +18,8 @@ symbols:
     version: 2                       # optional: no node may use a newer one
     table: instruments               # optional: a symbol for each row of a table, see tables.md
 messages:                            # optional: nodes add the names they publish
-  - { name: TradingStatus, type: bool }
-  - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 } }
+  - { name: TradingStatus, type: bool, symbols: none }  # optional symbols: checked with the nodes, see nodes.md
+  - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 }, symbols: equity.Stock }
 threads:                             # optional
   - { name: books, wait: spin }      # spin, yield or sleep (the default), see threads.md
 nodes:

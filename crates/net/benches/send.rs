@@ -60,7 +60,11 @@ struct FeedNode {
 impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
-        Ok(Self { sent: Cell::new(0), next: Cell::new(Instant::now()), ticks: ctx.publisher("Ticks", &[])? })
+        Ok(Self {
+            sent: Cell::new(0),
+            next: Cell::new(Instant::now()),
+            ticks: ctx.publisher::<_, MainSymbol>("Ticks", &[])?,
+        })
     }
 }
 
@@ -88,7 +92,11 @@ impl Node for BurstNode {
             }
         }
         ctx.poll(Self::poll);
-        Ok(Self { sent: Cell::new(0), symbol: Cell::new(0), ticks: ctx.publisher("Ticks", &[])? })
+        Ok(Self {
+            sent: Cell::new(0),
+            symbol: Cell::new(0),
+            ticks: ctx.publisher::<_, MainSymbol>("Ticks", &[])?,
+        })
     }
 }
 
@@ -131,7 +139,7 @@ struct LatencySinkNode {
 
 impl Node for LatencySinkNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Latency", |node: &Self, _, latency: &LatencyMsg| {
+        ctx.subscribe::<_, MainSymbol>("Latency", |node: &Self, _, latency: &LatencyMsg| {
             node.got.borrow_mut().push(*latency)
         })?;
         Ok(Self::default())

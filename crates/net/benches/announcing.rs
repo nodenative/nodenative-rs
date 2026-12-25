@@ -58,7 +58,12 @@ impl Node for FeedNode {
             .map(|k| table.get_index(&MainSymbol::new(&format!("S{k}")).unwrap()))
             .collect::<Result<_, _>>()?;
         ctx.poll(Self::poll);
-        Ok(Self { symbols, sent: Cell::new(0), next: Cell::new(0), ticks: ctx.publisher("Ticks", &[])? })
+        Ok(Self {
+            symbols,
+            sent: Cell::new(0),
+            next: Cell::new(0),
+            ticks: ctx.publisher::<_, MainSymbol>("Ticks", &[])?,
+        })
     }
 }
 
@@ -92,7 +97,7 @@ struct RecorderNode {
 
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Ticks", |node: &Self, _, tick: &TickMsg| {
+        ctx.subscribe::<_, MainSymbol>("Ticks", |node: &Self, _, tick: &TickMsg| {
             if tick.n > SYMBOLS {
                 node.latencies.borrow_mut().push(now() - tick.sent);
             }

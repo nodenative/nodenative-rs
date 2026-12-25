@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use nodenative::config::parse_yaml;
-use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message, pin_thread};
+use nodenative::{
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message, pin_thread,
+};
 
 /// Nanoseconds of a steady clock
 fn now() -> i64 {
@@ -39,7 +41,7 @@ struct FeedNode {
 
 impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        Ok(Self { ticks: ctx.publisher("Ticks", &[])? })
+        Ok(Self { ticks: ctx.publisher::<_, MainSymbol>("Ticks", &[])? })
     }
 }
 
@@ -94,7 +96,7 @@ struct ReaderNode;
 impl Node for ReaderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let record = RECORD.lock().unwrap().clone().expect("the run sets it");
-        ctx.subscribe("Ticks", move |_: &Self, _, tick: &TickMsg| record.on_tick(tick))?;
+        ctx.subscribe::<_, MainSymbol>("Ticks", move |_: &Self, _, tick: &TickMsg| record.on_tick(tick))?;
         Ok(Self)
     }
 }

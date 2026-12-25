@@ -67,7 +67,7 @@ struct RecorderNode;
 
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Ping", |_: &Self, _, ping: &PingMsg| {
+        ctx.subscribe::<_, MainSymbol>("Ping", |_: &Self, _, ping: &PingMsg| {
             DONE_AT.store(now(), Ordering::Relaxed);
             DONE.store(ping.n, Ordering::Release);
         })?;

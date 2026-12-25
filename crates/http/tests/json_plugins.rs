@@ -71,7 +71,7 @@ struct Recorder;
 
 impl Node for Recorder {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Orders", |_: &Self, symbol, order: &OrderMsg| {
+        ctx.subscribe::<_, MainSymbol>("Orders", |_: &Self, symbol, order: &OrderMsg| {
             let thread = std::thread::current().id();
             ORDERS.lock().unwrap().push((symbol, order.order_id, order.qty, thread));
         })?;
@@ -357,6 +357,7 @@ fn many_clients_at_once() {
 fn on_the_engine_thread() {
     let _serial = serial();
     let config = "
+symbols: [{ type: main, capacity: 8 }] # those of the recorder
 nodes:
   - { type: OrderRecorder, name: recorder }
   - type: HttpServer

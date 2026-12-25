@@ -80,7 +80,7 @@ impl Node for SenderNode {
             false => SymbolId(0),
         };
         ctx.poll(Self::poll);
-        Ok(Self { symbol, sent: Cell::new(0), publisher: ctx.publisher("Ping", &[])? })
+        Ok(Self { symbol, sent: Cell::new(0), publisher: ctx.publisher::<_, MainSymbol>("Ping", &[])? })
     }
 }
 
@@ -107,7 +107,7 @@ struct ReceiverNode;
 
 impl Node for ReceiverNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Ping", |_: &Self, _, status: &StatusMsg| {
+        ctx.subscribe::<_, MainSymbol>("Ping", |_: &Self, _, status: &StatusMsg| {
             let shared = shared();
             let now = shared.epoch.elapsed().as_nanos() as u64;
             let trip = now - shared.sent_at.load(Ordering::Relaxed);

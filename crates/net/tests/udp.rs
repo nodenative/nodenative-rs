@@ -98,8 +98,8 @@ impl Node for FeedNode {
             levels,
             symbols,
             sent: Cell::new(0),
-            quotes: ctx.publisher("Quotes", &[])?,
-            books: ctx.publisher("Books", &[levels.max(1)])?,
+            quotes: ctx.publisher::<_, MainSymbol>("Quotes", &[])?,
+            books: ctx.publisher::<_, MainSymbol>("Books", &[levels.max(1)])?,
             book: RefCell::new(BookMsg::boxed(levels.max(1))),
         })
     }
@@ -139,10 +139,10 @@ struct RecorderNode {
 
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+        ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
             node.quotes.borrow_mut().push((quote.seq, symbol, quote.bid));
         })?;
-        ctx.subscribe("Books", |node: &Self, _, book: &Flex<BookMsg>| {
+        ctx.subscribe::<_, MainSymbol>("Books", |node: &Self, _, book: &Flex<BookMsg>| {
             let levels = book.array(BookMsg::LEVELS);
             let right = levels.iter().enumerate().all(|(at, level)| level.price == at as i64);
             node.books.borrow_mut().push((book.seq, levels.len(), right));
@@ -850,7 +850,7 @@ fn config_errors() {
     let node = |node_type: &str, thread: &str, params: &str| {
         format!(
             "nodes:\n  - {{ type: Feed, name: feed, thread: feed }}\n  - {{ type: {node_type}, name: n{thread}, \
-             params: {{ {params} }} }}"
+             params: {{ {params} }} }}\nsymbols: [{{ type: main, capacity: 16 }}]"
         )
     };
     let column = |config: &str, text: &str| config.lines().nth(2).unwrap().find(text).unwrap() + 1;

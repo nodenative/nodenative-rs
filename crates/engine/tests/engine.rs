@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use nodenative::config::{Value, parse_yaml};
 use nodenative::{
-    Dispatcher, Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, PublishError, Publisher, Registry,
-    SymbolId, element, message, symbol,
+    Dispatcher, Engine, Flex, MainSymbol, MsgSymbols, NoSymbol, Node, NodeContext, NodeResult, PublishError,
+    Publisher, Registry, SymbolId, element, message, symbol,
 };
 use serde::Deserialize;
 
@@ -115,7 +115,10 @@ impl Node for StatusNode {
         let params: StatusParams = ctx.params()?;
         let venues = ctx.symbol_table::<MainSymbol>()?;
         let venue = venues.get_index(&MainSymbol::new(&params.venue)?)?;
-        Ok(Self { venue, status: ctx.publisher(&ctx.publish_name("status", "Status")?, &[])? })
+        Ok(Self {
+            venue,
+            status: ctx.publisher::<_, MainSymbol>(&ctx.publish_name("status", "Status")?, &[])?,
+        })
     }
     fn start_publish(&self) -> NodeResult {
         Ok(self.status.publish(self.venue, &BoolMsg { value: 1 })?)
@@ -131,11 +134,14 @@ struct WatchNode {
 
 impl Node for WatchNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe(&ctx.subscribe_name("status", "Status")?, Self::on_status)?;
+        ctx.subscribe::<_, MainSymbol>(&ctx.subscribe_name("status", "Status")?, Self::on_status)?;
         if ctx.info().config.get("subscribe").is_some_and(|roles| roles.get("other").is_some()) {
-            ctx.subscribe(&ctx.subscribe_name("other", None)?, |node: &Self, _, _: &BoolMsg| {
-                node.others.set(node.others.get() + 1);
-            })?;
+            ctx.subscribe::<_, MainSymbol>(
+                &ctx.subscribe_name("other", None)?,
+                |node: &Self, _, _: &BoolMsg| {
+                    node.others.set(node.others.get() + 1);
+                },
+            )?;
         }
         Ok(Self::default())
     }
@@ -159,8 +165,8 @@ impl Node for EveryNode {
     }
     fn on_message_name(&self, ctx: &mut NodeContext<'_, Self>, message: &Rc<Dispatcher>) -> NodeResult {
         self.heard.borrow_mut().push(message.name().into());
-        ctx.publisher::<BoolMsg>("Heard", &[])?;
-        ctx.subscribe_raw(message, |node, _, message| {
+        ctx.publisher::<BoolMsg, NoSymbol>("Heard", &[])?;
+        ctx.subscribe_raw(message, MsgSymbols::Any, |node, _, message| {
             node.bytes.set(node.bytes.get() + message.bytes().len())
         })
     }
@@ -170,7 +176,7 @@ struct BookNode;
 
 impl Node for BookNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.publisher::<Flex<BookMsg>>("Book", &[4, 8])?;
+        ctx.publisher::<Flex<BookMsg>, NoSymbol>("Book", &[4, 8])?;
         Ok(Self)
     }
 }
@@ -180,7 +186,7 @@ struct NewerNode;
 
 impl Node for NewerNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Status", |_: &Self, _, _: &BoolV2Msg| ())?;
+        ctx.subscribe::<_, MainSymbol>("Status", |_: &Self, _, _: &BoolV2Msg| ())?;
         Ok(Self)
     }
 }

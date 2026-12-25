@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use nodenative_core::text;
-use nodenative_core::{SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, SymbolId, SymbolStore};
 use serde::Deserialize;
 use tracing::{Level, info};
 
@@ -80,7 +80,6 @@ impl Node for MsgPrinter {
         })?;
         let Params { format, symbols, capacity, .. } = params.to()?;
         let messages = params.get("messages").expect("Params has messages");
-        let ring = ctx.ring(messages, capacity)?;
         let symbols = match &symbols {
             Some(table) => Some(
                 ctx.symbol_store(table)
@@ -88,6 +87,8 @@ impl Node for MsgPrinter {
             ),
             None => None,
         };
+        // Prints the names of the symbols of its table, and the messages about no symbol
+        let ring = ctx.ring(messages, capacity, MsgSymbols::table_or_any(symbols.as_ref()))?;
         ctx.poll(Self::step);
         Ok(Self {
             name: info.name.clone(),

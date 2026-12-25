@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use bytemuck::Pod;
 use nodenative_channel::LastValueCache;
 use nodenative_config::ConfigError;
-use nodenative_core::{Message, RawRecord, RecordInfo, SymbolId};
+use nodenative_core::{Message, MsgSymbols, RawRecord, RecordInfo, SymbolId};
 use serde::Deserialize;
 
 use crate::filter::Filter;
@@ -97,6 +97,11 @@ impl LvcNode {
         Ok(Self { filter: Filter::new(at("messages"))?, symbols, cells, copies, kept: Vec::new(), info })
     }
 
+    /// The symbol type of its cells
+    pub(crate) fn symbols(&self) -> &str {
+        &self.symbols
+    }
+
     pub fn name(&self) -> &str {
         &self.info.name
     }
@@ -180,6 +185,8 @@ pub(crate) struct ReaderSlot {
     pub message: String,
     /// Of the reader's type; `None` for a reader of any type
     pub info: Option<&'static RecordInfo>,
+    /// Those it reads: the start checks them with those of the name
+    pub symbols: MsgSymbols,
     pub started: OnceLock<Started>,
 }
 

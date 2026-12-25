@@ -25,8 +25,9 @@ struct VolumeNode {
 
 impl Node for VolumeNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Trades", Self::on_trade)?;
-        Ok(Self { symbols: ctx.symbol_table()?, total: Cell::new(0), volume: ctx.publisher("Volume", &[])? })
+        ctx.subscribe::<_, MainSymbol>("Trades", Self::on_trade)?; // trades of the symbols of the table main
+        let volume = ctx.publisher::<_, MainSymbol>("Volume", &[])?;
+        Ok(Self { symbols: ctx.symbol_table()?, total: Cell::new(0), volume })
     }
 }
 

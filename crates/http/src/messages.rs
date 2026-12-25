@@ -12,7 +12,7 @@ use futures_util::stream::FuturesOrdered;
 use http::StatusCode;
 use nodenative_config::Kind;
 use nodenative_core::text::{JsonRecords, to_json, write_json_string};
-use nodenative_core::{PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{NamedPublisher, NodeResult, RawLvcReader};
 use serde_json::value::RawValue;
 use tokio::sync::oneshot;
@@ -88,7 +88,7 @@ impl HttpPlugin for MsgPublisher {
                 .into());
         }
         let symbols = entry.get("symbols").map(|value| symbol_store(ctx, value)).transpose()?;
-        let publishers = ctx.node().raw_publishers(messages)?;
+        let publishers = ctx.node().raw_publishers(messages, MsgSymbols::table_or_any(symbols.as_ref()))?;
         let names = publishers.iter().enumerate().map(|(at, named)| (named.name.clone(), at)).collect();
         let (jobs, receiver) = mpsc::channel();
         let publishing = Publishing {
@@ -367,7 +367,9 @@ impl HttpPlugin for Lvc {
             if readers.contains_key(&name) {
                 return Err(value.error(format!("the message {name} is there twice")).into());
             }
-            let reader = ctx.node().raw_lvc(&name);
+            // It finds the symbols by name in its table
+            let reader =
+                ctx.node().raw_lvc(&name, MsgSymbols::Table { store: store.clone(), or_none: false });
             readers.insert(name, reader);
         }
         Ok(Self { store, readers })

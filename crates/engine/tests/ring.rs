@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use nodenative::config::parse_yaml;
 use nodenative::latency::cpu_ticks;
 use nodenative::{
-    Engine, Flex, Node, NodeContext, NodeResult, NodeRing, Publisher, RawRecord, Record, Registry, RingStart,
-    SymbolId, element, message,
+    Engine, Flex, MsgSymbols, NoSymbol, Node, NodeContext, NodeResult, NodeRing, Publisher, RawRecord,
+    Record, Registry, RingStart, SymbolId, element, message,
 };
 use serde::Deserialize;
 
@@ -50,8 +50,8 @@ impl Node for FeedNode {
         Ok(Self {
             params: ctx.params()?,
             sent: Cell::new(0),
-            orders: ctx.publisher("Orders", &[])?,
-            books: ctx.publisher("Books", &[4])?,
+            orders: ctx.publisher::<_, NoSymbol>("Orders", &[])?,
+            books: ctx.publisher::<_, NoSymbol>("Books", &[4])?,
             book: RefCell::new(BookMsg::boxed(4)),
         })
     }
@@ -116,7 +116,11 @@ impl Node for CollectorNode {
         let timed = params.get("timed").map_or(Ok(false), |value| value.to())?;
         let messages = params.get("messages").expect("messages");
         ctx.poll_input(Self::poll);
-        let ring = if timed { ctx.timed_ring(messages, capacity)? } else { ctx.ring(messages, capacity)? };
+        let ring = if timed {
+            ctx.timed_ring(messages, capacity, MsgSymbols::Any)?
+        } else {
+            ctx.ring(messages, capacity, MsgSymbols::Any)?
+        };
         Ok(Self { ring: Some(ring), timed, start_ticks: Cell::new(cpu_ticks()), ..Self::default() })
     }
 

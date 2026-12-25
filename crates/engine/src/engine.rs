@@ -8,7 +8,7 @@ use std::time::Duration;
 use nodenative_config::{Kind, Value};
 use nodenative_core::table::Table;
 use nodenative_core::{
-    DispatchError, Dispatcher, Message, Record, RecordInfo, Symbol, SymbolStore, SymbolTable,
+    DispatchError, Dispatcher, Message, MsgSymbol, Record, RecordInfo, Symbol, SymbolStore, SymbolTable,
 };
 use tracing::{debug, error, info};
 
@@ -393,10 +393,14 @@ impl Engine {
     }
 
     /// A reader of a message name in the `LVC` that keeps it, for code outside the nodes: e.g. a thread of the
-    /// application. Nodes get theirs with [`NodeContext::lvc`](crate::NodeContext::lvc). Before the start.
-    pub fn lvc_reader<M: Message + ?Sized>(&self, message: &str) -> Result<LvcReader<M>, EngineError> {
+    /// application. Nodes get theirs with [`NodeContext::lvc`](crate::NodeContext::lvc). Before the start. `S` is the
+    /// symbol type of the messages, as for a node.
+    pub fn lvc_reader<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
+        &self,
+        message: &str,
+    ) -> Result<LvcReader<M>, EngineError> {
         self.check_not_started(|| format!("a reader of {message}"))?;
-        Ok(self.shared.lvc_reader(ENGINE_THREAD, message))
+        Ok(self.shared.lvc_reader(ENGINE_THREAD, message, S::msg_symbols()))
     }
 
     // Latency

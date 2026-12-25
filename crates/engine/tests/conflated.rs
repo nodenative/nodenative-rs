@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, Flex, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element, message,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
+    message,
 };
 use serde::Deserialize;
 
@@ -67,8 +68,8 @@ impl Node for FeedNode {
         Ok(Self {
             params: ctx.params()?,
             sent: Cell::new(0),
-            quotes: ctx.publisher("Quotes", &[])?,
-            books: ctx.publisher("Books", &[8])?,
+            quotes: ctx.publisher::<_, MainSymbol>("Quotes", &[])?,
+            books: ctx.publisher::<_, MainSymbol>("Books", &[8])?,
             book: RefCell::new(BookMsg::boxed(8)),
         })
     }
@@ -129,15 +130,18 @@ struct KeepNode {
 impl Node for KeepNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let params: KeepParams = ctx.params()?;
-        ctx.subscribe("Quotes", |node: &Self, symbol: SymbolId, quote: &QuoteMsg| {
+        ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, symbol: SymbolId, quote: &QuoteMsg| {
             assert_eq!(quote.bid, 10 * quote.seq as i64, "a whole message");
             node.got.borrow_mut().push(("Quotes", symbol.0, quote.seq, Vec::new()));
         })?;
         if params.books {
-            ctx.subscribe("Books", |node: &Self, symbol: SymbolId, book: &Flex<BookMsg>| {
-                let levels = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
-                node.got.borrow_mut().push(("Books", symbol.0, book.seq, levels));
-            })?;
+            ctx.subscribe::<_, MainSymbol>(
+                "Books",
+                |node: &Self, symbol: SymbolId, book: &Flex<BookMsg>| {
+                    let levels = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
+                    node.got.borrow_mut().push(("Books", symbol.0, book.seq, levels));
+                },
+            )?;
         }
         Ok(Self::default())
     }

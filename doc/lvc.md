@@ -22,7 +22,7 @@ nodes:
 A node gets a reader in `new()`, and reads it whenever it wants, e.g. in a poller:
 
 ```rust
-use nodenative::{LvcReader, Node, NodeContext, NodeResult, SymbolId, message};
+use nodenative::{LvcReader, MainSymbol, Node, NodeContext, NodeResult, SymbolId, message};
 
 #[message("md.Quote", version = 1)]
 struct QuoteMsg {
@@ -38,7 +38,7 @@ struct RiskNode {
 impl Node for RiskNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::check);
-        Ok(Self { quotes: ctx.lvc("Quotes"), last: Default::default() })
+        Ok(Self { quotes: ctx.lvc::<_, MainSymbol>("Quotes"), last: Default::default() })
     }
 }
 
@@ -62,14 +62,14 @@ impl RiskNode {
 | `read(symbol, &mut buffer)` | the same for any message, e.g. `LvcReader<Flex<BookMsg>>`: it is copied into a `Vec<u64>` that the caller keeps, and returned as `&M` |
 | `version(symbol)` | the version of the latest message: it increases with each message of the symbol, 0 if none |
 
-`M` is the type of the name, in its version or an older one. A reader is `Clone`, `Send` and `Sync`: a node can give it
-to a thread of its own. Code outside the nodes gets one with `engine.lvc_reader::<M>("Quotes")`. A read before the start
-panics.
+`M` is the type of the name, in its version or an older one, and `S` the [symbol type](nodes.md#symbols-of-a-message) of
+its messages. A reader is `Clone`, `Send` and `Sync`: a node can give it to a thread of its own. Code outside the nodes
+gets one with `engine.lvc_reader::<M, S>("Quotes")`. A read before the start panics.
 
 A node that doesn't know the type of a name, e.g. to send its messages as JSON, gets a `RawLvcReader` with
-`ctx.raw_lvc("Quotes")`. Its `info()` is the type of the name, in the version of its dispatchers, and `read(symbol, &mut
-buffer)` gives the bytes of the latest message, with its arrays compacted: `nodenative::text::to_json(reader.info(),
-record.bytes())`. The HTTP plugin [Lvc](http.md#lvc) is such a node.
+`ctx.raw_lvc("Quotes", symbols)`. Its `info()` is the type of the name, in the version of its dispatchers, and
+`read(symbol, &mut buffer)` gives the bytes of the latest message, with its arrays compacted:
+`nodenative::text::to_json(reader.info(), record.bytes())`. The HTTP plugin [Lvc](http.md#lvc) is such a node.
 
 ## How
 
@@ -214,7 +214,7 @@ lvc prices (symbols main, 1000 cells, 2 copies): Quotes published by feed, read 
 
 | C++ | Rust | Why |
 |---|---|---|
-| `engine.addLvcSubscriber(this, "Quotes")`, then `subscriber.get<QuoteMsg>(symbol, msg)` | `ctx.lvc::<QuoteMsg>("Quotes")`, then `reader.get(symbol)` | The type is checked once, at the start, not at each read |
+| `engine.addLvcSubscriber<StockSym>(this, "Quotes")`, then `subscriber.get<QuoteMsg>(symbol, msg)` | `ctx.lvc::<QuoteMsg, StockSym>("Quotes")`, then `reader.get(symbol)` | The type is checked once, at the start, not at each read |
 | A wrong type throws at the read | The start fails | |
 | Cells 64 bytes apart on x86 | 128 bytes | Intel CPUs fetch lines in pairs: two cells on one pair slow each other down |
 | A second `begin()` of a cycle cache while a cycle is open throws `std::logic_error` | It doesn't compile | The cycle borrows the cache |

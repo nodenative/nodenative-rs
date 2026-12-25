@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use nodenative_config::{ConfigError, Kind, Value};
-use nodenative_core::RecordInfo;
 use nodenative_core::table::add_symbols;
+use nodenative_core::{MsgSymbols, RecordInfo};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tracing::warn;
@@ -70,6 +70,8 @@ struct MessageEntry {
     #[serde(rename = "capacity")]
     _capacity: Option<IgnoredAny>,
     version: Option<u32>,
+    /// The symbol type of the messages, or `none`
+    symbols: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +150,16 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
         let capacities = capacities(value.get("capacity"), info)?;
         let added = engine.add_message(&entry.name, &entry.type_name, &capacities, entry.version);
         added.map_err(|e| at(Some(value), e))?;
+        if let Some(symbols) = &entry.symbols {
+            // Checked at the start with those of the nodes
+            let symbols = match symbols.as_str() {
+                "none" => MsgSymbols::None,
+                name => MsgSymbols::Type(
+                    engine.registry().symbol(name, None).map_err(|e| at(value.get("symbols"), e))?,
+                ),
+            };
+            engine.shared.configure_symbols(&entry.name, symbols);
+        }
     }
     let mut threads = Vec::new();
     for value in section(config, "threads")? {

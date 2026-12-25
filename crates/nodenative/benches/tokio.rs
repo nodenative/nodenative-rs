@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Instant;
 
 use nodenative::channel::{Disruptor, Publisher as RingPublisher, Subscriber};
-use nodenative::{Dispatcher, SymbolId, message};
+use nodenative::{Dispatcher, NoSymbol, SymbolId, message};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc};
 
@@ -67,10 +67,12 @@ fn dispatcher(subscribers: usize) {
     for _ in 0..subscribers {
         let sum = sum.clone();
         orders
-            .subscribe(None, move |_, order: &OrderMsg| sum.set(sum.get().wrapping_add(order.price)))
+            .subscribe::<_, NoSymbol>(None, move |_, order: &OrderMsg| {
+                sum.set(sum.get().wrapping_add(order.price))
+            })
             .unwrap();
     }
-    let publisher = orders.publisher::<OrderMsg>(None).unwrap();
+    let publisher = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     measure(&format!("one thread: dispatcher, {subscribers} subscribers"), 101, || {
         let start = Instant::now();

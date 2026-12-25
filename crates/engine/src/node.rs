@@ -8,8 +8,8 @@ use nodenative_config::{Kind, Value};
 use nodenative_core::latency::{LatencyRecorder, latency_reporter};
 use nodenative_core::table::Table;
 use nodenative_core::{
-    DispatchError, Dispatcher, Message, Publisher, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId,
-    SymbolStore, SymbolTable,
+    DispatchError, Dispatcher, Message, MsgSymbol, MsgSymbols, Publisher, RawPublisher, RawRecord,
+    RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
 };
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -29,7 +29,7 @@ pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 ///
 /// ```
 /// use std::cell::Cell;
-/// use nodenative::{Node, NodeContext, NodeResult, Publisher, SymbolId, message};
+/// use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, message};
 ///
 /// #[message("md.Trade", version = 1)]
 /// struct TradeMsg { price: i64, qty: u64 }
@@ -49,8 +49,10 @@ pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 ///
 /// impl Node for VolumeNode {
 ///     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-///         ctx.subscribe("Trades", Self::on_trade)?;
-///         Ok(Self { params: ctx.params()?, total: Cell::new(0), volume: ctx.publisher("Volume", &[])? })
+///         // Trades and volumes of the symbols of the table main
+///         ctx.subscribe::<_, MainSymbol>("Trades", Self::on_trade)?;
+///         let volume = ctx.publisher::<_, MainSymbol>("Volume", &[])?;
+///         Ok(Self { params: ctx.params()?, total: Cell::new(0), volume })
 ///     }
 /// }
 ///
@@ -255,54 +257,64 @@ impl<N: Node> NodeContext<'_, N> {
         self.info.role(Side::Subscribe, role, default.into())
     }
 
-    /// The publisher of a message name, with the capacities of its arrays this node needs, one for each (none for a
-    /// message without arrays, or to leave them to the config). The first node of a name creates it.
-    pub fn publisher<M: Message + ?Sized>(
+    /// The publisher of a message name about symbols of type `S`, with the capacities of its arrays this node needs,
+    /// one for each (none for a message without arrays, or to leave them to the config):
+    /// `ctx.publisher::<BookMsg, StockSym>("Book", &[64, 256])`. `S` is [`NoSymbol`](nodenative_core::NoSymbol) for
+    /// messages about no symbol. The first node of a name creates it. The start checks that the nodes of a name name
+    /// symbols that fit together (`doc/nodes.md`, "Symbols of a message").
+    pub fn publisher<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
         &mut self,
         name: &str,
         capacities: &[u32],
     ) -> NodeResult<Publisher<M>> {
         let dispatcher = self.local.message(name, M::INFO, capacities)?;
-        let publisher = dispatcher.publisher::<M>(Some(&self.info.name))?;
+        let publisher = dispatcher.publisher::<M, S>(Some(&self.info.name))?;
         self.local.shared.announce(name);
         Ok(publisher)
     }
 
-    /// Calls a method of the node for each message of a name: `ctx.subscribe("Trades", Self::on_trade)`, or a closure
-    /// `|node, symbol, trade| ...`. A subscriber can come before the publishers. If they are on another thread, a
-    /// `Disruptor` node of the config brings the messages.
-    pub fn subscribe<M, F>(&mut self, name: &str, handler: F) -> NodeResult
-    where
-        M: Message + ?Sized,
-        F: Fn(&N, SymbolId, &M) + 'static,
-    {
+    /// Calls a method of the node for each message of a name about symbols of type `S`
+    /// ([`NoSymbol`](nodenative_core::NoSymbol) for none): `ctx.subscribe::<_, StockSym>("Trades", Self::on_trade)`,
+    /// or a closure `|node, symbol, trade| ...`. A subscriber can come before the publishers. If they are on another
+    /// thread, a `Disruptor` node of the config brings the messages.
+    pub fn subscribe<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
+        &mut self,
+        name: &str,
+        handler: impl Fn(&N, SymbolId, &M) + 'static,
+    ) -> NodeResult {
         let dispatcher = self.local.message(name, M::INFO, &[])?;
         dispatcher.check(M::INFO, Some(&self.info.name))?;
         let info = self.info.clone();
         self.bindings.push(Box::new(move |node, _| {
             let node = node.clone();
             let handler = move |symbol: SymbolId, message: &M| handler(&node, symbol, message);
-            dispatcher.subscribe(Some(&info.name), handler)
+            dispatcher.subscribe::<M, S>(Some(&info.name), handler)
         }));
         Ok(())
     }
 
-    /// A reader of the latest messages of a name, which an `LVC` node of the config keeps: the node can keep it, clone
-    /// it, and read it on any thread once the engine started. `M` is the type of the name, in its version or an older
-    /// one. The start fails if no `LVC` or two keep the name, or it has another type.
-    pub fn lvc<M: Message + ?Sized>(&mut self, message: &str) -> LvcReader<M> {
-        self.local.shared.lvc_reader(&self.info.name, message)
+    /// A reader of the latest messages of a name about symbols of type `S`, which an `LVC` node of the config keeps:
+    /// the node can keep it, clone it, and read it on any thread once the engine started. `M` is the type of the name,
+    /// in its version or an older one. The start fails if no `LVC` or two keep the name, or it has another type.
+    pub fn lvc<M: Message + ?Sized, S: MsgSymbol + ?Sized>(&mut self, message: &str) -> LvcReader<M> {
+        self.local.shared.lvc_reader(&self.info.name, message, S::msg_symbols())
     }
 
     /// The same for a message name whose type the node knows only when it runs, e.g. to send its messages as text.
     /// The start fails if no `LVC` or two keep the name.
-    pub fn raw_lvc(&mut self, message: &str) -> RawLvcReader {
-        self.local.shared.raw_lvc_reader(&self.info.name, message)
+    pub fn raw_lvc(&mut self, message: &str, symbols: MsgSymbols) -> RawLvcReader {
+        self.local.shared.raw_lvc_reader(&self.info.name, message, symbols)
     }
 
     /// Calls a method of the node with the bytes of each message, in the version of the dispatcher: for a node that
-    /// handles any type, in [`Node::on_message_name`]
-    pub fn subscribe_raw<F>(&mut self, message: &Rc<Dispatcher>, handler: F) -> NodeResult
+    /// handles any type, in [`Node::on_message_name`]. `symbols`: those it reads, e.g.
+    /// [`MsgSymbols::table_or_any`] of its `symbols` param.
+    pub fn subscribe_raw<F>(
+        &mut self,
+        message: &Rc<Dispatcher>,
+        symbols: MsgSymbols,
+        handler: F,
+    ) -> NodeResult
     where
         F: Fn(&N, SymbolId, RawRecord<'_>) + 'static,
     {
@@ -310,31 +322,39 @@ impl<N: Node> NodeContext<'_, N> {
         let (dispatcher, info) = (message.clone(), self.info.clone());
         self.bindings.push(Box::new(move |node, _| {
             let node = node.clone();
-            dispatcher.subscribe_raw(Some(&info.name), move |symbol, message| handler(&node, symbol, message))
+            let handler = move |symbol: SymbolId, message: RawRecord<'_>| handler(&node, symbol, message);
+            dispatcher.subscribe_raw(Some(&info.name), symbols, handler)
         }));
         Ok(())
     }
 
     /// The publisher of a message name whose type the node knows only when it runs, from the
     /// [`registry`](Self::registry): for a node that brings messages from elsewhere. `info` is the version the node
-    /// publishes, which must be the one of the name's dispatchers ([`RawPublisher::publish`]).
+    /// publishes, which must be the one of the name's dispatchers ([`RawPublisher::publish`]). `symbols`: those of the
+    /// messages, e.g. [`MsgSymbols::table_or_any`] of its `symbols` param.
     pub fn raw_publisher(
         &mut self,
         name: &str,
         info: &'static RecordInfo,
+        symbols: MsgSymbols,
         capacities: &[u32],
     ) -> NodeResult<(Rc<Dispatcher>, RawPublisher)> {
         let dispatcher = self.local.message(name, info, capacities)?;
         dispatcher.check(info, Some(&self.info.name))?;
-        let publisher = dispatcher.raw_publisher(Some(&self.info.name))?;
+        let publisher = dispatcher.raw_publisher(Some(&self.info.name), symbols)?;
         self.local.shared.announce(name);
         Ok((dispatcher, publisher))
     }
 
     /// The publishers of the names of a `messages` map of the params, for a node that brings messages from elsewhere:
     /// `{Quotes: md.Quote, Book: {type: md.Book, version: 2, capacities: [64, 256]}}`. Without `capacities` they come
-    /// from the config, or from other publishers. Errors have the place of the wrong value.
-    pub fn raw_publishers(&mut self, messages: &Value) -> NodeResult<Vec<NamedPublisher>> {
+    /// from the config, or from other publishers. Errors have the place of the wrong value. `symbols`: those of the
+    /// messages, as in [`raw_publisher`](Self::raw_publisher).
+    pub fn raw_publishers(
+        &mut self,
+        messages: &Value,
+        symbols: MsgSymbols,
+    ) -> NodeResult<Vec<NamedPublisher>> {
         /// A value of the map that is not only the type
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -360,7 +380,8 @@ impl<N: Node> NodeContext<'_, N> {
                 .registry()
                 .message(&spec.type_name, spec.version)
                 .map_err(|e| entry.value.error(e.to_string()))?;
-            let (dispatcher, publisher) = self.raw_publisher(&entry.key, info, &spec.capacities)?;
+            let (dispatcher, publisher) =
+                self.raw_publisher(&entry.key, info, symbols.clone(), &spec.capacities)?;
             publishers.push(NamedPublisher { name: entry.key.clone(), dispatcher, publisher });
         }
         Ok(publishers)
@@ -375,24 +396,36 @@ impl<N: Node> NodeContext<'_, N> {
     /// expressions between slashes, as the `messages` of a `Disruptor`), from every thread that publishes them, with
     /// room for `capacity` messages, rounded up to a power of 2. For a node that takes messages of any type off the
     /// hot path, e.g. to send them: a publisher only writes the message into the ring, and the node reads it on its own
-    /// thread, which publishes none of these names. The start fails if no name with a publisher matches.
-    pub fn ring(&mut self, messages: &Value, capacity: usize) -> NodeResult<NodeRing> {
-        self.new_ring(messages, capacity, false)
+    /// thread, which publishes none of these names. The start fails if no name with a publisher matches. `symbols`:
+    /// those the node reads, e.g. [`MsgSymbols::table_or_any`] of its `symbols` param.
+    pub fn ring(&mut self, messages: &Value, capacity: usize, symbols: MsgSymbols) -> NodeResult<NodeRing> {
+        self.new_ring(messages, capacity, symbols, false)
     }
 
     /// The same, with frames that start with the [`cpu_ticks`](nodenative_core::latency::cpu_ticks) of the publish: to
     /// measure how long a message waits in the ring, and what the node does with it. It costs the publishers a read of
     /// the clock.
-    pub fn timed_ring(&mut self, messages: &Value, capacity: usize) -> NodeResult<NodeRing> {
-        self.new_ring(messages, capacity, true)
+    pub fn timed_ring(
+        &mut self,
+        messages: &Value,
+        capacity: usize,
+        symbols: MsgSymbols,
+    ) -> NodeResult<NodeRing> {
+        self.new_ring(messages, capacity, symbols, true)
     }
 
-    fn new_ring(&mut self, messages: &Value, capacity: usize, timed: bool) -> NodeResult<NodeRing> {
+    fn new_ring(
+        &mut self,
+        messages: &Value,
+        capacity: usize,
+        symbols: MsgSymbols,
+        timed: bool,
+    ) -> NodeResult<NodeRing> {
         if !(2..=1 << 31).contains(&capacity) {
             return Err(messages.error("the capacity of a ring: from 2 to 2^31 messages").into());
         }
         let (node, thread) = (self.info.name.clone(), self.info.thread.clone());
-        let slot = Arc::new(RingSlot::new(node, thread, messages, capacity, timed)?);
+        let slot = Arc::new(RingSlot::new(node, thread, messages, capacity, symbols, timed)?);
         self.local.shared.add_ring(slot.clone());
         Ok(NodeRing::new(slot))
     }

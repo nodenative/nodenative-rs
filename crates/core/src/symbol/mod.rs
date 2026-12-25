@@ -2,6 +2,7 @@
 
 mod key;
 mod main_symbol;
+mod messages;
 mod store;
 mod table;
 
@@ -12,6 +13,7 @@ use bytemuck::{Pod, Zeroable};
 
 pub use key::SymbolKey;
 pub use main_symbol::{MainSymbol, NameTooLong};
+pub use messages::{MsgSymbol, MsgSymbols, NoSymbol};
 pub use store::{SymbolStore, TableFull};
 pub use table::SymbolTable;
 

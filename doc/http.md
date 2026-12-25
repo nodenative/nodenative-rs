@@ -473,7 +473,8 @@ engine.stop()?;
 `ctx.params()` reads the keys of the entry besides `type`, `path` and `roles`; `#[serde(deny_unknown_fields)]` refuses
 the others. A plugin that reads no params gets no keys: one is an error. `ctx.entry()` gives the whole entry, for a
 plugin that checks its keys itself, and `ctx.node()` the context of the node: its symbol tables, LVC readers and
-publishers.
+publishers. They name the [symbols of their messages](nodes.md#symbols-of-a-message): a plugin with `symbols` gives
+`MsgSymbols::table_or_any(Some(&store))`, which takes the messages about no symbol too, as MsgPublisher does.
 
 The routes run on the threads of the server, the node and its publishers on the node's thread. A plugin that publishes
 gives `ctx.poll()` a function that takes the work the routes send it, e.g. through a channel, and does it on the node's

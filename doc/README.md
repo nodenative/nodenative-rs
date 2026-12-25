@@ -71,6 +71,8 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | `table.at(id).x = 1` | `table.get_index_with(key, \|symbol\| ...)` | Other threads read a symbol once it has an ID, so it is filled before, and never changes after. |
 | Constructor, then `init()` | `Node::new(ctx)`, and `init()` if needed | The publishers are fields that always exist, not `Publisher()` until `init()`. |
 | `registerMsg` after the start throws | Doesn't compile | The `NodeContext` only exists before the start. |
+| `subscribeMsg<T, S, &Node::method>(name)` | `ctx.subscribe::<_, S>(name, Self::method)` | The method gives the message type. |
+| `store ? MsgSymbols::ofOrNone(*store) : MsgSymbols::any()` | `MsgSymbols::table_or_any(store.as_ref())` | One call for the nodes with an optional `symbols`. |
 | Virtual methods | A trait with defaults | |
 | `params()["depth"].asUnsigned(1000)` | `ctx.params::<Params>()` | A struct with `serde`. The errors have the file and line too. |
 | Exceptions | `Result` | |
@@ -84,6 +86,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 |---|---|
 | Records, messages, arrays, conversion between versions | done |
 | Dispatcher on one thread, `Publisher`, raw subscribers | done |
+| Symbols of a message: publishers, subscribers and readers name the symbol type, the start checks that they fit | done |
+| Versions of a process, LVC `from`, `SymbolRef<T>`, the SymbolPublisher node | next |
 | Threads of the nodes, Disruptor, ThrottleDisruptor and ConflatedDisruptor nodes between them | done |
 | LVC nodes | done, without shared memory |
 | Symbol tables, hierarchies, views by a parent or an older version, any thread | done |

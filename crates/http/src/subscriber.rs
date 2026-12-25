@@ -14,7 +14,7 @@ use http::{HeaderValue, StatusCode, header};
 use hyper::body::Frame;
 use nodenative_config::{Value, duration};
 use nodenative_core::text::{to_json, write_json_string};
-use nodenative_core::{SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, SymbolId, SymbolStore};
 use nodenative_engine::{NodeResult, NodeRing, RingStart};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -93,7 +93,8 @@ impl HttpPlugin for MsgSubscriber {
             },
             None => Duration::from_secs(15),
         };
-        let ring = ctx.node().ring(messages, capacity as usize)?;
+        let ring =
+            ctx.node().ring(messages, capacity as usize, MsgSymbols::table_or_any(symbols.as_ref()))?;
         let hub = Arc::new(Hub {
             names: OnceLock::new(),
             history: Mutex::new(History { events: VecDeque::new(), end: 0, last: 0 }),

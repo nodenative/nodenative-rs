@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodenative_config::duration;
-use nodenative_core::SymbolStore;
 use nodenative_core::latency::{LatencyRecorder, format_nanos};
+use nodenative_core::{MsgSymbols, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
 use rustls::{ServerConfig, ServerConnection};
 use serde::Deserialize;
@@ -183,12 +183,13 @@ impl Node for TcpPublisher {
         let tls = params.get("tls").map(|tls| tls::server_config(tls, "tls")).transpose()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
-        let ring = if latency.is_some() {
-            ctx.timed_ring(messages, capacity)?
-        } else {
-            ctx.ring(messages, capacity)?
-        };
         let symbols = symbol_store(ctx, &params)?;
+        let read = MsgSymbols::table_or_any(symbols.as_ref());
+        let ring = if latency.is_some() {
+            ctx.timed_ring(messages, capacity, read)?
+        } else {
+            ctx.ring(messages, capacity, read)?
+        };
         ctx.poll_input(Self::step);
         Ok(Self {
             name: info.name.clone(),

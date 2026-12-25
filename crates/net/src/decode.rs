@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use nodenative_config::Value;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
-use nodenative_core::{PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{NamedPublisher, Node, NodeContext, NodeResult};
 use tracing::{error, info, warn};
 
@@ -132,7 +132,8 @@ impl Decoder {
         let symbols = symbol_store(ctx, params)?;
         let messages =
             params.get("messages").ok_or_else(|| params.error("messages: the names to publish"))?;
-        let names = ctx.raw_publishers(messages)?;
+        // Without symbols, those of the publisher's messages, whatever their table
+        let names = ctx.raw_publishers(messages, MsgSymbols::table_or_any(symbols.as_ref()))?;
         let latency = ctx.latency_param("publish")?;
         Ok(Self {
             kind,

@@ -2,7 +2,8 @@
 
 A symbol is a [record](records.md) kept for the whole run, e.g. an instrument or a venue, declared with `#[symbol]`.
 The engine has one table for each symbol type of the config. `get_index()` gives the `SymbolId` of a symbol: a new one
-the first time, then always the same.
+the first time, then always the same. A message carries the ID of its symbol, and its publishers and subscribers name
+the symbol type: `ctx.publisher::<BookMsg, StockSym>` (see [Symbols of a message](nodes.md#symbols-of-a-message)).
 
 ```rust
 use std::sync::Arc;
