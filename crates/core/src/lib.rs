@@ -28,8 +28,9 @@ pub use record::{
     Fields, Flex, MAX_ARRAYS, RawRecord, Record, RecordId, RecordInfo, TextForm, Upgrade,
 };
 pub use symbol::{
-    MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolError,
-    SymbolHeader, SymbolId, SymbolIdOf, SymbolKey, SymbolStore, SymbolTable, SymbolTables, TableFull,
+    MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolChange,
+    SymbolChanges, SymbolError, SymbolHeader, SymbolId, SymbolIdOf, SymbolKey, SymbolStore, SymbolTable,
+    SymbolTables, TableFull,
 };
 
 /// For the code the macros generate

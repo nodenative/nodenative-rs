@@ -53,8 +53,9 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg`, the [`LatencyMonitor`] and the
-    /// [`MsgPrinter`](crate::MsgPrinter) nodes, and the table formats `csv`, `json` and `rows`
+    /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg`, the nodes [`LatencyMonitor`],
+    /// [`MsgPrinter`](crate::MsgPrinter) and [`SymbolPublisher`](crate::SymbolPublisher), and the table formats `csv`,
+    /// `json` and `rows`
     pub fn new() -> Self {
         let mut registry = Self {
             messages: vec![LatencyMsg::INFO],
@@ -64,6 +65,9 @@ impl Registry {
         };
         registry.add_node::<LatencyMonitor>(latency::TYPE).expect("the first node type");
         registry.add_node::<crate::MsgPrinter>(crate::printer::TYPE).expect("a node type of its own");
+        registry
+            .add_node::<crate::SymbolPublisher>(crate::symbol_publisher::TYPE)
+            .expect("a node type of its own");
         registry.add_table_format("csv", tables::read_csv, &["delimiter"]).expect("the first table format");
         registry.add_table_format("json", tables::read_json, &[]).expect("a table format of its own");
         registry.add_table_format("rows", tables::read_rows, &[]).expect("a table format of its own");

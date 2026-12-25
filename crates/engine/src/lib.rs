@@ -11,6 +11,7 @@
 //! - [`Engine::table`], [`TableSource`]: tables of reference data from the config, in the formats of the registry
 //! - [`LatencyMonitor`], [`NodeContext::latency`]: latencies that nodes measure, logged or published every interval
 //! - [`MsgPrinter`]: logs messages in their text form
+//! - [`SymbolPublisher`]: publishes the changes of a symbol table as messages
 //! - [`run`]: the `main()` of an application (feature `runner`)
 
 mod configure;
@@ -29,6 +30,7 @@ mod registry;
 mod ring;
 #[cfg(feature = "runner")]
 mod runner;
+mod symbol_publisher;
 mod tables;
 mod thread;
 mod wiring;
@@ -45,6 +47,7 @@ pub use registry::{Registry, RegistryError};
 pub use ring::{NodeRing, RingMessage, RingStart};
 #[cfg(feature = "runner")]
 pub use runner::{Args, load_config, run, run_with};
+pub use symbol_publisher::SymbolPublisher;
 pub use tables::{TableReader, TableSource, table_from_config};
 pub use thread::Wait;
 
