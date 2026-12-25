@@ -308,6 +308,37 @@ The identity of a symbol type comes from its Rust type, its `Hash` and `Eq`. For
 know, `#[symbol]` keeps them in `RecordInfo::key`, as functions of the bytes (`SymbolKey`): the same hash as
 `SymbolTable`.
 
+### SymbolIdOf fields
+
+A [`SymbolIdOf`](symbols.md#a-symbol-in-a-field-symbolidof) field holds the ID of a symbol of the publisher's tables.
+With `symbols` on both sides, the subscriber's handlers see its own IDs there, in the messages and in the symbols that
+name other symbols (an option's underlying stock):
+
+- The Name frame of a message gives the tables that its `SymbolIdOf` fields name, the table of the messages' symbols if
+  its symbols have such fields, and the tables that the fields of their symbols name, each with its levels (as the
+  Hello has them). It goes before the Symbol frames of its first message.
+- A message goes after the Symbol frame of each symbol it names, and a symbol after those it names, on each connection
+  and in each UDP announcement. A chain of them is walked without recursion. The type of a Symbol frame says its table:
+  the frames of a table other than the one of the messages' symbols have another type than its ID
+  (`wire::ref_frames_type`), which the Name frame gives. Older subscribers, which read every Symbol frame as one of the
+  messages' symbols if its type is theirs or a parent, skip them.
+- The subscriber maps each table of the publisher into its own table of the field's type, or the only one of a type
+  derived from it, which can be of another level, as for the symbols of the messages. When several of its tables
+  could read it, the field that names it decides. A table of the publisher goes into one table of the subscriber: the
+  publisher's table of the messages' symbols into the subscriber's.
+- It writes its IDs into a copy of each message before its handlers see it, and into each symbol before it adds it to
+  its table. A message that names a symbol it can't map is dropped (`dropped()`): the publisher's table doesn't have
+  it, or no table of the subscriber reads that table (logged at its Name frame). A symbol's field that it can't map is
+  `SymbolId::UNDEFINED`, as is a field that is `UNDEFINED` at the publisher.
+- Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
+  other, and names `UNDEFINED` in the subscriber's table.
+- Only the fields that the publisher sent are translated. A field that its older version of the message doesn't have
+  keeps the value of the conversion: 0, or what `upgrade()` sets.
+- Each process needs a table for each type that its fields name, else its start fails: "the SymbolIdOf fields of
+  message Fills go to other processes by the symbols they name, and symbol type xref.Option is not activated". Without
+  `symbols`, the IDs go as they are, as the indexes of the messages' symbols do. A subscriber with `symbols` drops the
+  messages of a publisher without that name a symbol, and logs it once.
+
 ## TLS
 
 `tls` on both nodes encrypts the stream, and the subscriber checks the publisher's certificate. With `clientCa`, the
@@ -445,8 +476,8 @@ and back, over TCP, TLS, UDP and QUIC (`crates/net/tests/cpp.rs`).
 | Frame | Content |
 |---|---|
 | Hello | the session (random, new at each start), the publisher's name, the port of its UDP `recovery` (0 for none), and the levels of the type of its symbol table: first on a connection, and in each UDP announcement |
-| Name | a message name and its type, version and sizes, with the publisher's number for it |
-| Symbol | a symbol: the publisher's index, its type, version and record, and the bytes of its struct that are filled (0: all), before the first message about it, and again when more is filled |
+| Name | a message name and its type, version and sizes, with the publisher's number for it; with `symbols`, the tables that its `SymbolIdOf` fields name and those that the fields of their symbols name, with their levels |
+| Symbol | a symbol: the publisher's index, the type of its table, its version and record, and the bytes of its struct that are filled (0: all), before the first message about it or a symbol that names it, and again when more is filled |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values; only a header |
@@ -485,5 +516,8 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | The QUIC publisher reads its socket when the system says it is readable | At every turn while a handshake goes on or frames wait, otherwise every millisecond | A system call less at each turn: the messages don't wait for it |
 | A UdpSubscriber sets `SO_REUSEADDR` also at an address of the host | Only for a multicast group | Linux and Windows let a second subscriber share the port, and only one gets the datagrams: its start fails instead ([nodenative#81](https://github.com/nodenative/nodenative/issues/81)) |
 | The next part of a QUIC recovery once less than 64 KiB of its stream is unsent | Once the connection takes it: it keeps at most 1 MiB that the subscriber didn't acknowledge | quinn-proto doesn't say what it didn't send yet |
+| `SymbolRef` fields, their errors say `SymbolRef` | `SymbolIdOf` fields, their errors say `SymbolIdOf` | The name of the Rust type |
+| An announcement sends a symbol filled more, which names a symbol sent after its first frame, before that symbol | The frame of a symbol whose fields name others goes at the end when it goes again, after theirs | A UDP subscriber that started later kept `UNDEFINED` in that field ([nodenative#88](https://github.com/nodenative/nodenative/issues/88)) |
+| A field that the publisher's older version doesn't have is translated after the conversion: the message is dropped | Only the fields that the publisher sent are translated, before the conversion and `upgrade()` | An older publisher's messages were all dropped ([nodenative#87](https://github.com/nodenative/nodenative/issues/87)) |
 
 Not there yet, refused by the config: `fullDisruptorReport`; `sendBuffer` and `receiveBuffer` of the TCP nodes.

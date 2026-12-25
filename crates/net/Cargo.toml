@@ -51,6 +51,10 @@ name = "announcing"
 harness = false
 
 [[bench]]
+name = "encode"
+harness = false
+
+[[bench]]
 name = "send"
 harness = false
 

@@ -25,8 +25,8 @@ pub use message::{Message, MessageHeader};
 pub use nodenative_macros::{element, message, symbol};
 pub use record::{
     ArrayFull, ArrayHeader, ArrayInfo, ArrayIter, ArrayKey, ArrayMut, ArrayRef, Dim, Field, FieldType,
-    Fields, Flex, MAX_ARRAYS, MAX_SYMBOL_LEVELS, RawRecord, Record, RecordId, RecordInfo, SymbolLevel,
-    TextForm, Upgrade,
+    Fields, Flex, MAX_ARRAYS, MAX_SYMBOL_LEVELS, RawRecord, Record, RecordId, RecordInfo, SymbolIdPlace,
+    SymbolLevel, TextForm, Upgrade,
 };
 pub use symbol::{
     MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolChange,

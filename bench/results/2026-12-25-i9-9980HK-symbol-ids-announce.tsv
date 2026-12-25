@@ -1,0 +1,14 @@
+# The announce bench before (symbol-levels 1c782be) and after (symbol-id-net: SymbolIdOf fields between
+# processes), in turns, the order swapped each round, 5 rounds, builds with every function aligned to 64
+# (RUSTFLAGS="-C llvm-args=-align-all-functions=6"); load: the 1-minute load at the start of the round
+build	round	load	case	fastest	median	p99	ns per symbol
+before-a64	1	2.80	an announcement of 10000 known symbols	1508.5	1751.5	2804.8	175.2
+after-a64	1	2.80	an announcement of 10000 known symbols	1571.2	1834.5	2898.7	183.4
+after-a64	2	2.80	an announcement of 10000 known symbols	1572.1	1815.7	2909.8	181.6
+before-a64	2	2.80	an announcement of 10000 known symbols	1497.0	1772.0	2550.1	177.2
+before-a64	3	2.97	an announcement of 10000 known symbols	1507.4	1699.5	2940.9	170.0
+after-a64	3	2.97	an announcement of 10000 known symbols	1556.0	1855.9	3794.3	185.6
+after-a64	4	2.90	an announcement of 10000 known symbols	1558.8	1849.9	3275.8	185.0
+before-a64	4	2.90	an announcement of 10000 known symbols	1487.0	1716.5	2881.3	171.7
+before-a64	5	2.90	an announcement of 10000 known symbols	1490.2	1799.3	3527.3	179.9
+after-a64	5	2.90	an announcement of 10000 known symbols	1596.6	1977.2	3521.4	197.7

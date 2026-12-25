@@ -1,0 +1,17 @@
+2026-12-25 17:07 encode start, load 2.98 5.21 7.75
+turn 1 of 7, load 2.98
+turn 2 of 7, load 2.98
+turn 3 of 7, load 2.98
+turn 4 of 7, load 2.98
+turn 5 of 7, load 2.98
+turn 6 of 7, load 2.98
+turn 7 of 7, load 2.98
+median of    message   encode (ns)    read (ns)
+rust         plain            18.4         24.8
+rust         refs             32.1         44.6
+rust-before  plain            17.5         25.1
+rust-before  refs             17.5         25.3
+cpp          plain            15.3         21.6
+cpp          refs             29.8         47.1
+2026-12-25 17:07 encode end, load 2.98 5.21 7.75
+2026-12-25 17:27 announce end, load 2.54 7.27 8.91

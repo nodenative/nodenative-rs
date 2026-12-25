@@ -9,8 +9,8 @@
 //! | Frame | Content |
 //! |---|---|
 //! | Hello | the session (random, new at each start of the publisher), the publisher's name, and the levels of the type of its symbol table: first on a connection; UDP: with each announcement |
-//! | Name | a message name and its type: the publisher's number for it, the type ID and version, the sizes |
-//! | Symbol | a symbol of the publisher's table: its index there, its record, and the bytes of its struct that the table filled (0: all); sent again when more is filled |
+//! | Name | a message name and its type: the publisher's number for it, the type ID and version, the sizes; then, when the publisher has symbols, the tables that its `SymbolIdOf` fields name ([`NameRefs`]) |
+//! | Symbol | a symbol of the publisher's table: its index there, its record, and the bytes of its struct that the table filled (0: all); sent again when more is filled. Its type names the table: the one of the messages' symbols, or one that `SymbolIdOf` fields name ([`ref_frames_type`]) |
 //! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
 //! | Heartbeat | the sequence of the last Message, sent when there is nothing else to send |
 //! | Snapshot | the only frame a subscriber sends: a TcpSubscriber with `snapshot` asks for the latest values. Only a header. |
@@ -23,7 +23,7 @@
 use std::fmt;
 
 use bytemuck::{Pod, Zeroable};
-use nodenative_core::{MAX_ARRAYS, MAX_SYMBOL_LEVELS, RecordInfo, SymbolLevel};
+use nodenative_core::{MAX_ARRAYS, MAX_SYMBOL_LEVELS, RecordId, RecordInfo, SymbolLevel};
 
 #[cfg(not(target_endian = "little"))]
 compile_error!("the frames are little endian, as the records in memory");
@@ -37,6 +37,15 @@ pub const MAX_FRAME_SIZE: u32 = 64 << 20;
 pub const NO_SYMBOL: u64 = u64::MAX;
 /// [`Header::flags`]: the latest message of its name and symbol, or the end of a run of them
 pub const CONFLATED: u16 = 1;
+/// The most [`NameRef`]s of each kind, and [`NameTable`]s, that a reader accepts in a Name
+pub const MAX_NAME_REFS: u32 = 4096;
+
+/// The type of the Symbol frames of a table that only `SymbolIdOf` fields name: not its `RecordId`, so that older
+/// subscribers, which read every Symbol frame as a symbol of the messages, find no type in common with their table, and
+/// skip them
+pub const fn ref_frames_type(type_id: RecordId) -> u64 {
+    type_id.0 ^ 0x9e37_79b9_7f4a_7c15
+}
 
 /// The kind of a frame
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,12 +122,63 @@ pub struct Name {
     pub type_length: u16,
 }
 
+/// After the texts of a Name, aligned to 8, when the publisher has symbols and the message type or the symbols have
+/// `SymbolIdOf` fields ([`RecordInfo::symbol_id_places`]): `NameRefs`, the [`NameRef`] of each field of the message,
+/// the [`NameTable`]s, the [`NameRef`] of each field of their symbols, then the [`SymbolLevel`]s of all the tables.
+/// Each [`NameRef`] names the publisher's table that its IDs are of. The tables: those that the message's fields name,
+/// the one of the messages' symbols if its symbols have such fields, and those that the fields of their symbols name.
+/// Older readers read no further than the texts.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct NameRefs {
+    /// [`NameRef`]s of the message
+    pub count: u32,
+    /// [`NameTable`]s
+    pub tables: u32,
+    /// [`NameRef`]s of the tables
+    pub table_refs: u32,
+    /// [`SymbolLevel`]s, of all the tables
+    pub levels: u32,
+}
+
+/// A `SymbolIdOf` field, or a fixed array of them, and the table its IDs are of
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct NameRef {
+    /// Of its first ID, in the struct or in an element of the array `dim`
+    pub offset: u32,
+    /// IDs one after the other
+    pub count: u32,
+    /// -1: in the struct; else the array
+    pub dim: i32,
+    /// Index of its [`NameTable`]
+    pub table: u32,
+}
+
+/// A table of the publisher: the type of the Symbol frames of its symbols; its levels, from its type to the root
+/// ([`RecordInfo::symbol_levels`]), and the one that tells its symbols apart ([`RecordInfo::identity_level`]), as the
+/// Hello has them for the table of the messages' symbols; the `SymbolIdOf` fields of its symbols
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct NameTable {
+    /// [`Symbol::type_id`] of its symbols: its `RecordId`, or [`ref_frames_type`] of it
+    pub frames: u64,
+    /// Index of its first [`SymbolLevel`]
+    pub first_level: u32,
+    pub level_count: u16,
+    /// Index in its levels
+    pub identity: u16,
+    /// Index of its first [`NameRef`], in those of the tables
+    pub first_ref: u32,
+    pub ref_count: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct Symbol {
     /// In the publisher's table
     pub index: u64,
-    /// `RecordId` of the table's type
+    /// `RecordId` of the table's type, or [`ref_frames_type`] of it ([`NameTable`])
     pub type_id: u64,
     pub version: u32,
     /// Of the publisher's struct
@@ -166,6 +226,9 @@ const _: () = assert!(
         && size_of::<Message>() == 16
         && size_of::<Heartbeat>() == 8
         && size_of::<Part>() == 16
+        && size_of::<NameRefs>() == 16
+        && size_of::<NameRef>() == 16
+        && size_of::<NameTable>() == 24
 );
 
 /// What a Part frame takes besides the piece: its header and its [`Part`]
@@ -233,6 +296,21 @@ pub fn append_hello(
 }
 
 pub fn append_name(out: &mut Vec<u8>, name_id: u32, name: &str, info: &RecordInfo) {
+    append_name_refs(out, name_id, name, info, &NameRefsOut::default());
+}
+
+/// The tables that the `SymbolIdOf` fields of a message name, after the texts of its Name ([`NameRefs`])
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NameRefsOut {
+    /// Of the message
+    pub refs: Vec<NameRef>,
+    pub tables: Vec<NameTable>,
+    pub table_refs: Vec<NameRef>,
+    pub levels: Vec<SymbolLevel>,
+}
+
+/// A Name with the tables that `SymbolIdOf` fields name: none when `refs` has no table
+pub fn append_name_refs(out: &mut Vec<u8>, name_id: u32, name: &str, info: &RecordInfo, refs: &NameRefsOut) {
     let header = Name {
         name_id,
         version: info.version,
@@ -243,14 +321,53 @@ pub fn append_name(out: &mut Vec<u8>, name_id: u32, name: &str, info: &RecordInf
         name_length: length(name),
         type_length: length(info.name),
     };
-    append(out, Kind::Name, 0, 0, &[bytemuck::bytes_of(&header), name.as_bytes(), info.name.as_bytes()]);
+    let texts = [bytemuck::bytes_of(&header), name.as_bytes(), info.name.as_bytes()];
+    if refs.tables.is_empty() {
+        return append(out, Kind::Name, 0, 0, &texts);
+    }
+    // After the texts, aligned to 8
+    let length = name.len() + info.name.len();
+    let counts = NameRefs {
+        count: refs.refs.len() as u32,
+        tables: refs.tables.len() as u32,
+        table_refs: refs.table_refs.len() as u32,
+        levels: refs.levels.len() as u32,
+    };
+    let parts = [
+        texts[0],
+        texts[1],
+        texts[2],
+        &[0; 8][..length.next_multiple_of(8) - length],
+        bytemuck::bytes_of(&counts),
+        bytemuck::cast_slice(&refs.refs),
+        bytemuck::cast_slice(&refs.tables),
+        bytemuck::cast_slice(&refs.table_refs),
+        bytemuck::cast_slice(&refs.levels),
+    ];
+    append(out, Kind::Name, 0, 0, &parts);
 }
 
 /// `record` has the layout of `info`, with its arrays compacted; `filled` bytes of its struct are set
 pub fn append_symbol(out: &mut Vec<u8>, index: u64, info: &RecordInfo, record: &[u8], filled: u32) {
+    append_symbol_of(out, index, info.id.0, info, record, filled);
+}
+
+/// The same for a table that only `SymbolIdOf` fields name: its frames have the type [`ref_frames_type`]
+pub fn append_ref_symbol(out: &mut Vec<u8>, index: u64, info: &RecordInfo, record: &[u8], filled: u32) {
+    append_symbol_of(out, index, ref_frames_type(info.id), info, record, filled);
+}
+
+fn append_symbol_of(
+    out: &mut Vec<u8>,
+    index: u64,
+    type_id: u64,
+    info: &RecordInfo,
+    record: &[u8],
+    filled: u32,
+) {
     let header = Symbol {
         index,
-        type_id: info.id.0,
+        type_id,
         version: info.version,
         fixed_size: info.size,
         size: record.len() as u32,
@@ -361,6 +478,58 @@ pub struct NameView<'a> {
     pub text: &'a str,
     /// The name of its type
     pub type_name: &'a str,
+    /// After the texts: none from older publishers, and from those without symbols
+    pub refs: NameRefsView<'a>,
+}
+
+/// The tables that the `SymbolIdOf` fields of a message name, in its Name frame ([`NameRefs`]). [`Frame::name`]
+/// checked that each [`NameRef`] has a table, and each table its levels and fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NameRefsView<'a> {
+    /// How many of each
+    pub counts: NameRefs,
+    /// From the first [`NameRef`] to the last level
+    bytes: &'a [u8],
+}
+
+impl NameRefsView<'_> {
+    /// The field `i` of the message, below `counts.count`
+    pub fn field(&self, i: u32) -> NameRef {
+        self.at(i as usize * size_of::<NameRef>())
+    }
+
+    /// The table `i`, below `counts.tables`
+    pub fn table(&self, i: u32) -> NameTable {
+        self.at(self.tables_at() + i as usize * size_of::<NameTable>())
+    }
+
+    /// The field `i` of the symbols of the tables, below `counts.table_refs`
+    pub fn table_field(&self, i: u32) -> NameRef {
+        self.at(self.table_refs_at() + i as usize * size_of::<NameRef>())
+    }
+
+    /// The level `i`, below `counts.levels`
+    pub fn level(&self, i: u32) -> SymbolLevel {
+        let levels = self.table_refs_at() + self.counts.table_refs as usize * size_of::<NameRef>();
+        self.at(levels + i as usize * size_of::<SymbolLevel>())
+    }
+
+    /// The levels of a table, from its type to the root
+    pub fn levels_of(&self, table: &NameTable) -> Vec<SymbolLevel> {
+        (0..u32::from(table.level_count)).map(|i| self.level(table.first_level + i)).collect()
+    }
+
+    fn tables_at(&self) -> usize {
+        self.counts.count as usize * size_of::<NameRef>()
+    }
+
+    fn table_refs_at(&self) -> usize {
+        self.tables_at() + self.counts.tables as usize * size_of::<NameTable>()
+    }
+
+    fn at<T: Pod>(&self, offset: usize) -> T {
+        bytemuck::pod_read_unaligned(&self.bytes[offset..offset + size_of::<T>()])
+    }
 }
 
 /// A Symbol frame
@@ -456,7 +625,79 @@ impl<'a> Frame<'a> {
             name,
             text: Self::text(text, "message name")?,
             type_name: Self::text(type_name, "type name")?,
+            refs: self.name_refs(&name, rest, texts.len())?,
         })
+    }
+
+    /// The tables of the `SymbolIdOf` fields after the texts, if the frame goes on after them (older publishers: only
+    /// the padding)
+    fn name_refs(&self, name: &Name, rest: &'a [u8], texts: usize) -> Result<NameRefsView<'a>, WireError> {
+        let at = texts.next_multiple_of(8);
+        let Some(counts) = rest.get(at..at + size_of::<NameRefs>()) else {
+            return Ok(NameRefsView::default());
+        };
+        let counts: NameRefs = bytemuck::pod_read_unaligned(counts);
+        let NameRefs { count, tables, table_refs, levels } = counts;
+        if count > MAX_NAME_REFS
+            || tables > MAX_NAME_REFS
+            || table_refs > MAX_NAME_REFS
+            || levels > tables * MAX_SYMBOL_LEVELS as u32
+        {
+            return Err(WireError(format!(
+                "Name frame with {count} SymbolIdOf fields, {tables} tables of {table_refs} fields and {levels} \
+                 levels: at most {MAX_NAME_REFS} fields of each, tables, and {MAX_SYMBOL_LEVELS} levels a table"
+            )));
+        }
+        let start = at + size_of::<NameRefs>();
+        let size = (count + table_refs) as usize * size_of::<NameRef>()
+            + tables as usize * size_of::<NameTable>()
+            + levels as usize * size_of::<SymbolLevel>();
+        let bytes = &self.take(rest, start + size, size_of::<Name>(), "Name")?[start..];
+        let view = NameRefsView { counts, bytes };
+        // Below 2^31: at most MAX_ARRAYS
+        let bad =
+            |field: NameRef, dims: u32| field.table >= tables || field.dim < -1 || field.dim >= dims as i32;
+        for i in 0..count {
+            let field = view.field(i);
+            if bad(field, name.dims) {
+                return Err(WireError(format!(
+                    "Name frame: SymbolIdOf field {i} has table {} of {tables}, array {} of {}",
+                    field.table, field.dim, name.dims
+                )));
+            }
+        }
+        for i in 0..tables {
+            let table = view.table(i);
+            let (first_level, last_level) =
+                (table.first_level, u64::from(table.first_level) + u64::from(table.level_count));
+            let (first_ref, last_ref) =
+                (table.first_ref, u64::from(table.first_ref) + u64::from(table.ref_count));
+            if table.level_count == 0
+                || usize::from(table.level_count) > MAX_SYMBOL_LEVELS
+                || table.identity >= table.level_count
+                || last_level > u64::from(levels)
+                || last_ref > u64::from(table_refs)
+            {
+                return Err(WireError(format!(
+                    "Name frame: table {i} has levels {first_level} to {last_level} of {levels}, identity {}, fields \
+                     {first_ref} to {last_ref} of {table_refs}: from 1 to {MAX_SYMBOL_LEVELS} levels, the identity \
+                     one of them",
+                    table.identity
+                )));
+            }
+            for r in 0..table.ref_count {
+                // A symbol has the arrays of its type: any of MAX_ARRAYS
+                let field = view.table_field(first_ref + r);
+                if bad(field, MAX_ARRAYS as u32) {
+                    return Err(WireError(format!(
+                        "Name frame: SymbolIdOf field {r} of table {i} has table {} of {tables}, array {} of \
+                         {MAX_ARRAYS}",
+                        field.table, field.dim
+                    )));
+                }
+            }
+        }
+        Ok(view)
     }
 
     pub fn symbol(&self) -> Result<SymbolView<'a>, WireError> {
