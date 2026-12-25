@@ -119,6 +119,7 @@ struct RemoteName {
     local: Option<usize>,
     /// Of the publisher's struct
     fixed_size: u32,
+    version: u32,
 }
 
 impl Decoder {
@@ -217,7 +218,8 @@ impl Decoder {
                     source.names.resize(id as usize + 1, RemoteName::default());
                 }
                 let first = !source.names[id as usize].known;
-                let mut remote = RemoteName { known: true, local: None, fixed_size: view.name.fixed_size };
+                let (fixed_size, version) = (view.name.fixed_size, view.name.version);
+                let mut remote = RemoteName { known: true, local: None, fixed_size, version };
                 if let Some(at) = self.names.iter().position(|local| local.name == view.text) {
                     let info = self.locals.borrow()[at].info;
                     let same = view.name.type_id == info.id.0
@@ -447,7 +449,8 @@ impl Decoder {
             record
         } else {
             let out: &mut [u8] = bytemuck::cast_slice_mut(converted);
-            let size = info.convert_from(remote.fixed_size, record, out);
+            // With the upgrade() of our version if the publisher's is older
+            let size = info.convert_from(remote.fixed_size, remote.version, record, out);
             &out[..size]
         };
         // SAFETY: a record of the dispatcher's version, aligned to 8: the publisher's record, which check_received()

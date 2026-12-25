@@ -30,6 +30,23 @@ struct OrderV2Msg {
   uint32_t flags;
   uint32_t _pad1;
 };
+struct UpOrderMsg {
+  NN_MSG("trading.UpOrder", 1)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+};
+struct UpOrderV2Msg {
+  NN_MSG("trading.UpOrder", 2)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t flags;
+  uint32_t _pad1;
+  void upgrade(uint32_t) { flags = 1; }
+};
 struct Level {
   int64_t price;
   uint32_t qty;
@@ -66,6 +83,7 @@ struct Node {
   uint64_t sum = 0;
   void onOrder(SymbolId symbol, const OrderMsg &order) { sum += order.orderId + symbol; }
   void onOrderV2(SymbolId symbol, const OrderV2Msg &order) { sum += order.orderId + symbol + order.flags; }
+  void onUpOrderV2(SymbolId symbol, const UpOrderV2Msg &order) { sum += order.orderId + symbol + order.flags; }
   void onBook(SymbolId symbol, const BookMsg &book) {
     uint64_t prices = 0;
     for (const Level &level : book.levels()) {
@@ -81,6 +99,17 @@ struct Node {
     sum += prices + symbol;
   }
 };
+
+// A node that carries the messages for others (the runtime form): it may be newer than the publisher, and gets its
+// messages converted, with upgrade()
+template <typename T, void (Node::*Method)(SymbolId, const T &)> void carry(Dispatcher &dispatcher, Node &node) {
+  dispatcher.subscribe(
+      msgInfo<T>(), MsgSymbols::any(),
+      [](void *context, SymbolId symbol, const void *msg) {
+        (static_cast<Node *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
+      },
+      &node);
+}
 
 constexpr size_t Samples = 501;
 constexpr uint64_t Batch = 20'000;
@@ -107,8 +136,8 @@ template <typename F> void measure(const char *name, F &&publish) {
   std::printf("%s\t%.2f\t%.2f\t%.2f\n", name, times[0], times[Samples / 2], times[Samples * 99 / 100]);
 }
 
-void publishOrders(const char *name, const Publisher &publisher) {
-  OrderMsg order{};
+template <typename T = OrderMsg> void publishOrders(const char *name, const Publisher &publisher) {
+  T order{};
   order.price = 100;
   order.qty = 5;
   measure(name, [&](uint64_t i) {
@@ -124,9 +153,9 @@ void orders(const char *name, size_t subscribers) {
   std::vector<std::unique_ptr<Node>> nodes;
   for (size_t i = 0; i < subscribers; ++i) {
     nodes.push_back(std::make_unique<Node>());
-    dispatcher.subscribe<OrderMsg, &Node::onOrder>(*nodes.back());
+    dispatcher.subscribe<OrderMsg, NoSymbol, &Node::onOrder>(*nodes.back());
   }
-  const Publisher publisher = dispatcher.publisher<OrderMsg>();
+  const Publisher publisher = dispatcher.publisher<OrderMsg, NoSymbol>();
   dispatcher.start();
   publishOrders(name, publisher);
   blackBox(nodes);
@@ -135,10 +164,20 @@ void orders(const char *name, size_t subscribers) {
 void convertedOrder() {
   Dispatcher dispatcher("Orders", msgInfo<OrderV2Msg>());
   Node node;
-  dispatcher.subscribe<OrderV2Msg, &Node::onOrderV2>(node);
-  const Publisher publisher = dispatcher.publisher<OrderMsg>();
+  carry<OrderV2Msg, &Node::onOrderV2>(dispatcher, node);
+  const Publisher publisher = dispatcher.publisher<OrderMsg, NoSymbol>();
   dispatcher.start();
   publishOrders("order v1 to a v2 subscriber (copy)", publisher);
+  blackBox(node);
+}
+
+void upgradedOrder() {
+  Dispatcher dispatcher("UpOrders", msgInfo<UpOrderV2Msg>());
+  Node node;
+  carry<UpOrderV2Msg, &Node::onUpOrderV2>(dispatcher, node);
+  const Publisher publisher = dispatcher.publisher<UpOrderMsg, NoSymbol>();
+  dispatcher.start();
+  publishOrders<UpOrderMsg>("order v1 to a v2 subscriber with upgrade() (copy)", publisher);
   blackBox(node);
 }
 
@@ -157,12 +196,12 @@ void chain() {
   Dispatcher third("Orders2", msgInfo<OrderMsg>());
   ForwardNode a, b;
   Node last;
-  const Publisher publisher = first.publisher<OrderMsg>();
-  a.next = second.publisher<OrderMsg>();
-  b.next = third.publisher<OrderMsg>();
-  first.subscribe<OrderMsg, &ForwardNode::onForward>(a);
-  second.subscribe<OrderMsg, &ForwardNode::onForward>(b);
-  third.subscribe<OrderMsg, &Node::onOrder>(last);
+  const Publisher publisher = first.publisher<OrderMsg, NoSymbol>();
+  a.next = second.publisher<OrderMsg, NoSymbol>();
+  b.next = third.publisher<OrderMsg, NoSymbol>();
+  first.subscribe<OrderMsg, NoSymbol, &ForwardNode::onForward>(a);
+  second.subscribe<OrderMsg, NoSymbol, &ForwardNode::onForward>(b);
+  third.subscribe<OrderMsg, NoSymbol, &Node::onOrder>(last);
   first.start();
   second.start();
   third.start();
@@ -174,11 +213,11 @@ void books(const char *name, bool bothVersions) {
   const uint32_t capacities[] = {64, 256};
   Dispatcher dispatcher("Book", msgInfo<BookV2Msg>(), capacities);
   Node node;
-  dispatcher.subscribe<BookMsg, &Node::onBook>(node);
+  dispatcher.subscribe<BookMsg, NoSymbol, &Node::onBook>(node);
   if (bothVersions) {
-    dispatcher.subscribe<BookV2Msg, &Node::onBookV2>(node);
+    carry<BookV2Msg, &Node::onBookV2>(dispatcher, node);
   }
-  const Publisher publisher = dispatcher.publisher<BookMsg>();
+  const Publisher publisher = dispatcher.publisher<BookMsg, NoSymbol>();
   dispatcher.start();
   MsgBuffer<BookMsg> book(64, 256);
   for (int64_t price = 0; price < 10; ++price) {
@@ -204,6 +243,7 @@ int main() {
   orders("order, 16 subscribers", 16);
   chain();
   convertedOrder();
+  upgradedOrder();
   books("book of 10 levels, 1 subscriber", false);
   books("book v1, a v1 and a v2 subscriber (copy)", true);
 }

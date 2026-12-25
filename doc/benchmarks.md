@@ -38,18 +38,21 @@ the message to a counter of its node: [dispatcher.rs](../crates/nodenative/bench
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
-| order, no subscriber | 3.7 | 3.0 | 2.7 | 1.6 |
-| order, 1 subscriber | 5.1 | 4.9 | 5.3 | 4.7 |
-| order, 4 subscribers | 8.9 | 10.3 | 10.4 | 10.1 |
-| order, 16 subscribers | 24.8 | 27.0 | 29.5 | 24.6 |
-| order through a chain of 3 nodes | 14.2 | 16.9 | 14.0 | 13.7 |
-| order v1 to a v2 subscriber (copy) | 14.4 | 12.8 | 15.4 | 13.1 |
-| book of 10 levels, 1 subscriber | 10.7 | 11.5 | 12.5 | 14.6 |
-| book v1, a v1 and a v2 subscriber (copy) | 94.7 | 95.6 | 69.9 | 70.6 |
+| order, no subscriber | 3.4 | 3.6 | 3.2 | 2.0 |
+| order, 1 subscriber | 4.8 | 4.8 | 5.1 | 4.9 |
+| order, 4 subscribers | 11.2 | 10.0 | 11.3 | 10.9 |
+| order, 16 subscribers | 32.4 | 27.8 | 33.1 | 29.3 |
+| order through a chain of 3 nodes | 15.3 | 14.5 | 15.3 | 14.6 |
+| order v1 to a v2 subscriber (copy) | 15.8 | 14.9 | 18.8 | 18.0 |
+| order v1 to a v2 subscriber with upgrade() (copy) | 15.8 | 16.1 | 20.3 | 18.6 |
+| book of 10 levels, 1 subscriber | 12.1 | 11.7 | 14.2 | 14.3 |
+| book v1, a v1 and a v2 subscriber (copy) | 113.5 | 110.1 | 80.2 | 74.4 |
 
-Median of 7 rounds of the four programs in turns, 2026-12-21, nodenative at `f4a922b`; the load was not written down.
-The medians of the rounds differ by about 10%, up to 30% in the shortest cases, so smaller differences mean nothing.
-Raw results: [2026-12-21-i9-9980HK.tsv](../bench/results/2026-12-21-i9-9980HK.tsv).
+Median of 7 rounds of the four programs in turns, 2026-12-25, nodenative at `82321a4`; the load was 2.8 to 3.0. The
+medians of the rounds differ by about 10%, up to 30% in the shortest cases, so smaller differences mean nothing. The
+cases of a copy subscribe the newer version as a node that carries messages: a typed subscriber newer than the publisher
+fails the start since `upgrade()`. [All rounds](../bench/results/2026-12-25-i9-9980HK-dispatcher-cpp82321a4-direct.tsv);
+the run of 2026-12-21, nodenative at `f4a922b`: [2026-12-21-i9-9980HK.tsv](../bench/results/2026-12-21-i9-9980HK.tsv).
 
 - **C++**: `-O2`, as nodenative is built by default. **C++ LTO**: `-O3 -flto`.
 - **Rust**: `cargo build --release` with its defaults. **Rust LTO**: with the profile of this workspace, `lto = "fat"`
@@ -65,7 +68,13 @@ subscriber. Which one is ahead changes with the case and the compiler flags, mos
 is checked when it is published; the C++ version trusts its descriptors. It is about 25 instructions for a book, and
 doesn't grow with the number of levels.
 
-**Copying a book to another version is 25% faster in Rust, because of the algorithm, not the language.** When elements
+**Copying an order to a newer version is 2.5 ns slower in Rust in this run** (13.3 and 15.8 ns at the fastest
+round), and was 0.3 ns slower on 2026-12-21. The build before `upgrade()` measures the same ([upgrade()](#upgrade)).
+Both versions do the same work: a function that copies, which calls `memcpy` and `memset` (`bzero` in Rust), then the
+subscriber through a pointer. Rust adds about ten compares (the bounds of the slices, the depth of the scratch frames)
+and two multiplies (the place of the frame): a few cycles, not 10. Not explained yet: it needs a probe of each step.
+
+**Copying a book to another version is 30% faster in Rust, because of the algorithm, not the language.** When elements
 got larger, C++ calls `memcpy` and `memset` for each one. Here the array is zeroed once, and the elements are copied by
 a loop made for their size (`crates/core/src/record/convert.rs`). The C++ version could do the same.
 
@@ -89,6 +98,35 @@ turns, in ns:
 The load was 4.2 to 5.1: indicative. The differences go both ways and stay inside the spread of the rounds of each
 case (8.3 to 12.1 ns for 4 subscribers, a case that reads no array): no change.
 [All rounds](../bench/results/2026-12-22-i9-9980HK-dispatcher-text-forms.tsv).
+
+### upgrade()
+
+A newer version of a message can set its new fields after a copy from an older one, `#[message(..., upgrade)]`
+([versions](messages.md#versions)). The copy for a newer subscriber then compares the versions, and calls `upgrade()`
+if the type has one. Since then, a subscriber newer than a typed publisher of its thread fails the start: in the cases
+of a copy, the newer version subscribes the way a node that carries messages does (`subscribe_raw`), in C++ too.
+Median of 7 rounds of each in turns, both builds with every function aligned to 64 bytes, in ns:
+
+| Case | Before (`cf78e8e`) | After | Spread of the rounds, after |
+|---|---:|---:|---:|
+| order, no subscriber | 2.51 | 2.51 | 2.10 to 2.51 |
+| order, 1 subscriber | 5.15 | 4.89 | 4.33 to 5.30 |
+| order, 4 subscribers | 9.84 | 10.69 | 9.98 to 11.30 |
+| order, 16 subscribers | 28.16 | 27.02 | 25.97 to 30.08 |
+| order through a chain of 3 nodes | 15.10 | 15.27 | 14.54 to 17.91 |
+| order v1 to a v2 subscriber (copy) | 19.04 | 18.51 | 17.15 to 19.77 |
+| book of 10 levels, 1 subscriber | 14.41 | 15.77 | 13.94 to 16.79 |
+| book v1, a v1 and a v2 subscriber (copy) | 76.91 | 79.92 | 75.84 to 81.68 |
+| order v1 to a v2 subscriber with upgrade() (copy) | | 17.66 | 16.95 to 18.93 |
+
+The load was 3.4 to 3.5: indicative. A publish without a copy runs the same source as before, and its differences go
+both ways. `upgrade()`, which sets a field, costs less than the spread of the rounds: its case is the plain copy of
+another message type. The copy of a book to a newer subscriber was 3 ns slower here and in the [run
+before](../bench/results/2026-12-25-i9-9980HK-dispatcher-upgrade.tsv), inside the spread of its rounds (73 to 79 ns
+before, 76 to 82 after): `publish_converted` now compares the versions, loads the pointer of `upgrade()`, and keeps
+three more values on the stack across the copy, 19 instructions. C++ picks the `upgrade()` of each subscriber when it
+starts, to skip the compare; here it would make each subscriber of the route 32 bytes instead of 24, which every publish
+reads. [All rounds](../bench/results/2026-12-25-i9-9980HK-dispatcher-upgrade-direct.tsv).
 
 ### Instructions
 

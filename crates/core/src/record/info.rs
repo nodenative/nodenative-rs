@@ -59,6 +59,50 @@ impl ArrayInfo {
     }
 }
 
+/// The `upgrade()` of a message type, `#[message(..., upgrade)]`: sets the fields of a record converted from an older
+/// version that the older version doesn't have. Its arguments are the bytes of the record, in the layout of the type
+/// and aligned to 8 (it panics otherwise), and the older version.
+///
+/// ```
+/// # extern crate nodenative_core as nodenative;
+/// use nodenative::{Record, message};
+///
+/// #[message("trading.Order", version = 1)]
+/// struct OrderMsg { order_id: u64 }
+///
+/// #[message("trading.Order", version = 2, upgrade)]
+/// struct OrderV2Msg { order_id: u64, flags: u32, _pad0: u32 }
+///
+/// impl OrderV2Msg {
+///     fn upgrade(&mut self, from_version: u32) {
+///         self.flags = 1; // version 1 orders are all of this kind
+///     }
+/// }
+///
+/// let mut out = [0_u64; 2];
+/// let order = OrderMsg { order_id: 7 };
+/// OrderV2Msg::INFO.convert_from(8, 1, order.raw().bytes(), bytemuck::cast_slice_mut(&mut out));
+/// assert_eq!(out, [7, 1]);
+/// ```
+///
+/// A type with `upgrade` has the function:
+///
+/// ```compile_fail
+/// # extern crate nodenative_core as nodenative;
+/// #[nodenative::message("trading.Order", version = 2, upgrade)]
+/// struct OrderV2Msg { order_id: u64, flags: u32, _pad0: u32 }
+/// ```
+///
+/// Symbols have none: a node reads them in its own version, which a table of a newer one fills.
+///
+/// ```compile_fail
+/// # extern crate nodenative_core as nodenative;
+/// #[nodenative::symbol("equity.Stock", version = 2, upgrade)]
+/// struct StockSym { name: u64 }
+/// impl StockSym { fn upgrade(&mut self, _: u32) {} }
+/// ```
+pub type Upgrade = fn(record: &mut [u8], from_version: u32);
+
 /// The layout of one version of a record type. The macros make it, as a constant.
 #[derive(Clone, Copy, Debug)]
 pub struct RecordInfo {
@@ -79,6 +123,8 @@ pub struct RecordInfo {
     pub identity: Option<RecordId>,
     /// A symbol: its identity's `Hash` and `Eq`, on bytes
     pub key: Option<SymbolKey>,
+    /// A message with `upgrade()`, called after a conversion from an older version
+    pub upgrade: Option<Upgrade>,
 }
 
 impl RecordInfo {
@@ -97,6 +143,7 @@ impl RecordInfo {
             parent: None,
             identity: None,
             key: None,
+            upgrade: None,
         }
     }
 
@@ -110,6 +157,11 @@ impl RecordInfo {
         assert!(dims_offset.is_multiple_of(align_of::<Dim>()));
         self.dims_offset = dims_offset as u32;
         self.arrays = arrays;
+        self
+    }
+
+    pub const fn with_upgrade(mut self, upgrade: Upgrade) -> Self {
+        self.upgrade = Some(upgrade);
         self
     }
 
@@ -225,9 +277,18 @@ impl RecordInfo {
 
     /// Copies a record that [`check_received`](Self::check_received) accepted, written by a struct of `from_size`
     /// bytes, in this layout: fields it doesn't have are 0, those it has in addition are dropped, arrays are compacted.
-    /// `out` has at least [`required_size`](Self::required_size) with the counts of its arrays. Returns the size.
-    pub fn convert_from(&self, from_size: u32, record: &[u8], out: &mut [u8]) -> usize {
-        convert(from_size as usize, self, record, out)
+    /// Then, if `from_version` is older, the `upgrade()` of this type sets its new fields, with the arrays in place.
+    /// `out` has at least [`required_size`](Self::required_size) with the counts of its arrays, and is aligned to 8 if
+    /// the type has `upgrade()`: it panics otherwise. Returns the size.
+    #[inline]
+    pub fn convert_from(&self, from_size: u32, from_version: u32, record: &[u8], out: &mut [u8]) -> usize {
+        let size = convert(from_size as usize, self, record, out);
+        if from_version < self.version
+            && let Some(upgrade) = self.upgrade
+        {
+            upgrade(&mut out[..size], from_version);
+        }
+        size
     }
 
     /// Whether a reader of `to` can read a record written as `self` as it is: `self` is the same or a newer version

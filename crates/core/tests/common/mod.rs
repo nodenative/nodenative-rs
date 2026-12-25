@@ -12,7 +12,7 @@ pub struct OrderMsg {
     pub _pad0: u32,
 }
 
-#[message("trading.Order", version = 2)]
+#[message("trading.Order", version = 2, upgrade)]
 #[derive(Debug, Default, PartialEq)]
 pub struct OrderV2Msg {
     pub order_id: u64,
@@ -21,6 +21,15 @@ pub struct OrderV2Msg {
     pub _pad0: u32,
     pub flags: u32,
     pub _pad1: u32,
+}
+
+impl OrderV2Msg {
+    /// The default of the new field for a message of an older version, converted
+    fn upgrade(&mut self, from_version: u32) {
+        if from_version < 2 {
+            self.flags = 7;
+        }
+    }
 }
 
 #[message("bool", version = 1)]

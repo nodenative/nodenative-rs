@@ -9,8 +9,8 @@ use common::*;
 use std::sync::Arc;
 
 use nodenative::{
-    DispatchError, Dispatcher, Flex, MainSymbol, MsgSymbols, NoSymbol, PublishError, Publisher, Record,
-    SymbolId, SymbolStore, element, message, symbol,
+    DispatchError, Dispatcher, Flex, MainSymbol, Message, MsgSymbols, NoSymbol, PublishError, Publisher,
+    RawRecord, Record, SymbolId, SymbolStore, element, message, symbol,
 };
 
 /// The symbol of a message, its content, and where it was
@@ -32,12 +32,35 @@ impl<T: nodenative::Message + Copy> Received<T> {
             .unwrap();
         Self { messages }
     }
+    /// The same for a node that carries the messages for others, in the version of the dispatcher: it gets the older
+    /// ones of this thread converted
+    fn carried(dispatcher: &Dispatcher) -> Self {
+        let messages = Rc::new(RefCell::new(Vec::<Seen<T>>::new()));
+        let keep = messages.clone();
+        carry(dispatcher, move |symbol, message: &T| keep.borrow_mut().push((symbol, *message, message)));
+        Self { messages }
+    }
     fn len(&self) -> usize {
         self.messages.borrow().len()
     }
     fn at(&self, index: usize) -> Seen<T> {
         self.messages.borrow()[index]
     }
+}
+
+/// Subscribes as a node that carries the messages for others (a Disruptor, an LVC): a raw subscriber, in the version of
+/// the dispatcher, `M`'s
+fn carry<M: Message + ?Sized>(dispatcher: &Dispatcher, handler: impl Fn(SymbolId, &M) + 'static) {
+    assert!(M::INFO.same_layout(dispatcher.info()));
+    let read = move |symbol: SymbolId, raw: RawRecord<'_>| {
+        // SAFETY: a raw subscriber gets records of the dispatcher's version, M's
+        handler(symbol, unsafe { M::from_raw(raw) })
+    };
+    dispatcher.subscribe_raw(None, MsgSymbols::Any, read).unwrap();
+}
+
+fn start_error(dispatcher: &Dispatcher) -> String {
+    dispatcher.start().map_or_else(|e| e.to_string(), |()| "no error".into())
 }
 
 #[test]
@@ -75,15 +98,121 @@ fn newer_publisher_older_subscriber() {
 }
 
 #[test]
-fn older_publisher_newer_subscriber() {
+fn older_publisher_newer_carrier() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
-    let v2 = Received::<OrderV2Msg>::new(&orders);
+    let v2 = Received::<OrderV2Msg>::carried(&orders);
     let old = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     old.publish(SymbolId(7), &OrderMsg { order_id: 4, price: -2, ..Default::default() }).unwrap();
     let (symbol, order, _) = v2.at(0);
     assert_eq!(symbol, SymbolId(7));
-    assert_eq!(order, OrderV2Msg { order_id: 4, price: -2, ..Default::default() }, "the new field is 0");
+    let upgraded = OrderV2Msg { order_id: 4, price: -2, flags: 7, ..Default::default() };
+    assert_eq!(order, upgraded, "the new field 0, then set by upgrade()");
+}
+
+/// A node built with a newer struct than a node of its thread publishes would read fields that nothing sets
+#[test]
+fn newer_than_a_typed_publisher() {
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    Received::<OrderV2Msg>::new(&orders);
+    orders.publisher::<OrderV2Msg, NoSymbol>(Some("feed")).unwrap();
+    orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
+    assert_eq!(
+        start_error(&orders),
+        "message Orders: subscriber (no node) reads trading.Order version 2 (32 bytes), newer than publisher (no \
+         node), trading.Order version 1 (24 bytes): nothing would set its new fields"
+    );
+
+    // An older subscriber reads a newer message as it is, and a raw publisher has the version of the dispatcher
+    let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
+    Received::<OrderMsg>::new(&orders);
+    Received::<OrderV2Msg>::new(&orders);
+    orders.publisher::<OrderV2Msg, NoSymbol>(None).unwrap();
+    orders.raw_publisher(None, MsgSymbols::None).unwrap();
+    orders.relay_publisher(None).unwrap();
+    assert_eq!(start_error(&orders), "no error");
+}
+
+#[element]
+struct DepthLevel {
+    price: i64,
+}
+
+#[element]
+struct DepthLevelV2 {
+    price: i64,
+    orders: u32,
+    _pad0: u32,
+}
+
+#[message("test.Depth", version = 1, arrays(levels: DepthLevel))]
+struct DepthMsg {
+    seq: u64,
+}
+
+/// Sets its new fields, those of its elements too, when it is converted from version 1
+#[message("test.Depth", version = 2, arrays(levels: DepthLevelV2), upgrade)]
+struct DepthV2Msg {
+    seq: u64,
+    source: u32,
+    upgraded_from: u32,
+}
+
+impl DepthV2Msg {
+    fn upgrade(record: &mut Flex<Self>, from_version: u32) {
+        record.source = 1;
+        record.upgraded_from = from_version;
+        let mut levels = record.array_mut(Self::LEVELS);
+        for i in 0..levels.len() {
+            levels.get_mut(i).unwrap().orders = 1;
+        }
+    }
+}
+
+#[test]
+fn upgrade() {
+    let depth = Dispatcher::of::<Flex<DepthV2Msg>>("Depth", &[4]).unwrap();
+    type Seen = (u32, u32, Vec<u32>); // source, upgraded_from, orders
+    let seen = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let keep = seen.clone();
+    carry(&depth, move |_, message: &Flex<DepthV2Msg>| {
+        let orders = message.array(DepthV2Msg::LEVELS).iter().map(|level| level.orders).collect();
+        keep.borrow_mut().push((message.source, message.upgraded_from, orders));
+    });
+    let old = depth.publisher::<Flex<DepthMsg>, NoSymbol>(None).unwrap();
+    let current = depth.publisher::<Flex<DepthV2Msg>, NoSymbol>(None).unwrap();
+    depth.start().unwrap();
+
+    let mut message = DepthMsg::boxed(4);
+    message.array_mut(DepthMsg::LEVELS).push(DepthLevel { price: 10 }).unwrap();
+    message.array_mut(DepthMsg::LEVELS).push(DepthLevel { price: 11 }).unwrap();
+    old.publish(SymbolId(0), &message).unwrap();
+    let mut newer = DepthV2Msg::boxed(4);
+    newer.source = 5;
+    newer.array_mut(DepthV2Msg::LEVELS).push(DepthLevelV2 { price: 1, orders: 3, _pad0: 0 }).unwrap();
+    current.publish(SymbolId(0), &newer).unwrap();
+    assert_eq!(
+        *seen.borrow(),
+        [(1, 1, vec![1, 1]), (5, 0, vec![3])],
+        "upgrade() of a converted message only"
+    );
+
+    // convert_from() calls it only from an older version
+    let info = <Flex<DepthV2Msg>>::INFO;
+    let mut out = vec![0_u64; 16];
+    let size = info.convert_from(info.size, 2, newer.raw().bytes(), bytemuck::cast_slice_mut(&mut out));
+    assert_eq!(Flex::<DepthV2Msg>::from_bytes_mut(&mut bytemuck::cast_slice_mut(&mut out)[..size]).source, 5);
+    let size = info.convert_from(
+        <Flex<DepthMsg>>::INFO.size,
+        1,
+        message.raw().bytes(),
+        bytemuck::cast_slice_mut(&mut out),
+    );
+    let upgraded = Flex::<DepthV2Msg>::from_bytes_mut(&mut bytemuck::cast_slice_mut(&mut out)[..size]);
+    assert_eq!(
+        (upgraded.source, upgraded.upgraded_from, upgraded.array(DepthV2Msg::LEVELS).len()),
+        (1, 1, 2)
+    );
 }
 
 #[test]
@@ -110,7 +239,7 @@ fn versions_with_arrays() {
         *seen.sides.borrow_mut() = book.array(BookV2Msg::TRADES).iter().map(|trade| trade.side).collect();
     };
     books.subscribe::<_, NoSymbol>(None, on_v1).unwrap();
-    books.subscribe::<_, NoSymbol>(None, on_v2).unwrap();
+    carry(&books, on_v2);
     let new_publisher = books.publisher::<Flex<BookV2Msg>, NoSymbol>(None).unwrap();
     let old_publisher = books.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
     books.start().unwrap();
@@ -166,7 +295,7 @@ fn versions_with_small_elements() {
         keep.borrow_mut().extend(message.array(TicksV2Msg::TICKS).iter().map(new));
         keep.borrow_mut().extend(message.array(TicksV2Msg::MORE).iter().map(|tick| (tick.qty, 0)));
     };
-    ticks.subscribe::<_, NoSymbol>(None, on_ticks).unwrap();
+    carry(&ticks, on_ticks);
     let old = ticks.publisher::<Flex<TicksMsg>, NoSymbol>(None).unwrap();
     ticks.start().unwrap();
     let mut message = TicksMsg::boxed(3, 3);
@@ -222,19 +351,17 @@ fn nested_conversions() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let deepest = Rc::new(Cell::new(Ok(())));
     let (publisher, keep, result) = (old.clone(), seen.clone(), deepest.clone());
-    orders
-        .subscribe::<_, NoSymbol>(None, move |symbol, order: &OrderV2Msg| {
-            let id = order.order_id;
-            if id > 1
-                && let Err(error) =
-                    publisher.publish(symbol, &OrderMsg { order_id: id - 1, ..Default::default() })
-            {
-                result.set(Err(error));
-            }
-            assert_eq!(order.order_id, id, "not overwritten by the nested message");
-            keep.borrow_mut().push(id);
-        })
-        .unwrap();
+    carry(&orders, move |symbol, order: &OrderV2Msg| {
+        let id = order.order_id;
+        if id > 1
+            && let Err(error) =
+                publisher.publish(symbol, &OrderMsg { order_id: id - 1, ..Default::default() })
+        {
+            result.set(Err(error));
+        }
+        assert_eq!(order.order_id, id, "not overwritten by the nested message");
+        keep.borrow_mut().push(id);
+    });
     orders.start().unwrap();
     old.publish(SymbolId(0), &OrderMsg { order_id: 3, ..Default::default() }).unwrap();
     assert_eq!(*seen.borrow(), [1, 2, 3]);
@@ -250,7 +377,7 @@ fn nested_conversions() {
 #[test]
 fn a_panic_in_a_handler_gives_its_memory_back() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
-    orders.subscribe::<_, NoSymbol>(None, |_, order: &OrderV2Msg| assert!(order.order_id != 13)).unwrap();
+    carry(&orders, |_, order: &OrderV2Msg| assert!(order.order_id != 13));
     let old = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     for _ in 0..10 {
@@ -370,7 +497,7 @@ fn raw_records() {
     let frames = Rc::new(RefCell::new(Vec::<(SymbolId, Vec<u64>)>::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
     let (keep, seen) = (frames.clone(), order.clone());
-    from.subscribe::<Flex<BookV2Msg>, NoSymbol>(None, move |_, _| seen.borrow_mut().push("node")).unwrap();
+    from.subscribe::<Flex<BookMsg>, NoSymbol>(None, move |_, _| seen.borrow_mut().push("node")).unwrap();
     let (info, seen) = (from.info(), order.clone());
     from.subscribe_forward(Some("bus"), move |symbol, record| {
         seen.borrow_mut().push("bus");
