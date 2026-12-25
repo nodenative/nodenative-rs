@@ -1,9 +1,9 @@
-//! SymbolRef fields with the tables of an engine: the cases of `SymbolRef_test.cpp` of the C++ nodenative
+//! SymbolIdOf fields with the tables of an engine: the cases of `SymbolIdOf_test.cpp` of the C++ nodenative
 
 use nodenative::config::parse_yaml;
 use nodenative::{
     Engine, MainSymbol, MsgPrinter, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
-    SymbolRef, message, symbol,
+    SymbolIdOf, message, symbol,
 };
 
 #[symbol("ref.Stock", version = 1)]
@@ -18,16 +18,16 @@ struct RefStockSym {
 struct RefOptionSym {
     #[parent]
     h: MainSymbol,
-    underlying: SymbolRef<RefStockSym>,
+    underlying: SymbolIdOf<RefStockSym>,
     strike: i64,
 }
 
 #[message("ref.Fill", version = 1)]
 struct FillMsg {
     qty: u64,
-    stock: SymbolRef<RefStockSym>,
-    option: SymbolRef<RefOptionSym>,
-    legs: [SymbolRef<RefStockSym>; 2],
+    stock: SymbolIdOf<RefStockSym>,
+    option: SymbolIdOf<RefOptionSym>,
+    legs: [SymbolIdOf<RefStockSym>; 2],
 }
 
 /// Publishes Fills, for the printer
@@ -95,9 +95,9 @@ fn symbols_of_tables() {
     let options = engine.symbol_table::<RefOptionSym>().unwrap();
     let stocks = engine.symbol_table::<RefStockSym>().unwrap();
     assert_eq!(options.len(), 3);
-    assert_eq!(options.at(SymbolId(0)).underlying.value, stocks.find(&stock("MSFT")).unwrap());
-    assert_eq!(options.at(SymbolId(1)).underlying.value, stocks.find(&stock("AAPL")).unwrap());
-    assert_eq!(options.at(SymbolId(2)).underlying, SymbolRef::default(), "a null cell");
+    assert_eq!(options.at(SymbolId(0)).underlying.id, stocks.find(&stock("MSFT")).unwrap());
+    assert_eq!(options.at(SymbolId(1)).underlying.id, stocks.find(&stock("AAPL")).unwrap());
+    assert_eq!(options.at(SymbolId(2)).underlying, SymbolIdOf::default(), "a null cell");
     assert_eq!(options.at(SymbolId(2)).strike, 5000);
 
     let mut reversed = Engine::new(registry());
@@ -120,7 +120,7 @@ fn symbols_of_tables() {
     );
 }
 
-/// The printer writes the text of the symbols of SymbolRef fields
+/// The printer writes the text of the symbols of SymbolIdOf fields
 #[test]
 fn printer() {
     let mut engine = Engine::new(registry());
@@ -137,9 +137,9 @@ nodes:
     engine.start().unwrap();
     let fill = FillMsg {
         qty: 3,
-        stock: SymbolRef::new(aapl),
-        option: SymbolRef::default(),
-        legs: [SymbolRef::default(); 2],
+        stock: SymbolIdOf::new(aapl),
+        option: SymbolIdOf::default(),
+        legs: [SymbolIdOf::default(); 2],
     };
     let format = move |printer: &MsgPrinter| printer.format("Fills", msft, fill.raw().bytes());
     assert_eq!(

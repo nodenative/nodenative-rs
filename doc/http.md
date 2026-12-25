@@ -67,7 +67,7 @@ plugin answers gets 404. So a plugin that finds the users comes first, and the s
 A request without a user gets 401 from a plugin with `roles`, with the challenges of the node's plugins that
 authenticate in `WWW-Authenticate`; a user without the roles gets 403.
 
-In the JSON of MsgPublisher, MsgSubscriber, Lvc and Symbols, a [`SymbolRef`](symbols.md#a-symbol-in-a-field-symbolref)
+In the JSON of MsgPublisher, MsgSubscriber, Lvc and Symbols, a [`SymbolIdOf`](symbols.md#a-symbol-in-a-field-symbolidof)
 field is the text of its symbol in the engine's tables, both ways: `{"with":"MSFT"}`. A name that is not in the table
 gets 400 `{"error":"with: no symbol IBM in the table main"}`; a number is an ID, `null` none.
 

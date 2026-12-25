@@ -55,8 +55,8 @@ struct Job {
 /// `POST {path}/{message}`, or `{path}/{message}/{symbol}` with `symbols`: the body is the JSON of a message (its
 /// fields; those missing are 0), or an array of them. Every message is read before any is published. It answers 200
 /// `{"published":n}`; 400 for a body that isn't one, with the error; 404 for a name it doesn't publish, or an unknown
-/// symbol: it never adds one. The symbol is the name of a `MainSymbol` (`BRK%20B`), else the ID. A `SymbolRef` field is
-/// the text of a symbol of the engine's tables, its ID, or null.
+/// symbol: it never adds one. The symbol is the name of a `MainSymbol` (`BRK%20B`), else the ID. A `SymbolIdOf` field
+/// is the text of a symbol of the engine's tables, its ID, or null.
 ///
 /// The messages are published on the node's thread: the threads of the server send it the requests, and the node's
 /// thread publishes them in the order they came. The nodes of other threads subscribe through a `Disruptor` node.
@@ -265,7 +265,7 @@ impl MsgPublisher {
 /// What publishes on the node's thread
 struct Publishing {
     names: Vec<NamedPublisher>,
-    /// For the SymbolRef fields of the messages
+    /// For the SymbolIdOf fields of the messages
     tables: Arc<dyn SymbolTables + Send + Sync>,
     jobs: mpsc::Receiver<Job>,
     /// The version and capacities of each name, from the start
@@ -339,10 +339,10 @@ impl Publishing {
 ///
 /// `GET {path}/{message}/{symbol}`: `{"symbol":"AAPL","version":12,"message":{...}}`, the latest message of the
 /// symbol, 404 if none. `GET {path}/{message}`: an array of them, of every symbol with a message. The symbol is the name
-/// of a `MainSymbol`, else the ID; so is a `SymbolRef` field. Every thread of the server reads the LVC.
+/// of a `MainSymbol`, else the ID; so is a `SymbolIdOf` field. Every thread of the server reads the LVC.
 pub struct Lvc {
     store: Arc<SymbolStore>,
-    /// For the text of the symbols of SymbolRef fields
+    /// For the text of the symbols of SymbolIdOf fields
     tables: Arc<dyn SymbolTables + Send + Sync>,
     readers: BTreeMap<String, RawLvcReader>,
 }

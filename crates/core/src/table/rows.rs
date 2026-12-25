@@ -5,7 +5,7 @@ use crate::record::{Field, FieldType, RecordInfo};
 use crate::symbol::{SymbolId, SymbolStore, SymbolTables};
 use crate::text::{
     TextError, fail, format_duration, format_timestamp, parse_scalar, store_float, store_int, store_nanos,
-    store_symbol_ref, store_text, store_uint, symbol_name,
+    store_symbol_id_of, store_text, store_uint, symbol_name,
 };
 
 /// A value of a record as a column of a CSV
@@ -70,7 +70,7 @@ struct Binding {
 /// Reads the rows of a table as records of one type. Each field comes from the column of its name in a CSV: `price`,
 /// `inner.x`, `values.2`. In a symbol, the fields of its parent also go without the name of the parent's field:
 /// `name` for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null
-/// cell leaves 0, or [`SymbolId::UNDEFINED`] in a [`SymbolRef`](crate::SymbolRef). Columns without a field are
+/// cell leaves 0, or [`SymbolId::UNDEFINED`] in a [`SymbolIdOf`](crate::SymbolIdOf). Columns without a field are
 /// ignored.
 ///
 /// ```
@@ -113,7 +113,7 @@ impl<'a> RowReader<'a> {
     }
 
     /// Clears the struct of the record, then sets its fields from a row. The error names the row and the column:
-    /// `table venues, row 3, column tick: x is not a number`. A text in a [`SymbolRef`](crate::SymbolRef) is the
+    /// `table venues, row 3, column tick: x is not a number`. A text in a [`SymbolIdOf`](crate::SymbolIdOf) is the
     /// text of a symbol of `tables`, looked up: without them, an ID.
     ///
     /// # Panics
@@ -132,7 +132,7 @@ impl<'a> RowReader<'a> {
             let cell = self.table.cell(row, binding.column);
             if cell == Cell::Null {
                 if binding.field.symbol().is_some() {
-                    store_symbol_ref(record, binding.at, SymbolId::UNDEFINED);
+                    store_symbol_id_of(record, binding.at, SymbolId::UNDEFINED);
                 }
                 continue;
             }
@@ -158,7 +158,7 @@ impl Table {
 
 /// Sets the field at `at` from a cell that is not null, as C++ `setField*`: a text is parsed as in a CSV, a number
 /// must fit, a time or a duration is in nanoseconds in an integer field. A number is the ID of a symbol in a
-/// [`SymbolRef`](crate::SymbolRef), not checked against its table.
+/// [`SymbolIdOf`](crate::SymbolIdOf), not checked against its table.
 fn set_field(
     field: &Field,
     record: &mut [u8],
@@ -177,7 +177,7 @@ fn set_field(
         Ok(())
     };
     let symbol_id = |record: &mut [u8], id: u64| {
-        store_symbol_ref(record, at, SymbolId(id));
+        store_symbol_id_of(record, at, SymbolId(id));
         Ok(())
     };
     match (cell, field.ty) {
@@ -187,7 +187,7 @@ fn set_field(
         (Cell::Bool(value), FieldType::Int | FieldType::UInt) => {
             set_field(field, record, at, Cell::Int(i64::from(value)), path, tables)
         }
-        (Cell::Bool(value), FieldType::SymbolRef(_)) => {
+        (Cell::Bool(value), FieldType::SymbolIdOf(_)) => {
             fail(path, format!("{value} is not the ID of a symbol"))
         }
         (Cell::Bool(value), FieldType::Text) => store_text(record, at, size, &value.to_string(), path),
@@ -200,12 +200,12 @@ fn set_field(
         (Cell::Int(value), FieldType::Float) => float(record, value as f64),
         (Cell::Int(value), FieldType::Text) => store_text(record, at, size, &value.to_string(), path),
         (Cell::Int(value), FieldType::Timestamp | FieldType::Duration) => set_nanos(record, value),
-        (Cell::Int(value), FieldType::SymbolRef(_)) if value < 0 => {
+        (Cell::Int(value), FieldType::SymbolIdOf(_)) if value < 0 => {
             fail(path, format!("{value} is not the ID of a symbol"))
         }
-        (Cell::Int(value), FieldType::SymbolRef(_)) => symbol_id(record, value as u64),
+        (Cell::Int(value), FieldType::SymbolIdOf(_)) => symbol_id(record, value as u64),
         (Cell::UInt(value), FieldType::UInt) => store_uint(record, at, size, value, path),
-        (Cell::UInt(value), FieldType::SymbolRef(_)) => symbol_id(record, value),
+        (Cell::UInt(value), FieldType::SymbolIdOf(_)) => symbol_id(record, value),
         (Cell::UInt(value), FieldType::Float) => float(record, value as f64),
         (Cell::UInt(value), FieldType::Text) => store_text(record, at, size, &value.to_string(), path),
         (Cell::UInt(value), _) => match i64::try_from(value) {
@@ -214,7 +214,7 @@ fn set_field(
         },
         (Cell::Float(value), FieldType::Float) => float(record, value),
         (Cell::Float(value), FieldType::Text) => store_text(record, at, size, &float_text(value), path),
-        (Cell::Float(value), FieldType::Int | FieldType::UInt | FieldType::SymbolRef(_)) => {
+        (Cell::Float(value), FieldType::Int | FieldType::UInt | FieldType::SymbolIdOf(_)) => {
             // 2^63 is the first double above i64::MAX
             let integer = value == value.trunc()
                 && (-9_223_372_036_854_775_808.0..18_446_744_073_709_551_616.0).contains(&value);
@@ -242,7 +242,7 @@ fn set_field(
                     set_field(field, record, at, Cell::Int(nanos), path, tables)
                 }
                 FieldType::Text => store_text(record, at, size, &text, path),
-                FieldType::SymbolRef(_) => fail(path, format!("{text} is not the ID of a symbol")),
+                FieldType::SymbolIdOf(_) => fail(path, format!("{text} is not the ID of a symbol")),
                 _ => fail(path, format!("{text} is not a number")),
             }
         }

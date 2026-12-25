@@ -191,7 +191,7 @@ impl Engine {
         Ok(store)
     }
 
-    /// The symbol tables, for the text of the symbols of [`SymbolRef`](nodenative_core::SymbolRef) fields
+    /// The symbol tables, for the text of the symbols of [`SymbolIdOf`](nodenative_core::SymbolIdOf) fields
     /// ([`text`](nodenative_core::text)): the table of a type, or the only one of a type derived from it. Those added
     /// later too.
     pub fn symbol_tables(&self) -> Arc<dyn SymbolTables + Send + Sync> {

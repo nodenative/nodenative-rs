@@ -95,14 +95,14 @@ assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150));
   symbol: a table whose nodes all add at one level pays nothing. A key longer than the identity compares its other
   fields with the symbol's. `find()` fills and compares nothing.
 
-## A symbol in a field: SymbolRef
+## A symbol in a field: SymbolIdOf
 
 A message can name a symbol of another table without carrying its fields: an order names the parameters it was sent
 with, kept once in their own table.
 
 ```rust
 use std::sync::Arc;
-use nodenative::{MainSymbol, Record, SymbolRef, SymbolStore, SymbolTable, message, symbol, text};
+use nodenative::{MainSymbol, Record, SymbolIdOf, SymbolStore, SymbolTable, message, symbol, text};
 
 #[symbol("risk.Flow", version = 1)]
 struct RiskFlowSym {
@@ -114,13 +114,13 @@ struct RiskFlowSym {
 #[message("trading.OrderRequest", version = 1)]
 struct OrderRequestMsg {
     order_id: u64,
-    risk_flow: SymbolRef<RiskFlowSym>,
+    risk_flow: SymbolIdOf<RiskFlowSym>,
 }
 
 let flows = SymbolTable::<RiskFlowSym>::new(Arc::new(SymbolStore::new(RiskFlowSym::INFO, 16, &[])?))?;
 let slow = flows.get_index(&RiskFlowSym { h: MainSymbol::new("slow")?, max_qty: 100 })?;
-let request = OrderRequestMsg { order_id: 7, risk_flow: SymbolRef::new(slow) };
-assert_eq!(flows.get(request.risk_flow.value).map(|flow| flow.max_qty), Some(100)); // None for UNDEFINED
+let request = OrderRequestMsg { order_id: 7, risk_flow: SymbolIdOf::new(slow) };
+assert_eq!(flows.get(request.risk_flow.id).map(|flow| flow.max_qty), Some(100)); // None for UNDEFINED
 
 assert_eq!(request.to_json(), r#"{"order_id":7,"risk_flow":0}"#);
 // The tables of an engine: engine.symbol_tables(), or ctx.symbol_tables() in a node
@@ -130,7 +130,7 @@ assert_eq!(json, r#"{"order_id":7,"risk_flow":"slow"}"#);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- `SymbolRef<T>` is 8 bytes: the ID of the symbol, in `value`. It is made from a `SymbolId` (`SymbolRef::new(id)`),
+- `SymbolIdOf<T>` is 8 bytes: the ID of the symbol, in `id`. It is made from a `SymbolId` (`SymbolIdOf::new(id)`),
   and compared with another of its type. `SymbolId::UNDEFINED` by default; a record made from bytes has their value,
   as its other fields: 0 in a field that an older version of the message doesn't have, or in a zeroed record. A symbol
   can name its own table.
@@ -145,7 +145,7 @@ assert_eq!(json, r#"{"order_id":7,"risk_flow":"slow"}"#);
 - A table of the config names the symbols of the tables before it by their text
   ([tables](tables.md#symbols-from-a-table)): options name their underlying stock, from a table loaded after the
   stocks.
-- An ID is one of its process: the network nodes copy a `SymbolRef` as it is, for now.
+- An ID is one of its process: the network nodes copy a `SymbolIdOf` as it is, for now.
 
 ## Symbols from other processes
 
@@ -176,7 +176,7 @@ Any thread can use a table, and it is allocated once.
 
 | C++ | Rust | Why |
 |---|---|---|
-| `RiskFlowSym::Ref`, which `NN_FIELDS` declares | `SymbolRef<RiskFlowSym>` | Rust has no associated types in an inherent `impl` yet |
+| `RiskFlowSym::Ref`, which `NN_FIELDS` declares: a `SymbolRef<RiskFlowSym>`, its ID in `value` (C++ renames them `SymbolIdOf` and `id`) | `SymbolIdOf<RiskFlowSym>`, its ID in `id` | Rust has no associated types in an inherent `impl` yet |
 | The text forms take `const SymbolTables *tables = nullptr` | They take `tables: Option<&dyn SymbolTables>`; the methods of `Record` (`to_json()`...) write IDs | Rust has no default arguments |
 | `SymbolTables::find` gives a pointer to the table | It gives an `Arc<SymbolStore>` | The engine's tables are behind a lock, and nodes keep them on their threads |
 | A fill writes the fields of a level in place: `at(id)` gives a reference to fields that may change, read them once `filled(id)` is true | A fill writes a new version of the symbol: a reference keeps the values it had, a later `at(id)` has the new ones | Rust allows no reference to bytes that another thread writes. A version costs a slot, once per symbol and level filled after its add; `get()` loads a pointer more |

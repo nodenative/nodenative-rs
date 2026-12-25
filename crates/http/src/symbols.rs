@@ -50,11 +50,11 @@ const OPERATIONS: [(&str, Operation); 5] = [
 /// | find | `POST {path}/{type}/find` with the JSON of a symbol, or an array | `{"id"}`, 404 for none; for an array, `{"id": null}` for one that is not there |
 /// | create | `POST {path}/{type}/symbols` with the JSON of a symbol, or an array | `{"id", "created"}` for each, added if there is none, its arrays up to the capacities of the table, the levels of the fields it names filled; 507 when the table has no room for all: then none is added |
 ///
-/// A name is that of a `MainSymbol`, else the ID; so is a `SymbolRef` field, which names a symbol of the engine's
+/// A name is that of a `MainSymbol`, else the ID; so is a `SymbolIdOf` field, which names a symbol of the engine's
 /// tables. The tables are read and written from any thread: every thread of the server answers.
 pub struct Symbols {
     types: Vec<Type>,
-    /// For the text of the symbols of SymbolRef fields
+    /// For the text of the symbols of SymbolIdOf fields
     tables: Arc<dyn SymbolTables + Send + Sync>,
     operations: u32,
     max_list: u64,
@@ -286,7 +286,7 @@ fn level_end(info: &RecordInfo, bytes: u32) -> u32 {
         .unwrap_or(info.size)
 }
 
-/// The IDs of the symbols of the body, those missing added with `create`. A `SymbolRef` field names a symbol of
+/// The IDs of the symbols of the body, those missing added with `create`. A `SymbolIdOf` field names a symbol of
 /// `tables`.
 fn find_or_create(request: &Request, table: &Type, create: bool, tables: &dyn SymbolTables) -> Response {
     let store = &table.store;

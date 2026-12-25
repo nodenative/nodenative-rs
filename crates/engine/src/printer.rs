@@ -60,12 +60,12 @@ enum Format {
 /// The publishers write each message into a ring, and the node formats and logs them on its own thread: a publisher
 /// pays a copy, and waits only if the ring is full. The thread of the node publishes none of these names. The log
 /// level `INFO` of the target `nodenative_engine::printer` turns it off. The start fails if no message name with a
-/// publisher matches. A [`SymbolRef`](nodenative_core::SymbolRef) field is the text of its symbol.
+/// publisher matches. A [`SymbolIdOf`](nodenative_core::SymbolIdOf) field is the text of its symbol.
 pub struct MsgPrinter {
     name: String,
     format: Format,
     symbols: Option<Arc<SymbolStore>>,
-    /// For the text of the symbols of SymbolRef fields
+    /// For the text of the symbols of SymbolIdOf fields
     tables: Arc<dyn SymbolTables + Send + Sync>,
     ring: NodeRing,
     /// From the start

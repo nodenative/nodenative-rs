@@ -12,8 +12,8 @@ use common::{Reply, address, send};
 use nodenative::config::parse_yaml;
 use nodenative::http::{HttpServer, add_nodes};
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Registry, SymbolId, SymbolRef, element, message,
-    symbol,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Registry, SymbolId, SymbolIdOf, element,
+    message, symbol,
 };
 
 #[message("trading.Order", version = 1)]
@@ -58,7 +58,7 @@ struct StockSym {
 /// Names the symbol it hedges with
 #[message("test.Hedge", version = 1)]
 struct HedgeMsg {
-    with: SymbolRef<MainSymbol>,
+    with: SymbolIdOf<MainSymbol>,
     qty: i64,
 }
 
@@ -67,7 +67,7 @@ struct HedgeMsg {
 struct LegSym {
     #[parent]
     h: MainSymbol,
-    of: SymbolRef<MainSymbol>,
+    of: SymbolIdOf<MainSymbol>,
 }
 
 /// A symbol type without fields: no JSON
@@ -706,9 +706,9 @@ fn errors_of_symbols() {
     );
 }
 
-/// The SymbolRef fields of messages and symbols are the names of their symbols, both ways
+/// The SymbolIdOf fields of messages and symbols are the names of their symbols, both ways
 #[test]
-fn symbol_refs_as_text() {
+fn symbol_ids_as_text() {
     let _serial = serial();
     let mut engine = engine(
         "
@@ -757,7 +757,7 @@ nodes:
 
     let leg = r#"{"h": {"name": "L1"}, "of": "AAPL"}"#;
     expect(post(web, "/symbols/test.Leg/symbols", leg), 200, r#"{"id":0,"created":true}"#);
-    assert_eq!(engine.symbol_table::<LegSym>().unwrap().at(SymbolId(0)).of.value, SymbolId(0));
+    assert_eq!(engine.symbol_table::<LegSym>().unwrap().at(SymbolId(0)).of.id, SymbolId(0));
     let symbol = r#"{"id":0,"symbol":{"h":{"name":"L1"},"of":"AAPL"}}"#;
     expect(get(web, "/symbols/test.Leg/symbols/L1"), 200, symbol);
     engine.stop().unwrap();

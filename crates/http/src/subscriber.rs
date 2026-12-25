@@ -47,7 +47,7 @@ const MAX_POLL_TIMEOUT: u64 = 60;
 /// ```
 ///
 /// Each message is `{"seq":12,"message":"Quotes","symbol":"AAPL","data":{...}}`, numbered from 1 at the start. A
-/// `SymbolRef` field of the data is the text of its symbol in the engine's tables.
+/// `SymbolIdOf` field of the data is the text of its symbol in the engine's tables.
 /// `GET {path}` streams a line of JSON per message, the first `{"seq":N}`, the number of the last message, which comes
 /// again as a heartbeat; with `Accept: text/event-stream`, Server-Sent Events; a WebSocket on the same path gets a
 /// text message per line. `GET {path}/poll?after=12&timeout=25` answers `{"seq":N,"events":[...]}` once there are
@@ -765,7 +765,7 @@ struct Reading {
     started: RefCell<Option<RingStart>>,
     hub: Arc<Hub>,
     symbols: Option<Arc<SymbolStore>>,
-    /// For the text of the symbols of SymbolRef fields
+    /// For the text of the symbols of SymbolIdOf fields
     tables: Arc<dyn SymbolTables + Send + Sync>,
     /// The number of the last message
     seq: Cell<u64>,
