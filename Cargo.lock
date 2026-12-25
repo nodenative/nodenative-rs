@@ -893,12 +893,14 @@ name = "nodenative-net"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "bytes",
  "libc",
  "nodenative",
  "nodenative-channel",
  "nodenative-config",
  "nodenative-core",
  "nodenative-engine",
+ "quinn-proto",
  "rcgen",
  "rustls",
  "rustls-native-certs",

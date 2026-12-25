@@ -21,18 +21,19 @@ pub(crate) struct ClientTls {
     pub server_name: ServerName<'static>,
 }
 
-/// `tls` of a publisher: `{cert, key, clientCa}`. With `clientCa`, a subscriber needs a certificate that one of these
-/// authorities signed. A file that can't be used is an error at its key.
-pub(crate) fn server_config(tls: &Value) -> Result<Arc<ServerConfig>, ConfigError> {
-    let files = Files::read(tls, &["cert", "key", "clientCa"], "tls of a publisher: {cert, key, clientCa}")?;
+/// `tls` of a publisher, or its `quic` (`name`): `{cert, key, clientCa}`. With `clientCa`, a subscriber needs a
+/// certificate that one of these authorities signed. A file that can't be used is an error at its key.
+pub(crate) fn server_config(tls: &Value, name: &str) -> Result<Arc<ServerConfig>, ConfigError> {
+    let expected = format!("{name} of a publisher: {{cert, key, clientCa}}");
+    let files = Files::read(tls, name, &["cert", "key", "clientCa"], &expected)?;
     let (Some(cert), Some(key)) = (files.get("cert"), files.get("key")) else {
-        return Err(tls.error("tls needs cert and key"));
+        return Err(tls.error(format!("{name} needs cert and key")));
     };
     let chain = certificates(cert)?;
     let key = private_key(key)?;
     let builder = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .map_err(|e| tls.error(format!("tls: {e}")))?;
+        .map_err(|e| tls.error(format!("{name}: {e}")))?;
     let builder = match files.get("clientCa") {
         Some(ca) => {
             let roots = Arc::new(roots(ca)?);
@@ -49,35 +50,35 @@ pub(crate) fn server_config(tls: &Value) -> Result<Arc<ServerConfig>, ConfigErro
     Ok(Arc::new(config))
 }
 
-/// `tls` of a subscriber: `true` (the system's authorities), or `{ca, cert, key, serverName}`: the authorities of the
-/// publisher's certificate, the subscriber's own certificate for a publisher with `clientCa`, and the name the
-/// publisher's certificate must have (`host`, of `connect`, by default). `None` for `false`.
-pub(crate) fn client_config(tls: &Value, host: &str) -> Result<Option<ClientTls>, ConfigError> {
-    const KEYS: &str = "tls of a subscriber: true, or {ca, cert, key, serverName}";
+/// `tls` of a subscriber, or its `quic` (`key`): `true` (the system's authorities), or `{ca, cert, key, serverName}`:
+/// the authorities of the publisher's certificate, the subscriber's own certificate for a publisher with `clientCa`,
+/// and the name the publisher's certificate must have (`host`, of its address, by default). `None` for `false`.
+pub(crate) fn client_config(tls: &Value, host: &str, key: &str) -> Result<Option<ClientTls>, ConfigError> {
+    let expected = format!("{key} of a subscriber: true, or {{ca, cert, key, serverName}}");
     let (roots, own, name) = match &tls.kind {
         Kind::Bool(false) => return Ok(None),
-        Kind::Bool(true) => (system_roots(tls)?, None, host.to_string()),
+        Kind::Bool(true) => (system_roots(tls, key)?, None, host.to_string()),
         Kind::Map(_) => {
-            let files = Files::read(tls, &["ca", "cert", "key", "serverName"], KEYS)?;
+            let files = Files::read(tls, key, &["ca", "cert", "key", "serverName"], &expected)?;
             let roots = match files.get("ca") {
                 Some(ca) => roots(ca)?,
-                None => system_roots(tls)?,
+                None => system_roots(tls, key)?,
             };
             let own = match (files.get("cert"), files.get("key")) {
                 (Some(cert), Some(key)) => Some((certificates(cert)?, private_key(key)?)),
                 (None, None) => None,
-                _ => return Err(tls.error("tls needs both cert and key, or neither")),
+                _ => return Err(tls.error(format!("{key} needs both cert and key, or neither"))),
             };
             let name = files.text("serverName").map_or_else(|| host.to_string(), str::to_string);
             (roots, own, name)
         }
-        _ => return Err(tls.error(KEYS)),
+        _ => return Err(tls.error(expected)),
     };
     let server_name = ServerName::try_from(name.clone())
-        .map_err(|_| tls.error(format!("tls: {name} is neither a host name nor an IP address")))?;
+        .map_err(|_| tls.error(format!("{key}: {name} is neither a host name nor an IP address")))?;
     let builder = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .map_err(|e| tls.error(format!("tls: {e}")))?
+        .map_err(|e| tls.error(format!("{key}: {e}")))?
         .with_root_certificates(roots);
     let mut config = match own {
         Some((chain, key)) => {
@@ -115,12 +116,12 @@ struct Files<'a> {
 impl<'a> Files<'a> {
     /// Refuses another kind than a map, keys other than `keys`, and values that aren't text. `serverName` is a text,
     /// the others files.
-    fn read(tls: &'a Value, keys: &[&str], expected: &str) -> Result<Self, ConfigError> {
+    fn read(tls: &'a Value, name: &str, keys: &[&str], expected: &str) -> Result<Self, ConfigError> {
         let Kind::Map(entries) = &tls.kind else { return Err(tls.error(expected)) };
         let mut files = Self { entries: Vec::new(), texts: Vec::new() };
         for entry in entries {
             if !keys.contains(&entry.key.as_str()) {
-                let message = format!("unknown key {} in tls: {}", entry.key, keys.join(", "));
+                let message = format!("unknown key {} in {name}: {}", entry.key, keys.join(", "));
                 return Err(entry.value.error(message));
             }
             let text: String = entry.value.to()?;
@@ -176,14 +177,14 @@ fn roots(file: &File<'_>) -> Result<RootCertStore, ConfigError> {
     Ok(roots)
 }
 
-/// The authorities of the system
-fn system_roots(tls: &Value) -> Result<RootCertStore, ConfigError> {
+/// The authorities of the system, for `tls` (`key`)
+fn system_roots(tls: &Value, key: &str) -> Result<RootCertStore, ConfigError> {
     let found = rustls_native_certs::load_native_certs();
     let mut roots = RootCertStore::empty();
     let (added, _) = roots.add_parsable_certificates(found.certs);
     if added == 0 {
         let why = found.errors.first().map_or_else(|| "none found".into(), ToString::to_string);
-        return Err(tls.error(format!("tls: the authorities of the system: {why}")));
+        return Err(tls.error(format!("{key}: the authorities of the system: {why}")));
     }
     Ok(roots)
 }

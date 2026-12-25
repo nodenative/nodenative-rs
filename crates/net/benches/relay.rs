@@ -1,12 +1,13 @@
-//! The round trip of a message through a relay over TCP or UDP, in microseconds: a Rust engine sends it (a node, then a
-//! TcpPublisher), a relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust engine
-//! receives it (a TcpSubscriber, then a node), which lets the first send the next one. One message is on the way at a
-//! time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE` names
-//! it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
+//! The round trip of a message through a relay over TCP, UDP or QUIC, in microseconds: a Rust engine sends it (a node,
+//! then a TcpPublisher), a relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust
+//! engine receives it (a TcpSubscriber, then a node), which lets the first send the next one. One message is on the way
+//! at a time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE`
+//! names it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
 //!
 //! The cases: `plain`, symbol IDs as they are; `symbols`, every node with `symbols: main`: each subscriber finds the
 //! symbol of the message in its own table; `tls`, every connection with TLS (a server certificate, checked by the
-//! subscriber); `udp`, a UdpPublisher and a UdpSubscriber instead, each to the next. `CASE=symbols` runs one.
+//! subscriber); `udp`, a UdpPublisher and a UdpSubscriber instead, each to the next; `quic`, the same with QUIC, each
+//! subscriber connected to the publisher before it. `CASE=symbols` runs one.
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-net --bench relay
@@ -23,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
-use nodenative::net::{TcpPublisher, TcpSubscriber, UdpSubscriber, add_nodes};
+use nodenative::net::{TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber, add_nodes};
 use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
 use serde::Deserialize;
 
@@ -289,6 +290,36 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let output =
             format!("type: UdpPublisher, params: {{ address: '127.0.0.1:{relay_in}', messages: [Ping] }}");
         (sender(table, &output, symbols), relay, receiver)
+    } else if case == "quic" {
+        // Each subscriber connects to the publisher before it: the sender's, then the relay's
+        let certs = common::certificates().display().to_string();
+        let server = format!("quic: {{ cert: '{certs}/cert.pem', key: '{certs}/key.pem' }}");
+        let client = format!("quic: {{ ca: '{certs}/ca.pem' }}, reconnect: 10ms");
+        let output =
+            format!("type: UdpPublisher, params: {{ address: '127.0.0.1:0', messages: [Ping], {server} }}");
+        let mut sender = sender(table, &output, symbols);
+        let from = sender.with_node("out", |node: &UdpPublisher| node.port()).unwrap();
+        let listen = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let config = relay_config(
+            table,
+            cpp.is_none(),
+            &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{from}', {ping}, {client} }}"),
+            &format!(
+                "type: UdpPublisher, params: {{ address: '127.0.0.1:{listen}', messages: [Ping], {server} }}"
+            ),
+        );
+        let relay = start_relay(cpp, &config);
+        let mut receiver = receiver(
+            table,
+            &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{listen}', {ping}, {client} }}"),
+        );
+        wait_for("the relay", &relay, || {
+            sender.with_node("out", |node: &UdpPublisher| node.clients()).unwrap() == 1
+        });
+        wait_for("the receiver", &relay, || {
+            receiver.with_node("in", |node: &UdpSubscriber| node.connected()).unwrap()
+        });
+        (sender, relay, receiver)
     } else {
         let output =
             format!("type: TcpPublisher, params: {{ listen: '127.0.0.1:0', messages: [Ping]{publisher} }}");
@@ -348,7 +379,7 @@ fn main() {
         None => vec![("rust", None)],
     };
     let only = std::env::var("CASE").ok();
-    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp"]
+    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp", "quic"]
         .into_iter()
         .filter(|case| only.as_deref().is_none_or(|only| only == *case))
         .collect();

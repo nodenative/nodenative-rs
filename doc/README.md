@@ -54,6 +54,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | TLS, the authorities of the system | [rustls](https://docs.rs/rustls) with aws-lc-rs, [rustls-native-certs](https://docs.rs/rustls-native-certs) |
 | HTTP/1.1 and HTTP/2, its threads | [hyper](https://docs.rs/hyper) and [hyper-util](https://docs.rs/hyper-util), on [tokio](https://docs.rs/tokio), with [tokio-rustls](https://docs.rs/tokio-rustls) |
 | HTTP/3 and QUIC | [quinn](https://docs.rs/quinn) and [h3](https://docs.rs/h3), with [h3-quinn](https://docs.rs/h3-quinn), over rustls |
+| QUIC of the UDP nodes, driven by the node's thread | [quinn-proto](https://docs.rs/quinn-proto), the protocol of quinn without I/O, over rustls |
 | WebSocket frames | [tokio-tungstenite](https://docs.rs/tokio-tungstenite), its handshake left to the server |
 | The JSON of a WebSocket message, its `id` kept as it came | [serde_json](https://docs.rs/serde_json) with `raw_value` |
 | Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
@@ -97,7 +98,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS, conflation, the snapshot at connect | done |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps, frames larger than a datagram in Parts | done |
 | UDP recovery and snapshot: the latest values after a gap, and at each session of a publisher | done |
-| QUIC; threads that wait for sockets | next |
+| QUIC of the UDP nodes: a connection for each subscriber, the messages in DATAGRAM frames | done |
+| QUIC recovery and snapshot; threads that wait for sockets | next |
 | HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |

@@ -376,8 +376,10 @@ fn gaps_late_and_wrong_datagrams() {
     }
     wait_for("the quotes", || counts(&mut b).0 == 4 && counts(&mut b).1 == 1);
     assert_eq!(counts(&mut b), (4, 1, 2, 0));
+    assert_eq!(subscriber(&mut b, |node| node.heartbeats()), 0);
     send(&one, &|out| wire::append_heartbeat(out, 9, 0)); // 7, 8 and 9 lost
     wait_for("the heartbeat", || counts(&mut b).2 == 5);
+    assert_eq!(subscriber(&mut b, |node| node.heartbeats()), 1);
     send(&one, &|out| quote(out, 10, 10));
     wait_for("the quote", || counts(&mut b).0 == 5);
 
@@ -863,18 +865,6 @@ fn config_errors() {
         config_error(&subscriber),
         "node n, new: a.yaml:3:5: a UdpSubscriber publishes from a thread of its own: give the node a thread"
     );
-    let cases = [
-        ("UdpPublisher", "address: '127.0.0.1:9', messages: [Quotes], quic: true", "true"),
-        ("UdpSubscriber", "address: '127.0.0.1:0', messages: {}, quic: true", "true"),
-    ];
-    for (node_type, params, value) in cases {
-        let config = node(node_type, ", thread: t", params);
-        let key = params.rsplit(", ").next().unwrap().split(':').next().unwrap();
-        assert_eq!(
-            config_error(&config),
-            format!("node n, new: a.yaml:3:{}: {key} is not there yet", column(&config, value))
-        );
-    }
     let cases = [
         (
             "UdpPublisher",

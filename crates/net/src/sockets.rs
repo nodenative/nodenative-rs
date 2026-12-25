@@ -39,6 +39,25 @@ pub(crate) fn udp_sender(
     Ok(socket.into())
 }
 
+/// The socket of a QUIC endpoint, bound to `address`: a publisher's, or any of the family of the publisher's for a
+/// subscriber. Not shared with another socket of the host: the packets of a connection come to one socket.
+pub(crate) fn quic_socket(
+    address: SocketAddr,
+    send_buffer: Option<usize>,
+    receive_buffer: Option<usize>,
+) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    if let Some(size) = send_buffer {
+        socket.set_send_buffer_size(size).map_err(at("SO_SNDBUF"))?;
+    }
+    if let Some(size) = receive_buffer {
+        socket.set_recv_buffer_size(size).map_err(at("SO_RCVBUF"))?;
+    }
+    socket.bind(&address.into()).map_err(at("bind"))?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
 /// A socket that receives on `address`: one of the host's, or a multicast group, which it joins through `interface`
 /// (any by default). Several sockets of the host may join the same group and port.
 pub(crate) fn udp_receiver(

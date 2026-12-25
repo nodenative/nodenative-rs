@@ -8,8 +8,8 @@ one exchange messages.
 |---|---|
 | **TcpPublisher** | listens; each subscriber that connects gets every message from then on |
 | **TcpSubscriber** | connects to a TcpPublisher, again after a loss, and publishes what it receives |
-| **UdpPublisher** | sends to a multicast group, or to one address: no connection, no wait for a slow subscriber |
-| **UdpSubscriber** | joins the group, or receives on an address of the host, and publishes what it receives; counts the messages lost |
+| **UdpPublisher** | sends to a multicast group, or to one address: no connection, no wait for a slow subscriber; or with QUIC to each subscriber that connects |
+| **UdpSubscriber** | joins the group, or receives on an address of the host, and publishes what it receives; counts the messages lost; or connects to the publisher with QUIC |
 
 ```text
 process A                                                process B
@@ -211,8 +211,8 @@ It checks what a TcpSubscriber checks, for each publisher that sends to it: a pu
 come from, with its own session, names, symbols and sequence. A message whose Name or Symbol didn't come yet is
 dropped, and the sequence goes on from it: the subscriber starts at the first message it can read, without a gap.
 `gaps()` counts the messages lost, as the holes in the sequence (or a heartbeat) show them; a lost message doesn't come
-again. A datagram that doesn't hold whole and valid frames is counted by `invalid_datagrams()`. `port()` gives the port
-it receives on, also when the system chose it.
+again. `heartbeats()` counts the heartbeats. A datagram that doesn't hold whole and valid frames is counted by
+`invalid_datagrams()`. `port()` gives the port it receives on, also when the system chose it.
 
 The subscriber puts the Part frames of each publisher together, and reads the frame once all its pieces came, in order.
 A piece lost or out of order loses the frame: a lost message shows its gap at the next one, as when it is lost whole.
@@ -339,6 +339,61 @@ of `latency` include it. TLS is [rustls](https://docs.rs/rustls) with its defaul
 messages from Rust to the C++ version and back with mutual TLS (`crates/net/tests/cpp.rs`). What TLS costs on a round
 trip: [benchmarks](benchmarks.md#tcp-relay).
 
+## QUIC
+
+`quic` on both UDP nodes connects each subscriber to the publisher with QUIC: the frames go in DATAGRAM frames
+(RFC 9221), encrypted with TLS 1.3. A datagram lost on the way is lost, as with plain UDP: it doesn't come again.
+
+```yaml
+  - type: UdpPublisher
+    params:
+      address: 0.0.0.0:9001            # where it listens: not a multicast group
+      messages: [Quotes]
+      quic:                            # as tls of a TcpPublisher
+        cert: quotes.pem
+        key: quotes-key.pem
+        clientCa: subscribers-ca.pem   # optional: subscribers need a certificate signed by one of these
+  - type: UdpSubscriber
+    params:
+      address: feedhost:9001           # the publisher's
+      messages: { Quotes: md.Quote }
+      quic: { ca: quotes-ca.pem }      # as tls of a TcpSubscriber: true, or { ca, cert, key, serverName }
+      reconnect: 1s                    # optional: the next connection after one failed or ended (1s)
+```
+
+The publisher listens on `address`; `port()` gives its port, also when the system chose it. It takes at most 1024
+subscribers, their handshakes included, and refuses the next ones at once. `clients()` counts the subscribers
+connected, `refused_clients()` the handshakes that failed: a certificate refused, another protocol than `nn-engine`, too
+many subscribers, a timeout. The certificates are checked as with `tls` ([TLS](#tls)).
+
+Each subscriber has a stream of its own, as on TCP: its Hello, the Names and Symbols it needs, its announcements every
+`announce`, and its heartbeats. Its connection's congestion window paces the datagrams: those that wait go when the
+subscriber acknowledges the last ones. Beyond 1 MiB waiting for a subscriber, what waits is dropped, as a full buffer
+drops UDP datagrams, and counted by `lost_datagrams()`. The heartbeat then goes at once and shows the gap, and the Names
+and Symbols go again, as an announcement. An announcement goes in slices of 64 KiB, the next once less than that waits:
+the congestion window paces them, so `announceGap` is refused.
+
+The connection sets the size of its datagrams: 1200 bytes at first, then up to about 1400, as it finds what the path
+takes. A larger frame goes in Part frames, so `maxDatagram` is refused. A frame that started in Parts ends in Parts,
+also when the datagrams grew meanwhile.
+
+The heartbeats also keep the connection open: a connection without packets for 5 s ends. A node that stops closes its
+connections, and the other side knows at once.
+
+The subscriber counts as connected at the first frames (`connected()`, `connections()`), as with TLS on TCP. A
+connection that fails or ends is made again after `reconnect`. It acknowledges at most once a millisecond: a packet for
+many datagrams (`packets_sent()`).
+
+`interface` and `ttl` are refused: they are for multicast. `recovery`, `recover` and `snapshot` are not there yet with
+QUIC.
+
+QUIC is [quinn-proto](https://docs.rs/quinn-proto), which does no I/O: the node's thread drives it in its loop, over the
+node's own socket, without an async runtime. The publisher reads its socket at every turn while a handshake goes on, or
+frames wait for the congestion window; otherwise every millisecond. Each datagram given to a connection is copied into a
+`Bytes`, an allocation, that the connection keeps until it sends it: the QUIC path pays it, plain UDP doesn't. With
+`latency`, the stage `send` ends once the connections sent the packets of the turn, encrypted. A round trip through
+a relay costs about 12 µs more than over plain UDP, in Rust as in C++ ([benchmarks](benchmarks.md#udp-over-quic)).
+
 ## Latency
 
 `latency` measures a stage of each node: `send` of the publishers, from the publish of a message to its write into
@@ -394,6 +449,11 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | The TcpPublisher reads a subscriber when its socket is readable, and waits for a whole frame | Every millisecond, with the new connections; a frame larger than a header disconnects at once | A Snapshot is only a header: nothing waits for a frame a subscriber shouldn't send |
 | A UDP recovery is given up 5 seconds after it started | 5 seconds after the last bytes it received | A large recovery over a slow link ends, instead of starting again every 6 seconds ([nodenative#73](https://github.com/nodenative/nodenative/issues/73)) |
 | A gap from a publisher without `recovery`: nothing said | A warning, once per publisher | `recover` without `recovery` on the other side is a mistake in a config |
+| QUIC: ngtcp2, with OpenSSL | quinn-proto, with rustls | The same protocol, certificates and checks |
+| The log of a QUIC connection names the TLS version, the cipher and the peer's certificate | `QUIC, TLS 1.3`, and whether the subscriber has a certificate | quinn doesn't give the cipher |
+| QUIC subscribers beyond 1024 are ignored: they time out | Refused at once | The subscriber knows, and tries again after `reconnect` |
+| A frame that started in QUIC Parts may go whole, once the connection's datagrams grew | It ends in Parts | The next frame in Parts lost its start ([nodenative#78](https://github.com/nodenative/nodenative/issues/78)) |
+| The QUIC publisher reads its socket when the system says it is readable | At every turn while a handshake goes on or frames wait, otherwise every millisecond | A system call less at each turn: the messages don't wait for it |
 
-Not there yet, refused by the config: `fullDisruptorReport`; QUIC (`quic`, and `reconnect` of the UdpSubscriber);
+Not there yet, refused by the config: `fullDisruptorReport`; `recovery`, `recover` and `snapshot` with QUIC;
 `sendBuffer` and `receiveBuffer` of the TCP nodes.
