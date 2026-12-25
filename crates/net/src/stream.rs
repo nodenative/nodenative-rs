@@ -3,13 +3,16 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use nodenative_channel as channel;
+use nodenative_config::{self as config, ConfigError};
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
-use nodenative_core::{RecordInfo, SymbolId, SymbolStore};
-use nodenative_engine::{RingMessage, RingStart};
+use nodenative_core::{RecordInfo, SymbolId, SymbolIdPlace, SymbolStore};
+use nodenative_engine::{Node, NodeContext, RingMessage, RingStart};
 
-use crate::wire;
+use crate::tables::{RefTable, RefTables};
+use crate::wire::{self, NameRef, NameRefsOut, NameTable};
 
 /// Messages taken from the ring in one step, before the sockets
 const BATCH: usize = 256;
@@ -27,8 +30,31 @@ pub(crate) struct Feed {
     pub(crate) sequence: u64,
     /// Timed frames, with `latency`: the `cpu_ticks` of the publish of each message taken in this step
     starts: Option<Vec<u64>>,
+    /// With `symbols`
+    tables: Option<Tables>,
     /// A symbol, its arrays compacted
-    pub(crate) symbol: Vec<u64>,
+    symbol: Vec<u64>,
+}
+
+/// For the benches: the stream of a TcpPublisher's `time_encode`, which keeps what it sent from one call to the next
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BenchStream {
+    pub(crate) stream: Option<Stream>,
+    pub(crate) sequence: u64,
+}
+
+impl BenchStream {
+    /// The frames of the last call
+    pub fn frames(&self) -> &[u8] {
+        self.stream.as_ref().map_or(&[], |stream| &stream.out)
+    }
+}
+
+impl std::fmt::Debug for BenchStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BenchStream").field("sequence", &self.sequence).finish_non_exhaustive()
+    }
 }
 
 /// A message taken from the ring
@@ -42,19 +68,22 @@ pub(crate) struct Taken<'a> {
 }
 
 impl Feed {
-    /// The reader of the ring, once the node starts. Fails for a name that a Name frame can't hold.
-    pub(crate) fn new(start: RingStart) -> Result<Self, String> {
+    /// The reader of the ring, once the node starts, with the `tables` of a publisher with `symbols`, to which it adds
+    /// those that the `SymbolIdOf` fields of the messages name. Fails for a name that a Name frame can't hold, or such
+    /// a field whose table the engine doesn't have.
+    pub(crate) fn new(start: RingStart, tables: Option<Tables>) -> Result<Self, String> {
         let RingStart { reader, messages, timed } = start;
         if let Some(long) = messages.iter().find(|message| message.name.len() > usize::from(u16::MAX)) {
             return Err(format!("the message name {}... is longer than 64 KiB", &long.name[..64]));
         }
+        let tables = tables.map(|mut tables| tables.add_messages(&messages).map(|()| tables)).transpose()?;
         let starts = timed.then(|| Vec::with_capacity(BATCH));
-        Ok(Self { reader, messages, sequence: 0, starts, symbol: Vec::new() })
+        Ok(Self { reader, messages, sequence: 0, starts, tables, symbol: Vec::new() })
     }
 
     /// Takes the messages in the ring, at most a batch, and numbers them. Returns how many it took.
-    pub(crate) fn take(&mut self, mut each: impl FnMut(Taken<'_>, &mut Vec<u64>)) -> usize {
-        let Self { reader, messages, sequence, starts, symbol: buffer } = self;
+    pub(crate) fn take(&mut self, mut each: impl FnMut(Taken<'_>, &mut Names<'_>)) -> usize {
+        let Self { reader, messages, sequence, starts, tables, symbol: buffer } = self;
         reader.poll(BATCH, |frame| {
             *sequence += 1;
             let mut bytes = frame.bytes;
@@ -66,13 +95,14 @@ impl Feed {
             let (symbol, record) = bytes.split_at(size_of::<SymbolId>());
             let symbol: SymbolId = bytemuck::pod_read_unaligned(symbol);
             let message = &messages[frame.kind as usize];
-            each(Taken { kind: frame.kind, message, symbol, record, sequence: *sequence }, buffer);
+            let mut names = Names { messages, tables: tables.as_ref(), buffer };
+            each(Taken { kind: frame.kind, message, symbol, record, sequence: *sequence }, &mut names);
         })
     }
 
-    /// What the frames of its messages need, with the symbols of `table`
-    pub(crate) fn names<'a>(&'a mut self, table: Option<&'a SymbolStore>) -> Names<'a> {
-        Names { messages: &self.messages, table, buffer: &mut self.symbol }
+    /// What the frames of its messages need
+    pub(crate) fn names(&mut self) -> Names<'_> {
+        Names { messages: &self.messages, tables: self.tables.as_ref(), buffer: &mut self.symbol }
     }
 
     /// With `latency`: the messages taken since the last call are in the sockets now
@@ -86,6 +116,104 @@ impl Feed {
             latency.record(now.saturating_sub(start));
         }
         starts.clear();
+    }
+}
+
+/// The symbol tables of a publisher with `symbols`, and the `SymbolIdOf` fields of its messages: the table that each
+/// names, and what the Name frames say of them. See `doc/network.md`.
+pub(crate) struct Tables {
+    tables: RefTables,
+    /// By kind of the ring, from the start
+    messages: Vec<MessageRefs>,
+}
+
+/// The `SymbolIdOf` fields of a message name
+#[derive(Default)]
+struct MessageRefs {
+    places: Vec<SymbolIdPlace>,
+    /// By place: the index of its table
+    tables: Vec<u32>,
+    /// What its Name frame says: no table if neither the message nor the symbols have `SymbolIdOf` fields
+    out: NameRefsOut,
+}
+
+impl Tables {
+    /// With `symbols` in the params: its table, and those that the `SymbolIdOf` fields of its symbols name
+    pub(crate) fn of_params<N: Node>(
+        ctx: &NodeContext<'_, N>,
+        params: &config::Value,
+    ) -> Result<Option<Self>, ConfigError> {
+        let tables = RefTables::of_params(ctx, params, "go to")?;
+        Ok(tables.map(|tables| Self { tables, messages: Vec::new() }))
+    }
+
+    /// The table of the messages' symbols
+    pub(crate) fn main(&self) -> &Arc<SymbolStore> {
+        self.tables.main()
+    }
+
+    fn table(&self, index: u32) -> &RefTable {
+        &self.tables.tables[index as usize]
+    }
+
+    /// The `SymbolIdOf` fields of the names of a ring, and the tables they name
+    fn add_messages(&mut self, messages: &[RingMessage]) -> Result<(), String> {
+        for message in messages {
+            let refs = self.message_refs(message)?;
+            self.messages.push(refs);
+        }
+        Ok(())
+    }
+
+    fn message_refs(&mut self, message: &RingMessage) -> Result<MessageRefs, String> {
+        let (places, tables) = self.tables.places_of(message.info, &format!("message {}", message.name))?;
+        if places.is_empty() && self.table(0).places.is_empty() {
+            return Ok(MessageRefs::default());
+        }
+        // The tables of its Name frame: those its fields name, the one of the messages' symbols if they have fields,
+        // then those that the fields of their symbols name
+        let mut named: Vec<u32> = Vec::new();
+        let index_of = |named: &mut Vec<u32>, table: u32| match named.iter().position(|&t| t == table) {
+            Some(at) => at as u32,
+            None => {
+                named.push(table);
+                named.len() as u32 - 1
+            }
+        };
+        let name_ref = |place: &SymbolIdPlace, table| NameRef {
+            offset: place.offset,
+            count: place.count,
+            dim: place.array.map_or(-1, |k| k as i32),
+            table,
+        };
+        let mut out = NameRefsOut::default();
+        for (place, &table) in places.iter().zip(&tables) {
+            out.refs.push(name_ref(place, index_of(&mut named, table)));
+        }
+        if !self.table(0).places.is_empty() {
+            index_of(&mut named, 0);
+        }
+        let mut i = 0;
+        while let Some(&index) = named.get(i) {
+            // named grows
+            let table = self.table(index);
+            let info = table.store.info();
+            let levels = info.symbol_levels();
+            out.tables.push(NameTable {
+                frames: if index == 0 { info.id.0 } else { wire::ref_frames_type(info.id) },
+                first_level: out.levels.len() as u32,
+                level_count: levels.len() as u16,
+                identity: info.identity_level() as u16,
+                first_ref: out.table_refs.len() as u32,
+                ref_count: table.places.len() as u32,
+            });
+            out.levels.extend(levels);
+            for (place, &refs) in table.places.iter().zip(&table.refs) {
+                out.table_refs.push(name_ref(place, index_of(&mut named, refs)));
+            }
+            i += 1;
+        }
+        Ok(MessageRefs { places, tables, out })
     }
 }
 
@@ -107,21 +235,34 @@ impl Hello<'_> {
     }
 }
 
-/// The frames that wait to be sent, and the names and symbols already sent: each goes before the first message with it
+/// The frames that wait to be sent, and the names and symbols already sent: each goes before the first message with it,
+/// and a symbol after those that its `SymbolIdOf` fields name
 #[derive(Default)]
 pub(crate) struct Stream {
     pub(crate) out: Vec<u8>,
     /// By kind of the ring: its Name frame was sent
     names: Vec<bool>,
-    /// By symbol of the table: what its Symbol frame had
-    symbols: Vec<Sent>,
-    /// The symbols sent partly filled, which go again once their table filled more
-    partly: HashMap<u64, Partly>,
+    /// What it sent of the table of the messages' symbols
+    symbols: TableSent,
+    /// Of the other tables, by their index in `Tables` - 1, up to the last one it sent a symbol of
+    refs: Vec<TableSent>,
+    /// The symbols to send, after those they name (`send_symbol`)
+    pending: Vec<Pending>,
     /// With announcements: the Symbol frames sent, in their order. The frame of a symbol sent partly filled is
-    /// replaced when it goes again: its size stays, as the arrays of a symbol don't change.
+    /// replaced when it goes again: its size stays, as the arrays of a symbol don't change. In a table whose symbols
+    /// have `SymbolIdOf` fields, a new frame goes at the end instead, after those of the symbols it names now.
     symbol_frames: Option<Vec<u8>>,
     /// The Symbol frames of the announcement that goes on, in `symbol_frames`
     announcing: Range<usize>,
+}
+
+/// What a stream sent of a table
+#[derive(Default)]
+struct TableSent {
+    /// By symbol: what its Symbol frame had
+    states: Vec<Sent>,
+    /// The symbols sent partly filled, which go again once their table filled more
+    partly: HashMap<u64, Partly>,
 }
 
 /// What a stream sent of a symbol
@@ -133,6 +274,22 @@ enum Sent {
     Whole,
     /// Its Symbol frame, partly filled: in `partly`
     Part,
+    /// In `pending`: its frame goes after those of the symbols it names, and a symbol that names it back doesn't wait
+    /// for it
+    Sending,
+}
+
+/// A symbol to send
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    table: u32,
+    symbol: SymbolId,
+    /// Bytes of its struct filled, read once: the fields up to there don't change anymore
+    filled: u32,
+    /// What the stream had of it
+    was: Sent,
+    /// The symbols it names are pending
+    walked: bool,
 }
 
 /// A symbol sent partly filled
@@ -157,64 +314,103 @@ impl Stream {
         Self { symbol_frames: Some(Vec::new()), ..Self::new(names, hello) }
     }
 
-    /// Appends a message, after the Name of its name and the Symbol of its symbol the first time
-    pub(crate) fn encode(&mut self, taken: &Taken<'_>, table: Option<&SymbolStore>, buffer: &mut Vec<u64>) {
-        self.encode_flagged(taken, table, buffer, 0);
+    /// Appends a message, after the Name of its name, the Symbol of its symbol and those of the symbols its
+    /// `SymbolIdOf` fields name the first time
+    #[inline]
+    pub(crate) fn encode(&mut self, taken: &Taken<'_>, names: &mut Names<'_>) {
+        self.encode_flagged(taken, names.tables, names.buffer, 0);
     }
 
     /// The same, with these flags in its header
+    #[inline]
     fn encode_flagged(
         &mut self,
         taken: &Taken<'_>,
-        table: Option<&SymbolStore>,
+        tables: Option<&Tables>,
         buffer: &mut Vec<u64>,
         flags: u16,
     ) {
-        let symbol = self.symbol(table, taken.symbol, buffer);
         let kind = taken.kind as usize;
         if !self.names[kind] {
-            wire::append_name(&mut self.out, taken.kind, &taken.message.name, taken.message.info);
+            // First: it tells the tables that the fields of the symbols name
+            append_name(&mut self.out, taken.kind, taken.message, tables);
             self.names[kind] = true;
+        }
+        let symbol = self.symbol(tables, taken.symbol, buffer);
+        if let Some(tables) = tables
+            && let Some(refs) = tables.messages.get(kind)
+            && !refs.places.is_empty()
+        {
+            self.send_refs(tables, refs, taken, buffer);
         }
         wire::append_message(&mut self.out, taken.sequence, taken.kind, symbol, taken.record, flags);
     }
 
     /// Starts an announcement, for the UDP subscribers that started later, or lost frames: the Hello and the Names
     /// sent so far, now, then the Symbols sent so far, a part at each `announce_more`. Those sent partly filled that
-    /// `names.table` filled more since go as they are now.
+    /// their table filled more since go as they are now.
     pub(crate) fn announce(&mut self, hello: Hello<'_>, names: &mut Names<'_>) {
         hello.append(&mut self.out);
         for (kind, message) in names.messages.iter().enumerate() {
             if self.names[kind] {
-                wire::append_name(&mut self.out, kind as u32, &message.name, message.info);
+                append_name(&mut self.out, kind as u32, message, names.tables);
             }
         }
-        if let Some(table) = names.table {
-            self.refresh(table, names.buffer);
+        if let Some(tables) = names.tables {
+            self.refresh(tables, names.buffer);
         }
         self.announcing = 0..self.symbol_frames.as_ref().map_or(0, Vec::len);
     }
 
-    /// The kept frames of the symbols sent partly filled that `table` filled more since: encoded again, in place
-    fn refresh(&mut self, table: &SymbolStore, buffer: &mut Vec<u64>) {
-        let Self { out, symbols, partly, symbol_frames: Some(frames), .. } = self else { return };
-        partly.retain(|&symbol, sent| {
-            let filled = table.filled(SymbolId(symbol)).unwrap_or(0); // symbols stay in their table
-            if filled <= sent.filled {
-                return true;
+    /// The symbols sent partly filled that their table filled more since: their frames go again, and those of the
+    /// symbols they name now
+    fn refresh(&mut self, tables: &Tables, buffer: &mut Vec<u64>) {
+        let mut grown = Vec::new();
+        for (index, table) in (0..).zip(&tables.tables.tables) {
+            // The stream sent no symbol of a table that `refs` doesn't have yet
+            let sent = if index == 0 { Some(&self.symbols) } else { self.refs.get(index as usize - 1) };
+            let Some(sent) = sent else { break };
+            for (&symbol, partly) in &sent.partly {
+                // Symbols stay in their table
+                if table.store.filled(SymbolId(symbol)).unwrap_or(0) > partly.filled {
+                    grown.push((index, SymbolId(symbol)));
+                }
             }
-            // Through `out`, which keeps what it had
-            let start = out.len();
-            append_symbol(out, table, SymbolId(symbol), filled, buffer);
-            frames[sent.frame..sent.frame + out.len() - start].copy_from_slice(&out[start..]);
-            out.truncate(start);
-            sent.filled = filled;
-            let whole = filled >= table.info().size;
-            if whole {
-                symbols[symbol as usize] = Sent::Whole;
+        }
+        grown.sort_unstable_by_key(|&(table, symbol)| (table, symbol.0)); // not in the order of a HashMap
+        for (table, symbol) in grown {
+            self.send_symbol(tables, table, symbol, buffer);
+        }
+    }
+
+    /// The symbols that the `SymbolIdOf` fields of a message name, that the stream lacks: their frames go first. One
+    /// that its table doesn't have goes as it is, and the subscriber drops the message.
+    #[inline(never)]
+    fn send_refs(&mut self, tables: &Tables, refs: &MessageRefs, taken: &Taken<'_>, buffer: &mut Vec<u64>) {
+        let info = taken.message.info;
+        info.symbol_ids(&refs.places, taken.record, info.size, |place, symbol| {
+            let table = refs.tables[place];
+            if symbol.0 >= tables.table(table).store.capacity() {
+                return; // SymbolId::UNDEFINED, or one the subscriber drops the message of
             }
-            !whole
+            // Read only: the stream has what it sent of a table once it sends one of its symbols (send_symbol)
+            let sent = if table == 0 { Some(&self.symbols) } else { self.refs.get(table as usize - 1) };
+            if sent.and_then(|sent| sent.states.get(symbol.0 as usize)) != Some(&Sent::Whole) {
+                self.send_symbol(tables, table, symbol, buffer);
+            }
         });
+    }
+
+    /// What it sent of a table
+    fn sent(&mut self, table: u32) -> &mut TableSent {
+        if table == 0 {
+            return &mut self.symbols;
+        }
+        let at = table as usize - 1;
+        if self.refs.len() <= at {
+            self.refs.resize_with(at + 1, TableSent::default);
+        }
+        &mut self.refs[at]
     }
 
     /// The announcement goes on: its Symbols are not all sent yet
@@ -242,60 +438,118 @@ impl Stream {
     /// The symbol of a message on the wire. With a table, its Symbol frame goes first, the first time, and again
     /// when it was sent partly filled and the table filled more: the symbol is in the table, and the fields filled,
     /// before a message about it goes into the ring. Not one of the table: `NO_SYMBOL`.
-    fn symbol(&mut self, table: Option<&SymbolStore>, symbol: SymbolId, buffer: &mut Vec<u64>) -> u64 {
-        let Some(table) = table else { return symbol.0 }; // as it is; SymbolId::UNDEFINED is NO_SYMBOL
-        if symbol.0 >= table.len() {
+    #[inline(always)]
+    fn symbol(&mut self, tables: Option<&Tables>, symbol: SymbolId, buffer: &mut Vec<u64>) -> u64 {
+        let Some(tables) = tables else { return symbol.0 }; // as it is; SymbolId::UNDEFINED is NO_SYMBOL
+        if symbol.0 >= tables.main().len() {
             return wire::NO_SYMBOL;
         }
-        if self.symbols.get(symbol.0 as usize) != Some(&Sent::Whole) {
-            self.send_symbol(table, symbol, buffer);
+        if self.symbols.states.get(symbol.0 as usize) != Some(&Sent::Whole) {
+            self.send_symbol(tables, 0, symbol, buffer);
         }
         symbol.0
     }
 
-    /// Appends the Symbol frame of a symbol of the table that wasn't sent, or was sent partly filled and was filled
-    /// more since
+    /// Appends the Symbol frame of a symbol of a table if the stream lacks it, or has less of it filled, after those
+    /// of the symbols its `SymbolIdOf` fields name that the stream lacks. Depth first, without recursion: a chain of
+    /// them may be long. In a cycle, the symbol sent first names none: it can't wait for the other.
     #[inline(never)]
-    fn send_symbol(&mut self, table: &SymbolStore, symbol: SymbolId, buffer: &mut Vec<u64>) {
-        let at = symbol.0 as usize; // less than the capacity of the table, which is in memory
-        if self.symbols.len() <= at {
-            self.symbols.resize(at + 1, Sent::Nothing);
-        }
-        let partly = (self.symbols[at] == Sent::Part).then(|| self.partly[&symbol.0]);
-        let filled = table.filled(symbol).unwrap_or(0); // symbols stay in their table
-        if partly.is_some_and(|sent| filled <= sent.filled) {
-            return;
-        }
-        let start = self.out.len();
-        append_symbol(&mut self.out, table, symbol, filled, buffer);
-        let frame = match (&mut self.symbol_frames, partly) {
-            (None, _) => 0,
-            (Some(frames), None) => {
-                frames.extend_from_slice(&self.out[start..]);
-                frames.len() - (self.out.len() - start)
+    fn send_symbol(&mut self, tables: &Tables, table: u32, symbol: SymbolId, buffer: &mut Vec<u64>) {
+        self.pending.clear();
+        self.push(tables, table, symbol);
+        while let Some(top) = self.pending.last_mut() {
+            if !top.walked {
+                top.walked = true;
+                let item = *top; // push() may move it
+                let named = tables.table(item.table);
+                if !named.places.is_empty() {
+                    let Some(record) = named.store.get(item.symbol) else { continue }; // symbols stay in their table
+                    let info = named.store.info();
+                    info.symbol_ids(&named.places, record.bytes(), item.filled, |place, id| {
+                        let table = named.refs[place];
+                        if id.0 < tables.table(table).store.capacity() {
+                            self.push(tables, table, id); // not SymbolId::UNDEFINED
+                        }
+                    });
+                    continue;
+                }
             }
-            (Some(frames), Some(sent)) => {
-                frames[sent.frame..sent.frame + self.out.len() - start].copy_from_slice(&self.out[start..]);
-                sent.frame
+            let item = self.pending.pop().expect("the loop has one");
+            self.encode_symbol(tables.table(item.table), item, buffer);
+        }
+    }
+
+    /// A symbol goes into `pending` if the stream lacks it, or has less of it filled than its table now
+    fn push(&mut self, tables: &Tables, table: u32, symbol: SymbolId) {
+        let store = &tables.table(table).store;
+        let sent = self.sent(table);
+        let at = symbol.0 as usize; // less than the capacity of the table, which is in memory
+        if sent.states.len() <= at {
+            sent.states.resize(at + 1, Sent::Nothing);
+        }
+        let was = sent.states[at];
+        let filled = match was {
+            Sent::Whole | Sent::Sending => return, // a symbol pending, or one that names it back
+            Sent::Nothing if symbol.0 >= store.len() => return, // not in the table: the subscriber has none for it
+            Sent::Nothing => store.filled(symbol).unwrap_or(0),
+            Sent::Part => {
+                let filled = store.filled(symbol).unwrap_or(0); // symbols stay in their table
+                if filled <= sent.partly[&symbol.0].filled {
+                    return;
+                }
+                filled
             }
         };
-        if filled >= table.info().size {
-            self.symbols[at] = Sent::Whole;
-            if partly.is_some() {
-                self.partly.remove(&symbol.0);
+        sent.states[at] = Sent::Sending;
+        self.pending.push(Pending { table, symbol, filled, was, walked: false });
+    }
+
+    /// Appends the Symbol frame of a pending symbol, and keeps it for the announcements
+    fn encode_symbol(&mut self, table: &RefTable, item: Pending, buffer: &mut Vec<u64>) {
+        let start = self.out.len();
+        append_symbol(&mut self.out, &table.store, item.table != 0, item.symbol, item.filled, buffer);
+        let size = self.out.len() - start;
+        let Self { out, symbols, refs, symbol_frames, .. } = self;
+        let sent = if item.table == 0 { symbols } else { &mut refs[item.table as usize - 1] };
+        // A symbol that names others now goes after them
+        let replace =
+            (item.was == Sent::Part && table.places.is_empty()).then(|| sent.partly[&item.symbol.0].frame);
+        let frame = match (symbol_frames, replace) {
+            (None, _) => 0,
+            (Some(frames), None) => {
+                frames.extend_from_slice(&out[start..]);
+                frames.len() - size
             }
+            (Some(frames), Some(at)) => {
+                frames[at..at + size].copy_from_slice(&out[start..]);
+                at
+            }
+        };
+        let at = item.symbol.0 as usize;
+        if item.filled >= table.store.info().size {
+            sent.states[at] = Sent::Whole;
+            sent.partly.remove(&item.symbol.0);
         } else {
-            self.symbols[at] = Sent::Part;
-            self.partly.insert(symbol.0, Partly { filled, frame });
+            sent.states[at] = Sent::Part;
+            sent.partly.insert(item.symbol.0, Partly { filled: item.filled, frame });
         }
     }
 }
 
-/// The Symbol frame of a symbol of the table, with its arrays compacted, and `filled`, read before its record: the
-/// record may have more filled, which the frame doesn't tell
+/// The Name frame of a name of the ring, with the tables of the `SymbolIdOf` fields
+fn append_name(out: &mut Vec<u8>, kind: u32, message: &RingMessage, tables: Option<&Tables>) {
+    match tables.and_then(|tables| tables.messages.get(kind as usize)) {
+        Some(refs) => wire::append_name_refs(out, kind, &message.name, message.info, &refs.out),
+        None => wire::append_name(out, kind, &message.name, message.info),
+    }
+}
+
+/// The Symbol frame of a symbol of a table, with its arrays compacted, and `filled`, read before its record: the
+/// record may have more filled, which the frame doesn't tell. `named`: of a table that only `SymbolIdOf` fields name.
 fn append_symbol(
     out: &mut Vec<u8>,
     table: &SymbolStore,
+    named: bool,
     symbol: SymbolId,
     filled: u32,
     buffer: &mut Vec<u64>,
@@ -306,7 +560,11 @@ fn append_symbol(
     buffer.resize(size.div_ceil(8), 0);
     let compact = &mut bytemuck::cast_slice_mut::<u64, u8>(buffer)[..size];
     info.compact(record.bytes(), compact);
-    wire::append_symbol(out, symbol.0, info, compact, filled);
+    if named {
+        wire::append_ref_symbol(out, symbol.0, info, compact, filled);
+    } else {
+        wire::append_symbol(out, symbol.0, info, compact, filled);
+    }
 }
 
 /// A name and a symbol, whose latest message is kept: the kind of the name, and the slot of the symbol, 0 without
@@ -434,16 +692,16 @@ impl Value {
             record: &self.record,
             sequence: self.sequence,
         };
-        stream.encode_flagged(&taken, names.table, names.buffer, wire::CONFLATED);
+        stream.encode_flagged(&taken, names.tables, names.buffer, wire::CONFLATED);
         true
     }
 }
 
-/// What the frames of a message need besides it: the names of the ring, the table of the symbols, and a buffer for a
+/// What the frames of a message need besides it: the names of the ring, the tables of the symbols, and a buffer for a
 /// symbol's record
 pub(crate) struct Names<'a> {
     pub(crate) messages: &'a [RingMessage],
-    pub(crate) table: Option<&'a SymbolStore>,
+    pub(crate) tables: Option<&'a Tables>,
     pub(crate) buffer: &'a mut Vec<u64>,
 }
 

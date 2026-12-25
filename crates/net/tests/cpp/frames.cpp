@@ -44,6 +44,17 @@ int main() {
   wire::appendName(out, 3, "Books", info);
   print("name", out);
 
+  // With the tables of its SymbolRef fields: a stock in the struct, a fixed array of two links in the elements of its
+  // first array; the links name links
+  wire::NameRefsOut refs;
+  refs.refs = {{8, 1, -1, 0}, {24, 2, 0, 1}};
+  refs.tables = {{typeIdOf("h.Stock"), 0, 2, 1, 0, 0}, {wire::refFramesType(typeIdOf("x.Link")), 2, 2, 1, 0, 1}};
+  refs.tableRefs = {{72, 1, -1, 1}};
+  refs.levels = {levels[1], levels[2], {typeIdOf("x.Link"), 1, 80}, {typeIdOf("x.Node"), 1, 72}};
+  out.clear();
+  wire::appendName(out, 3, "Books", info, &refs);
+  print("name-refs", out);
+
   const uint64_t record[3] = {7, 8, 9};
   out.clear();
   wire::appendSymbol(out, 12, info, record, 20);
@@ -53,6 +64,11 @@ int main() {
   out.clear();
   wire::appendSymbol(out, 12, info, record, 20, 16);
   print("symbol-filled", out);
+
+  // Of a table that only SymbolRef fields name
+  out.clear();
+  wire::appendSymbol(out, 12, info, record, 20, 16, wire::refFramesType(info.id));
+  print("symbol-ref", out);
 
   out.clear();
   wire::appendMessage(out, 1000, 3, 12, record, 24, wire::Conflated);

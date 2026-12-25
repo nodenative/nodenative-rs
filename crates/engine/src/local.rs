@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, OnceLock};
@@ -73,7 +74,32 @@ impl SymbolTables for Shared {
     }
 }
 
+/// The symbol tables of an engine, those added later too, for a node that finds the tables it needs once it starts:
+/// those that the `SymbolIdOf` fields of the messages it carries name ([`NodeContext::symbol_stores`](
+/// crate::NodeContext::symbol_stores))
+#[derive(Clone)]
+pub struct SymbolStores(Arc<Shared>);
+
+impl fmt::Debug for SymbolStores {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self.0.symbols.read().iter().map(|store| store.info().name).collect();
+        write!(f, "SymbolStores({})", names.join(", "))
+    }
+}
+
+impl SymbolStores {
+    /// The table of a symbol type, or the only one of a type derived from it
+    pub fn of(&self, symbol_type: &RecordInfo) -> Result<Arc<SymbolStore>, EngineError> {
+        self.0.store_of(symbol_type)
+    }
+}
+
 impl Shared {
+    /// See [`SymbolStores`]
+    pub(crate) fn stores(self: &Arc<Self>) -> SymbolStores {
+        SymbolStores(self.clone())
+    }
+
     pub(crate) fn new(registry: Registry) -> Self {
         Self {
             registry,
