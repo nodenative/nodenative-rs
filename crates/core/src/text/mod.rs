@@ -56,9 +56,9 @@ impl Style {
     }
 }
 
-/// How values are written: the style, and the tables that give the text of the symbols of [`SymbolRef`] fields
+/// How values are written: the style, and the tables that give the text of the symbols of [`SymbolIdOf`] fields
 ///
-/// [`SymbolRef`]: crate::SymbolRef
+/// [`SymbolIdOf`]: crate::SymbolIdOf
 #[derive(Clone, Copy)]
 struct Form<'t> {
     style: Style,
@@ -151,8 +151,8 @@ pub(crate) fn store_nanos(record: &mut [u8], at: usize, nanos: i64) {
     record[at..at + 8].copy_from_slice(&nanos.to_le_bytes());
 }
 
-/// The ID of a symbol in a [`SymbolRef`](crate::SymbolRef) field
-pub(crate) fn store_symbol_ref(record: &mut [u8], at: usize, id: SymbolId) {
+/// The ID of a symbol in a [`SymbolIdOf`](crate::SymbolIdOf) field
+pub(crate) fn store_symbol_id_of(record: &mut [u8], at: usize, id: SymbolId) {
     record[at..at + 8].copy_from_slice(&id.0.to_le_bytes());
 }
 
@@ -170,13 +170,13 @@ fn store_symbol_id(
     {
         return fail(path, format!("no symbol {id} in the table {}", store.info().name));
     }
-    store_symbol_ref(record, at, SymbolId(id));
+    store_symbol_id_of(record, at, SymbolId(id));
     Ok(())
 }
 
 /// A symbol by its text in its table ([`SymbolStore::find_text`](crate::SymbolStore::find_text)), else by its ID;
 /// [`SymbolId::UNDEFINED`] for an empty text
-fn parse_symbol_ref(
+fn parse_symbol_id_of(
     text: &str,
     symbol_type: fn() -> &'static RecordInfo,
     record: &mut [u8],
@@ -201,7 +201,7 @@ fn parse_symbol_ref(
             }
         },
     };
-    store_symbol_ref(record, at, id);
+    store_symbol_id_of(record, at, id);
     Ok(())
 }
 
@@ -312,16 +312,16 @@ fn write_scalar(out: &mut String, field: &Field, record: &[u8], at: usize, form:
             write_words(out, &format_timestamp(load_int(record, at, 8)), style, false);
         }
         FieldType::Duration => write_words(out, &format_duration(load_int(record, at, 8)), style, false),
-        FieldType::SymbolRef(symbol_type) => {
-            write_symbol_ref(out, symbol_type, load_uint(record, at, 8), form)
+        FieldType::SymbolIdOf(symbol_type) => {
+            write_symbol_id_of(out, symbol_type, load_uint(record, at, 8), form)
         }
         FieldType::Record(_) => unreachable!("not a scalar"),
     }
 }
 
-/// A [`SymbolRef`](crate::SymbolRef): null for [`SymbolId::UNDEFINED`], the text of its symbol
+/// A [`SymbolIdOf`](crate::SymbolIdOf): null for [`SymbolId::UNDEFINED`], the text of its symbol
 /// ([`SymbolStore::text`](crate::SymbolStore::text)) with its table, else its ID
-fn write_symbol_ref(out: &mut String, symbol_type: fn() -> &'static RecordInfo, id: u64, form: Form<'_>) {
+fn write_symbol_id_of(out: &mut String, symbol_type: fn() -> &'static RecordInfo, id: u64, form: Form<'_>) {
     if id == SymbolId::UNDEFINED.0 {
         out.push_str(match form.style {
             Style::Json => "null",
@@ -407,7 +407,7 @@ fn write_object(
 }
 
 /// Field names and values: `trading.Order{order_id: 7, price: 70, qty: 7}`. Texts are quoted, times and durations
-/// are not. A [`SymbolRef`](crate::SymbolRef) is the text of its symbol with `tables`, else its ID; `undefined` for
+/// are not. A [`SymbolIdOf`](crate::SymbolIdOf) is the text of its symbol with `tables`, else its ID; `undefined` for
 /// none. Panics for bytes that are not a record of `info`.
 pub fn pretty(info: &RecordInfo, record: &[u8], tables: Option<&dyn SymbolTables>) -> String {
     check_size(info, record);
@@ -427,7 +427,7 @@ pub fn symbol_name(info: &RecordInfo, symbol: &[u8]) -> String {
     to_json(info, symbol, None)
 }
 
-/// `{"order_id":7,"price":70,"qty":7}`. A [`SymbolRef`](crate::SymbolRef) is the text of its symbol with `tables`,
+/// `{"order_id":7,"price":70,"qty":7}`. A [`SymbolIdOf`](crate::SymbolIdOf) is the text of its symbol with `tables`,
 /// else its ID; `null` for none. Panics for bytes that are not a record of `info`.
 pub fn to_json(info: &RecordInfo, record: &[u8], tables: Option<&dyn SymbolTables>) -> String {
     check_size(info, record);
@@ -489,8 +489,8 @@ pub fn csv_header(info: &RecordInfo) -> String {
 }
 
 /// A line of CSV, without its line break: `7,70,7`. An array of the record is a cell with a JSON array of its
-/// elements. A [`SymbolRef`](crate::SymbolRef) is the text of its symbol with `tables`, else its ID; an empty cell for
-/// none. Panics for bytes that are not a record of `info`.
+/// elements. A [`SymbolIdOf`](crate::SymbolIdOf) is the text of its symbol with `tables`, else its ID; an empty cell
+/// for none. Panics for bytes that are not a record of `info`.
 pub fn to_csv(info: &RecordInfo, record: &[u8], tables: Option<&dyn SymbolTables>) -> String {
     check_size(info, record);
     let mut out = String::new();
@@ -576,7 +576,7 @@ fn parse_integer<T: std::str::FromStr + Default>(text: &str) -> Option<T> {
 }
 
 /// A value from its text, in a CSV cell. An empty text is 0, or [`SymbolId::UNDEFINED`] for a
-/// [`SymbolRef`](crate::SymbolRef).
+/// [`SymbolIdOf`](crate::SymbolIdOf).
 pub(crate) fn parse_scalar(
     text: &str,
     field: &Field,
@@ -612,7 +612,7 @@ pub(crate) fn parse_scalar(
             store_nanos(record, at, nanos.or_else(|why| fail(path, why))?);
             Ok(())
         }
-        FieldType::SymbolRef(symbol_type) => parse_symbol_ref(text, symbol_type, record, at, path, tables),
+        FieldType::SymbolIdOf(symbol_type) => parse_symbol_id_of(text, symbol_type, record, at, path, tables),
         FieldType::Record(_) => unreachable!("not a scalar"),
     }
 }
@@ -664,9 +664,9 @@ fn read_value(
             _ if field.ty == FieldType::Timestamp => wrong("a time"),
             _ => wrong("a duration"),
         },
-        FieldType::SymbolRef(symbol_type) => match (number, json) {
+        FieldType::SymbolIdOf(symbol_type) => match (number, json) {
             (_, Value::Null) => {
-                store_symbol_ref(record, at, SymbolId::UNDEFINED);
+                store_symbol_id_of(record, at, SymbolId::UNDEFINED);
                 Ok(())
             }
             (Some(Number::Int(id)), _) if id >= 0 => {
@@ -674,7 +674,7 @@ fn read_value(
             }
             (Some(Number::UInt(id)), _) => store_symbol_id(symbol_type, record, at, id, path, tables),
             (None, Value::Text(text)) if !text.is_empty() => {
-                parse_symbol_ref(text, symbol_type, record, at, path, tables)
+                parse_symbol_id_of(text, symbol_type, record, at, path, tables)
             }
             _ => wrong("a symbol: its text, its ID or null"),
         },
@@ -778,8 +778,8 @@ fn clear(info: &RecordInfo, record: &mut [u8]) {
 
 /// Reads a record from JSON. Every field is set: those missing are 0, and fields whose name starts with `_` too. The
 /// arrays of the record keep their capacity: their elements are read up to it. Times and durations are texts, or
-/// nanoseconds. A [`SymbolRef`](crate::SymbolRef) is an ID, the text of a symbol of `tables` (looked up, never added),
-/// or `null` for none. Keys that are not fields are refused. Panics for bytes that are not a record of `info`.
+/// nanoseconds. A [`SymbolIdOf`](crate::SymbolIdOf) is an ID, the text of a symbol of `tables` (looked up, never
+/// added), or `null` for none. Keys that are not fields are refused. Panics for bytes that are not a record of `info`.
 pub fn from_json(
     info: &RecordInfo,
     json: &str,
@@ -891,7 +891,7 @@ impl<'a> JsonRecords<'a> {
 }
 
 /// Reads a record from a line of CSV, with a line break at the end or not. An empty cell is 0, or no element for an
-/// array. A [`SymbolRef`](crate::SymbolRef) is the text of a symbol of `tables` (looked up, never added), else an ID;
+/// array. A [`SymbolIdOf`](crate::SymbolIdOf) is the text of a symbol of `tables` (looked up, never added), else an ID;
 /// an empty cell for none. Panics for bytes that are not a record of `info`.
 pub fn from_csv(
     info: &RecordInfo,

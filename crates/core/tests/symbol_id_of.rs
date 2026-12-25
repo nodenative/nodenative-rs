@@ -1,4 +1,4 @@
-//! SymbolRef: a field that names a symbol of a table. The cases of `SymbolRef_test.cpp` of the C++ nodenative.
+//! SymbolIdOf: a field that names a symbol of a table. The cases of `SymbolIdOf_test.cpp` of the C++ nodenative.
 
 extern crate nodenative_core as nodenative;
 
@@ -8,7 +8,7 @@ use bytemuck::Zeroable;
 use nodenative::table::{Cell, RowReader, Table, add_symbols, parse_json_rows};
 use nodenative::text::{self, TextError};
 use nodenative::{
-    FieldType, MainSymbol, Record, SymbolId, SymbolRef, SymbolStore, SymbolTable, SymbolTables, message,
+    FieldType, MainSymbol, Record, SymbolId, SymbolIdOf, SymbolStore, SymbolTable, SymbolTables, message,
     symbol,
 };
 
@@ -25,7 +25,7 @@ struct RefStockSym {
 struct RefOptionSym {
     #[parent]
     h: MainSymbol,
-    underlying: SymbolRef<RefStockSym>,
+    underlying: SymbolIdOf<RefStockSym>,
     strike: i64,
 }
 
@@ -34,15 +34,15 @@ struct RefOptionSym {
 struct RefNodeSym {
     #[parent]
     h: MainSymbol,
-    next: SymbolRef<RefNodeSym>,
+    next: SymbolIdOf<RefNodeSym>,
 }
 
 #[message("ref.Fill", version = 1)]
 struct FillMsg {
     qty: u64,
-    stock: SymbolRef<RefStockSym>,
-    option: SymbolRef<RefOptionSym>,
-    legs: [SymbolRef<RefStockSym>; 2],
+    stock: SymbolIdOf<RefStockSym>,
+    option: SymbolIdOf<RefOptionSym>,
+    legs: [SymbolIdOf<RefStockSym>; 2],
 }
 
 fn stock(name: &str) -> RefStockSym {
@@ -66,7 +66,7 @@ impl Tables {
         let msft = stocks.get_index(&stock("MSFT")).unwrap();
         let option = RefOptionSym {
             h: MainSymbol::new("AAPL C150").unwrap(),
-            underlying: SymbolRef::new(aapl),
+            underlying: SymbolIdOf::new(aapl),
             strike: 150,
         };
         let call = options.get_index(&option).unwrap();
@@ -84,15 +84,16 @@ fn store(info: &'static nodenative::RecordInfo) -> Arc<SymbolStore> {
 
 #[test]
 fn value() {
-    type Ref = SymbolRef<RefStockSym>;
+    type Ref = SymbolIdOf<RefStockSym>;
     assert_eq!(size_of::<Ref>(), 8);
-    assert_eq!(Ref::default().value, SymbolId::UNDEFINED, "UNDEFINED by default");
-    assert_eq!(Ref::zeroed().value, SymbolId(0), "the bytes as they are");
+    assert_eq!(Ref::default().id, SymbolId::UNDEFINED, "UNDEFINED by default");
+    assert_eq!(Ref::zeroed().id, SymbolId(0), "the bytes as they are");
     let (zero, one) = (Ref::new(SymbolId(0)), Ref::new(SymbolId(1)));
     assert!(zero != Ref::default() && zero < one && one == Ref::new(SymbolId(1)), "the ID, compared");
-    let fill = FillMsg { qty: 3, stock: Ref::new(SymbolId(2)), option: SymbolRef::default(), legs: [one; 2] };
-    assert_eq!(fill.stock.value, SymbolId(2));
-    assert_eq!(format!("{:?}", fill.stock), "SymbolRef(#2)");
+    let fill =
+        FillMsg { qty: 3, stock: Ref::new(SymbolId(2)), option: SymbolIdOf::default(), legs: [one; 2] };
+    assert_eq!(fill.stock.id, SymbolId(2));
+    assert_eq!(format!("{:?}", fill.stock), "SymbolIdOf(#2)");
 
     // From bytes it is their value, as the other fields: an older version without the field leaves 0
     let mut converted = FillMsg::zeroed();
@@ -102,7 +103,7 @@ fn value() {
 
     let field = &FillMsg::INFO.fields[1];
     assert_eq!((field.name, field.size, field.count), ("stock", 8, 1));
-    assert!(matches!(field.ty, FieldType::SymbolRef(_)));
+    assert!(matches!(field.ty, FieldType::SymbolIdOf(_)));
     assert_eq!(field.symbol().map(|info| info.name), Some("ref.Stock"));
     assert_eq!(FillMsg::INFO.fields[3].count, 2, "an array of them");
     assert_eq!(FillMsg::INFO.fields[1].ty, FillMsg::INFO.fields[3].ty, "of one type");
@@ -117,16 +118,16 @@ fn value() {
     );
 }
 
-/// Without tables a SymbolRef is its ID, with them the text of its symbol: both read back
+/// Without tables a SymbolIdOf is its ID, with them the text of its symbol: both read back
 #[test]
 fn text() {
     let t = Tables::new();
     let info = FillMsg::INFO;
     let fill = FillMsg {
         qty: 3,
-        stock: SymbolRef::new(t.msft),
-        option: SymbolRef::new(t.call),
-        legs: [SymbolRef::new(t.aapl), SymbolRef::default()],
+        stock: SymbolIdOf::new(t.msft),
+        option: SymbolIdOf::new(t.call),
+        legs: [SymbolIdOf::new(t.aapl), SymbolIdOf::default()],
     };
     let bytes = bytemuck::bytes_of(&fill);
 
@@ -153,17 +154,17 @@ fn text() {
     assert_eq!(bytemuck::bytes_of(&back), bytes);
     let json = r#"{"stock":0,"option":null,"legs":[1]}"#;
     text::from_json(info, json, bytemuck::bytes_of_mut(&mut back), tables).unwrap();
-    assert_eq!(back.stock.value, t.aapl, "an ID");
-    assert_eq!(back.option, SymbolRef::default(), "null");
-    assert_eq!(back.legs[0].value, t.msft);
-    assert_eq!(back.legs[1].value, SymbolId(0), "missing: 0, as the other fields");
+    assert_eq!(back.stock.id, t.aapl, "an ID");
+    assert_eq!(back.option, SymbolIdOf::default(), "null");
+    assert_eq!(back.legs[0].id, t.msft);
+    assert_eq!(back.legs[1].id, SymbolId(0), "missing: 0, as the other fields");
 
     // A symbol that names another
     let call = bytemuck::bytes_of(t.options.at(t.call));
     let json = text::to_json(RefOptionSym::INFO, call, tables);
     assert_eq!(json, r#"{"h":{"name":"AAPL C150"},"underlying":"AAPL","strike":150}"#);
     // An ID beyond its table: the ID
-    let beyond = FillMsg { stock: SymbolRef::new(SymbolId(7)), ..fill };
+    let beyond = FillMsg { stock: SymbolIdOf::new(SymbolId(7)), ..fill };
     assert_eq!(text::to_csv(info, bytemuck::bytes_of(&beyond), tables), "3,7,AAPL C150,AAPL,");
     assert_eq!(text::to_json(info, bytemuck::bytes_of(&beyond), tables), json_with_stock("7"));
 }
@@ -222,8 +223,8 @@ fn text_errors() {
         "above i64::MAX too"
     );
     let undefined = json(r#"{"stock":18446744073709551615}"#, None).unwrap();
-    assert_eq!(undefined.stock, SymbolRef::default(), "UNDEFINED as a number, without tables");
-    assert_eq!(json(r#"{"stock":1}"#, tables).unwrap().stock.value, t.msft, "an ID in the table");
+    assert_eq!(undefined.stock, SymbolIdOf::default(), "UNDEFINED as a number, without tables");
+    assert_eq!(json(r#"{"stock":1}"#, tables).unwrap().stock.id, t.msft, "an ID in the table");
 
     let error = |line: &str, tables| csv(line, tables).map(|_| ()).unwrap_err();
     assert_eq!(error("1,IBM,,,", tables), "stock: no symbol IBM in the table ref.Stock");
@@ -234,9 +235,9 @@ fn text_errors() {
     let why = "stock: +5 is not the ID of a symbol ref.Stock, and there is no table for its text";
     assert_eq!(error("1,+5,,,", None), why);
     let undefined = csv("1,18446744073709551615,,,", None).unwrap();
-    assert_eq!(undefined.stock, SymbolRef::default(), "UNDEFINED as a number, without tables");
-    assert_eq!(undefined.option, SymbolRef::default(), "an empty cell");
-    assert_eq!(csv("1,5,,,", None).unwrap().stock.value, SymbolId(5), "an ID, without tables");
+    assert_eq!(undefined.stock, SymbolIdOf::default(), "UNDEFINED as a number, without tables");
+    assert_eq!(undefined.option, SymbolIdOf::default(), "an empty cell");
+    assert_eq!(csv("1,5,,,", None).unwrap().stock.id, SymbolId(5), "an ID, without tables");
 }
 
 /// A row whose column `stock` has the cell, read into a FillMsg: the stock, or the error
@@ -253,8 +254,8 @@ fn cell(cell: Cell<'_>, tables: Option<&dyn SymbolTables>) -> Result<SymbolId, S
     let mut fill = FillMsg::zeroed();
     let reader = RowReader::new(&table, FillMsg::INFO).unwrap();
     reader.read(0, bytemuck::bytes_of_mut(&mut fill), tables).map_err(|e| e.to_string())?;
-    assert_eq!(fill.option, SymbolRef::default(), "a null cell");
-    Ok(fill.stock.value)
+    assert_eq!(fill.option, SymbolIdOf::default(), "a null cell");
+    Ok(fill.stock.id)
 }
 
 /// The cells of a table, of each type, as C++ `setField*`
@@ -303,10 +304,10 @@ fn tables() {
 
     #[message("ref.Named", version = 1)]
     struct NamedMsg {
-        name: SymbolRef<MainSymbol>,
-        option: SymbolRef<RefOptionSym>,
+        name: SymbolIdOf<MainSymbol>,
+        option: SymbolIdOf<RefOptionSym>,
     }
-    let named = NamedMsg { name: SymbolRef::new(ibm), option: SymbolRef::new(SymbolId(1)) };
+    let named = NamedMsg { name: SymbolIdOf::new(ibm), option: SymbolIdOf::new(SymbolId(1)) };
     assert_eq!(
         text::to_json(NamedMsg::INFO, bytemuck::bytes_of(&named), Some(&one)),
         r#"{"name":"IBM","option":1}"#,
@@ -339,8 +340,8 @@ fn symbols_of_tables() {
     assert_eq!(add_symbols(&options, &option_rows, Some(&all)), Ok(3));
     let options = SymbolTable::<RefOptionSym>::new(options).unwrap();
     let stocks = SymbolTable::<RefStockSym>::new(stocks).unwrap();
-    assert_eq!(options.at(SymbolId(0)).underlying.value, stocks.find(&stock("MSFT")).unwrap());
-    assert_eq!(options.at(SymbolId(1)).underlying.value, stocks.find(&stock("AAPL")).unwrap());
-    assert_eq!(options.at(SymbolId(2)).underlying, SymbolRef::default(), "a null cell");
+    assert_eq!(options.at(SymbolId(0)).underlying.id, stocks.find(&stock("MSFT")).unwrap());
+    assert_eq!(options.at(SymbolId(1)).underlying.id, stocks.find(&stock("AAPL")).unwrap());
+    assert_eq!(options.at(SymbolId(2)).underlying, SymbolIdOf::default(), "a null cell");
     assert_eq!(options.at(SymbolId(2)).strike, 5000);
 }

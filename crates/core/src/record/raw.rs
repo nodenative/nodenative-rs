@@ -99,13 +99,13 @@ pub unsafe trait Record: 'static {
     /// All the bytes of the record, those of its arrays included, to write them
     fn bytes_mut(&mut self) -> &mut [u8];
 
-    /// Field names and values: `trading.Order{order_id: 7, price: 70, qty: 7}`. A [`SymbolRef`](crate::SymbolRef) is
+    /// Field names and values: `trading.Order{order_id: 7, price: 70, qty: 7}`. A [`SymbolIdOf`](crate::SymbolIdOf) is
     /// its ID: [`text::pretty`] with the tables of an engine writes the text of its symbol.
     fn pretty(&self) -> String {
         text::pretty(Self::INFO, self.raw().bytes(), None)
     }
 
-    /// `{"order_id":7,"price":70,"qty":7}`, a [`SymbolRef`](crate::SymbolRef) as its ID
+    /// `{"order_id":7,"price":70,"qty":7}`, a [`SymbolIdOf`](crate::SymbolIdOf) as its ID
     fn to_json(&self) -> String {
         text::to_json(Self::INFO, self.raw().bytes(), None)
     }
@@ -115,18 +115,18 @@ pub unsafe trait Record: 'static {
         text::csv_header(Self::INFO)
     }
 
-    /// A line of CSV, without its line break: `7,70,7`, a [`SymbolRef`](crate::SymbolRef) as its ID
+    /// A line of CSV, without its line break: `7,70,7`, a [`SymbolIdOf`](crate::SymbolIdOf) as its ID
     fn to_csv(&self) -> String {
         text::to_csv(Self::INFO, self.raw().bytes(), None)
     }
 
     /// Sets every field from JSON: those missing are 0. The arrays keep their capacity. A
-    /// [`SymbolRef`](crate::SymbolRef) is an ID, or `null`.
+    /// [`SymbolIdOf`](crate::SymbolIdOf) is an ID, or `null`.
     fn read_json(&mut self, json: &str) -> Result<(), TextError> {
         text::from_json(Self::INFO, json, self.bytes_mut(), None)
     }
 
-    /// Sets every field from a line of CSV. The arrays keep their capacity. A [`SymbolRef`](crate::SymbolRef) is an
+    /// Sets every field from a line of CSV. The arrays keep their capacity. A [`SymbolIdOf`](crate::SymbolIdOf) is an
     /// ID, or an empty cell.
     fn read_csv(&mut self, line: &str) -> Result<(), TextError> {
         text::from_csv(Self::INFO, line, self.bytes_mut(), None)

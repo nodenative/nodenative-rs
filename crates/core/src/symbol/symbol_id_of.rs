@@ -16,7 +16,7 @@ use crate::record::RecordInfo;
 ///
 /// ```
 /// # extern crate nodenative_core as nodenative;
-/// use nodenative::{MainSymbol, SymbolId, SymbolRef, message, symbol};
+/// use nodenative::{MainSymbol, SymbolId, SymbolIdOf, message, symbol};
 ///
 /// #[symbol("risk.Flow", version = 1)]
 /// struct RiskFlowSym {
@@ -28,13 +28,13 @@ use crate::record::RecordInfo;
 /// #[message("trading.OrderRequest", version = 1)]
 /// struct OrderRequestMsg {
 ///     order_id: u64,
-///     risk_flow: SymbolRef<RiskFlowSym>,
+///     risk_flow: SymbolIdOf<RiskFlowSym>,
 /// }
 ///
-/// let mut request = OrderRequestMsg { order_id: 1, risk_flow: SymbolRef::default() };
-/// assert_eq!(request.risk_flow.value, SymbolId::UNDEFINED);
-/// request.risk_flow = SymbolRef::new(SymbolId(2));
-/// assert_eq!(request.risk_flow.value, SymbolId(2));
+/// let mut request = OrderRequestMsg { order_id: 1, risk_flow: SymbolIdOf::default() };
+/// assert_eq!(request.risk_flow.id, SymbolId::UNDEFINED);
+/// request.risk_flow = SymbolIdOf::new(SymbolId(2));
+/// assert_eq!(request.risk_flow.id, SymbolId(2));
 /// ```
 ///
 /// [`SymbolId::UNDEFINED`] by default. A record made from bytes has their value, as its other fields: 0 in a field
@@ -42,16 +42,16 @@ use crate::record::RecordInfo;
 /// the only table of a type derived from `T`. The text forms write the text of the symbol when they have the
 /// [`SymbolTables`] of an engine, else its ID. An ID is one of its process.
 #[repr(transparent)]
-pub struct SymbolRef<T: ?Sized> {
+pub struct SymbolIdOf<T: ?Sized> {
     /// The ID of the symbol in its table
-    pub value: SymbolId,
+    pub id: SymbolId,
     _symbol: PhantomData<fn() -> T>,
 }
 
-impl<T: Symbol + ?Sized> SymbolRef<T> {
+impl<T: Symbol + ?Sized> SymbolIdOf<T> {
     /// The symbol of this ID
-    pub const fn new(value: SymbolId) -> Self {
-        Self { value, _symbol: PhantomData }
+    pub const fn new(id: SymbolId) -> Self {
+        Self { id, _symbol: PhantomData }
     }
 
     /// The type of the symbols it names, for the field of a record
@@ -60,7 +60,7 @@ impl<T: Symbol + ?Sized> SymbolRef<T> {
     }
 }
 
-impl<T: Symbol + ?Sized> Default for SymbolRef<T> {
+impl<T: Symbol + ?Sized> Default for SymbolIdOf<T> {
     /// [`SymbolId::UNDEFINED`]
     fn default() -> Self {
         Self::new(SymbolId::UNDEFINED)
@@ -68,52 +68,52 @@ impl<T: Symbol + ?Sized> Default for SymbolRef<T> {
 }
 
 // By hand: derives would ask the same of `T`
-impl<T: ?Sized> Clone for SymbolRef<T> {
+impl<T: ?Sized> Clone for SymbolIdOf<T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: ?Sized> Copy for SymbolRef<T> {}
+impl<T: ?Sized> Copy for SymbolIdOf<T> {}
 
-impl<T: ?Sized> PartialEq for SymbolRef<T> {
+impl<T: ?Sized> PartialEq for SymbolIdOf<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
+        self.id == other.id
     }
 }
 
-impl<T: ?Sized> Eq for SymbolRef<T> {}
+impl<T: ?Sized> Eq for SymbolIdOf<T> {}
 
-impl<T: ?Sized> PartialOrd for SymbolRef<T> {
+impl<T: ?Sized> PartialOrd for SymbolIdOf<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<T: ?Sized> Ord for SymbolRef<T> {
+impl<T: ?Sized> Ord for SymbolIdOf<T> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.value.cmp(&other.value)
+        self.id.cmp(&other.id)
     }
 }
 
-impl<T: ?Sized> Hash for SymbolRef<T> {
+impl<T: ?Sized> Hash for SymbolIdOf<T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.value.hash(state);
+        self.id.hash(state);
     }
 }
 
-impl<T: ?Sized> fmt::Debug for SymbolRef<T> {
+impl<T: ?Sized> fmt::Debug for SymbolIdOf<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SymbolRef({})", self.value)
+        write!(f, "SymbolIdOf({})", self.id)
     }
 }
 
 // SAFETY: one `SymbolId`, which is Pod, and a PhantomData of no size: `repr(transparent)`
-unsafe impl<T: ?Sized + 'static> Zeroable for SymbolRef<T> {}
+unsafe impl<T: ?Sized + 'static> Zeroable for SymbolIdOf<T> {}
 // SAFETY: as Zeroable: the bytes of a `SymbolId`, any of them, without padding
-unsafe impl<T: ?Sized + 'static> Pod for SymbolRef<T> {}
+unsafe impl<T: ?Sized + 'static> Pod for SymbolIdOf<T> {}
 
-/// The symbol tables of a process, for the [`SymbolRef`] fields of records in their text forms
+/// The symbol tables of a process, for the [`SymbolIdOf`] fields of records in their text forms
 /// (`Engine::symbol_tables()`)
 pub trait SymbolTables {
     /// The table of a symbol type, or the only table of a type derived from it: `None` if there is none
