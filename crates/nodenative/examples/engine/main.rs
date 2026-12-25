@@ -36,7 +36,7 @@ impl Node for StatusNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let params: StatusParams = ctx.params()?;
         let venue = ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new(&params.venue)?)?;
-        let status = ctx.publisher(&ctx.publish_name("status", None)?, &[])?;
+        let status = ctx.publisher::<_, MainSymbol>(&ctx.publish_name("status", None)?, &[])?;
         Ok(Self { venue, status })
     }
 
@@ -54,7 +54,7 @@ struct PrinterNode {
 
 impl Node for PrinterNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe(&ctx.subscribe_name("status", "Status")?, Self::on_status)?;
+        ctx.subscribe::<_, MainSymbol>(&ctx.subscribe_name("status", "Status")?, Self::on_status)?;
         Ok(Self { name: ctx.name().into(), venues: ctx.symbol_table()? })
     }
 }

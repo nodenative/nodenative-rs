@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 
 use nodenative_channel as channel;
-use nodenative_core::{RecordInfo, SymbolId};
+use nodenative_core::{MsgSymbols, RecordInfo, SymbolId};
 use tracing::{info, warn};
 
 use crate::conflated;
@@ -26,6 +26,8 @@ struct Graph {
     capacities: Vec<u32>,
     publishers: Side,
     subscribers: Side,
+    /// What its publishers name, then its subscribers, each with who: `publisher feed`, `subscriber risk`
+    symbols: Vec<(String, MsgSymbols)>,
     /// The disruptor that carries it to a thread
     through: BTreeMap<usize, usize>,
 }
@@ -58,6 +60,9 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
     }
     for graph in &mut graphs {
         route(engine, graph)?;
+    }
+    check_symbols(engine, &graphs)?;
+    for graph in &graphs {
         info!("message {}", describe(engine, graph));
         if graph.subscribers.is_empty() && !engine.lvcs.iter().any(|lvc| lvc.keeps(&graph.name)) {
             warn!("message {} has no subscriber", graph.name);
@@ -72,17 +77,23 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
 
 fn graphs(engine: &mut Engine) -> Result<Vec<Graph>, EngineError> {
     let mut graphs = BTreeMap::new();
+    let mut subscriber_symbols: BTreeMap<String, Vec<(String, MsgSymbols)>> = BTreeMap::new();
     for thread in 0..=engine.workers.len() {
         for endpoints in engine.call(thread, |local| local.endpoints())? {
             let known = engine.shared.name(&endpoints.name).expect("a dispatcher adds its name");
+            let subscribed = subscriber_symbols.entry(endpoints.name.clone()).or_default();
+            subscribed.extend(endpoints.subscriber_symbols);
             let graph = graphs.entry(endpoints.name.clone()).or_insert_with(|| Graph {
                 name: endpoints.name,
                 info: known.info,
                 capacities: known.capacities,
                 publishers: Side::new(),
                 subscribers: Side::new(),
+                symbols: Vec::new(),
                 through: BTreeMap::new(),
             });
+            // The publishers of every thread first
+            graph.symbols.extend(endpoints.publisher_symbols);
             if !endpoints.publishers.is_empty() {
                 graph.publishers.insert(thread, endpoints.publishers);
             }
@@ -91,7 +102,78 @@ fn graphs(engine: &mut Engine) -> Result<Vec<Graph>, EngineError> {
             }
         }
     }
+    for (name, symbols) in subscriber_symbols {
+        graphs.get_mut(&name).expect("added with its endpoints").symbols.extend(symbols);
+    }
     Ok(graphs.into_values().collect())
+}
+
+/// Checks that the nodes of each name name symbols that fit together: those of one table, any of its levels and
+/// versions, or none. The nodes of the config that carry it with a table of their own (`symbols` in their params)
+/// take the names about no symbol too. One error has every name that doesn't fit.
+fn check_symbols(engine: &Engine, graphs: &[Graph]) -> Result<(), EngineError> {
+    let table = |symbols: &str| {
+        let store = engine.shared.symbol_store(symbols).ok()?;
+        Some(MsgSymbols::Table { store, or_none: true })
+    };
+    let (rings, readers) = (engine.shared.rings(), engine.shared.lvc_readers());
+    let mut text = String::new();
+    for graph in graphs {
+        let mut named = graph.symbols.clone();
+        for (at, disruptor) in engine.disruptors.iter().enumerate() {
+            if graph.through.values().any(|&through| through == at)
+                && let Some(symbols) = disruptor.symbols().and_then(table)
+            {
+                named.push((format!("subscriber {}", disruptor.name()), symbols));
+            }
+        }
+        for lvc in engine.lvcs.iter().filter(|lvc| lvc.keeps(&graph.name)) {
+            if let Some(symbols) = table(lvc.symbols()) {
+                named.push((format!("subscriber {}", lvc.name()), symbols));
+            }
+        }
+        for slot in rings.iter().filter(|slot| slot.filter.matches(&graph.name)) {
+            named.push((format!("subscriber {}", slot.node), slot.symbols.clone()));
+        }
+        for slot in readers.iter().filter(|slot| slot.message == graph.name) {
+            named.push((format!("reader {}", slot.node), slot.symbols.clone()));
+        }
+        if let Some(symbols) = engine.shared.configured_symbols(&graph.name) {
+            named.push(("the config".into(), symbols));
+        }
+        let found = match MsgSymbols::fit(&named) {
+            Ok(found) => found,
+            Err(conflict) => {
+                text += &format!("\n  {}: {conflict}", graph.name);
+                continue;
+            }
+        };
+        let Some(info) = found.info() else { continue };
+        // The IDs are those of one table, the one of the most derived type: every type that has a table of its own,
+        // and every node that has a table, names that one
+        let table = match engine.shared.store_of(info) {
+            Ok(table) => table,
+            Err(e) => {
+                text += &format!("\n  {}: {e}", graph.name);
+                continue;
+            }
+        };
+        let mut others = String::new();
+        for (who, symbols) in &named {
+            let own = match symbols {
+                MsgSymbols::Table { store, .. } => Some(store.clone()),
+                MsgSymbols::Type(info) => engine.shared.own_store(info),
+                MsgSymbols::Any | MsgSymbols::None => None,
+            };
+            if let Some(own) = own.filter(|own| !Arc::ptr_eq(own, &table)) {
+                others += &format!("; {} for {who}", own.info().name);
+            }
+        }
+        if !others.is_empty() {
+            text += &format!("\n  {}: the table {}{others}", graph.name, table.info().name);
+        }
+    }
+    if text.is_empty() { Ok(()) } else { Err(EngineError::Symbols(text)) }
 }
 
 /// Finds the disruptor to each thread that subscribes the name and where another thread publishes it. A thread that

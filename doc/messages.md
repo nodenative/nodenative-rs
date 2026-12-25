@@ -19,21 +19,26 @@ and the subscribers of the name share. The first of them creates it.
 Nodes do it through their [context](nodes.md). Without an engine, e.g. in a test:
 
 ```rust
-use nodenative::{Dispatcher, SymbolId, message};
+use nodenative::{Dispatcher, MainSymbol, SymbolId, message};
 
 #[message("bool", version = 1)]
 struct BoolMsg { value: u64 }
 
 let trading = Dispatcher::of::<BoolMsg>("TradingStatus", &[])?;
-trading.subscribe(None, |symbol: SymbolId, status: &BoolMsg| println!("{symbol}: {}", status.value))?;
-let publisher = trading.publisher::<BoolMsg>(None)?;
+trading.subscribe::<_, MainSymbol>(None, |symbol: SymbolId, status: &BoolMsg| println!("{symbol}: {}", status.value))?;
+let publisher = trading.publisher::<BoolMsg, MainSymbol>(None)?;
 trading.start()?;
 
 publisher.publish(SymbolId(7), &BoolMsg { value: 1 })?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- Subscribers and publishers are added before `start()`, which checks the versions and allocates everything.
+- Subscribers and publishers are added before `start()`, which checks the versions and the symbols, and allocates
+  everything.
+- Each names the symbol type of the messages (`MainSymbol`), or `NoSymbol` for messages about no symbol. They must name
+  one hierarchy, any of its levels and versions, or all `NoSymbol`: see
+  [Symbols of a message](nodes.md#symbols-of-a-message). `subscribe_raw()` and `raw_publisher()` take a `MsgSymbols`;
+  `subscribe_forward()` and `relay_publisher()` take any.
 - `publish()` calls the subscribers before it returns, in the order they were added. It doesn't allocate or lock.
 - A message is published with the symbol it is about, or `SymbolId::UNDEFINED`.
 - Handlers are `Fn`, not `FnMut`: a handler may publish, and get another message before that returns. State is in a

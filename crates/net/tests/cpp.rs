@@ -59,7 +59,7 @@ impl Node for FeedNode {
             sent: Cell::new(0),
             go: Cell::new(false),
             limit: Cell::new(COUNT),
-            statuses: ctx.publisher("VenueStatus", &[])?,
+            statuses: ctx.publisher::<_, MainSymbol>("VenueStatus", &[])?,
         })
     }
 }
@@ -89,7 +89,7 @@ impl Node for CheckNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let venues: SymbolTable<MainSymbol> = ctx.symbol_table()?;
         venues.get_index(&MainSymbol::new("X")?)?;
-        ctx.subscribe("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
+        ctx.subscribe::<_, MainSymbol>("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
             let next = node.count.get() + 1;
             node.count.set(next);
             if status.up != next || node.venues.get(symbol) != Some(&venue(next)) || symbol == SymbolId(0) {
@@ -113,7 +113,7 @@ impl Node for LatestNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let venues: SymbolTable<MainSymbol> = ctx.symbol_table()?;
         venues.get_index(&MainSymbol::new("X")?)?;
-        ctx.subscribe("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
+        ctx.subscribe::<_, MainSymbol>("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
             node.count.set(node.count.get() + 1);
             if node.venues.get(symbol) != Some(&venue(status.up)) {
                 node.wrong.set(node.wrong.get() + 1);

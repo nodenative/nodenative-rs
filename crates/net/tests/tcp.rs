@@ -12,8 +12,8 @@ use nodenative::config::parse_yaml;
 use nodenative::latency::LatencyMsg;
 use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes, wire};
 use nodenative::{
-    Engine, Flex, LatencyMonitor, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
-    element, message,
+    Engine, Flex, LatencyMonitor, NoSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry,
+    SymbolId, element, message,
 };
 use serde::Deserialize;
 
@@ -81,8 +81,8 @@ impl Node for FeedNode {
             count,
             symbols,
             sent: Cell::new(0),
-            quotes: ctx.publisher("Quotes", &[])?,
-            books: ctx.publisher("Books", &[4])?,
+            quotes: ctx.publisher::<_, NoSymbol>("Quotes", &[])?,
+            books: ctx.publisher::<_, NoSymbol>("Books", &[4])?,
             book: RefCell::new(BookMsg::boxed(4)),
         })
     }
@@ -122,7 +122,7 @@ impl Node for FeedV1Node {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
         let FeedParams { count, .. } = ctx.params()?;
-        Ok(Self { count, sent: Cell::new(0), quotes: ctx.publisher("Quotes", &[])? })
+        Ok(Self { count, sent: Cell::new(0), quotes: ctx.publisher::<_, NoSymbol>("Quotes", &[])? })
     }
 }
 
@@ -170,10 +170,10 @@ struct TallyNode {
 
 impl Node for TallyNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+        ctx.subscribe::<_, NoSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
             node.tally.borrow_mut().quote(symbol, quote.seq, quote.bid);
         })?;
-        ctx.subscribe("Books", |node: &Self, _, book: &Flex<BookMsg>| {
+        ctx.subscribe::<_, NoSymbol>("Books", |node: &Self, _, book: &Flex<BookMsg>| {
             let mut tally = node.tally.borrow_mut();
             let levels = book.array(BookMsg::LEVELS);
             let right = levels.len() as u64 == book.seq % 4
@@ -194,7 +194,7 @@ struct TallyV2Node {
 
 impl Node for TallyV2Node {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteV2Msg| {
+        ctx.subscribe::<_, NoSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteV2Msg| {
             let mut tally = node.tally.borrow_mut();
             tally.quote(symbol, quote.seq, quote.bid);
             tally.asks += quote.ask;
@@ -212,10 +212,12 @@ struct RecorderNode {
 
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+        ctx.subscribe::<_, NoSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
             node.quotes.borrow_mut().push((symbol.0, quote.seq));
         })?;
-        ctx.subscribe("Books", |node: &Self, _, _: &Flex<BookMsg>| node.books.set(node.books.get() + 1))?;
+        ctx.subscribe::<_, NoSymbol>("Books", |node: &Self, _, _: &Flex<BookMsg>| {
+            node.books.set(node.books.get() + 1)
+        })?;
         Ok(Self::default())
     }
 }
@@ -235,7 +237,7 @@ struct LatencySinkNode {
 
 impl Node for LatencySinkNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Latency", |node: &Self, _, latency: &LatencyMsg| {
+        ctx.subscribe::<_, NoSymbol>("Latency", |node: &Self, _, latency: &LatencyMsg| {
             let (name, stage) = (latency.node_name().into(), latency.stage_name().into());
             node.got.borrow_mut().push((name, stage, latency.count, latency.max));
         })?;

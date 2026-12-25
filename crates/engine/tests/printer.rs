@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, Flex, MainSymbol, MsgPrinter, Node, NodeContext, NodeResult, Publisher, Record, Registry,
-    SymbolId, element, message,
+    Engine, Flex, MainSymbol, MsgPrinter, NoSymbol, Node, NodeContext, NodeResult, Publisher, Record,
+    Registry, SymbolId, element, message,
 };
 
 #[message("trading.Order", version = 1)]
@@ -47,9 +47,9 @@ struct FeedNode {
 impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         Ok(Self {
-            orders: ctx.publisher("Orders", &[])?,
-            books: ctx.publisher("BookUS", &[4])?,
-            status: ctx.publisher("Status", &[])?,
+            orders: ctx.publisher::<_, MainSymbol>("Orders", &[])?,
+            books: ctx.publisher::<_, MainSymbol>("BookUS", &[4])?,
+            status: ctx.publisher::<_, NoSymbol>("Status", &[])?,
         })
     }
 }
@@ -205,6 +205,7 @@ fn json() {
     let _log = log();
     let mut engine = started(
         "
+symbols: [{ type: main, capacity: 8 }] # the IDs the feed publishes
 nodes:
   - { type: Feed, name: feed, thread: feed }
   - { type: MsgPrinter, name: printer, params: { messages: [Orders], format: json } }
@@ -228,6 +229,7 @@ fn the_rest_at_the_stop() {
     let _log = log();
     let mut engine = started(
         "
+symbols: [{ type: main, capacity: 8 }]
 nodes:
   - { type: Feed, name: feed, thread: feed }
   - { type: MsgPrinter, name: printer, thread: printer, params: { messages: [Orders], capacity: 4096 } }
@@ -257,8 +259,10 @@ fn error(config: &str) -> String {
 fn errors() {
     let _log = log();
     let feed = "nodes:\n  - { type: Feed, name: feed, thread: feed }\n";
-    let printer =
-        |params: &str| error(&format!("{feed}  - {{ type: MsgPrinter, name: printer, params: {params} }}"));
+    let printer = |params: &str| {
+        let printer = format!("  - {{ type: MsgPrinter, name: printer, params: {params} }}");
+        error(&format!("{feed}{printer}\nsymbols: [{{ type: main, capacity: 8 }}]"))
+    };
     let column = |params: &str, text: &str| {
         "  - { type: MsgPrinter, name: printer, params: ".len() + params.find(text).unwrap() + 1
     };
@@ -311,7 +315,8 @@ fn errors() {
         printer("{ messages: [Trades] }")
     );
     let same_thread = error(&format!(
-        "{feed}  - {{ type: MsgPrinter, name: printer, thread: feed, params: {{ messages: [Orders] }} }}"
+        "{feed}  - {{ type: MsgPrinter, name: printer, thread: feed, params: {{ messages: [Orders] }} }}\n\
+         symbols: [{{ type: main, capacity: 8 }}]"
     ));
     assert!(same_thread.contains("the thread feed publishes Orders and reads the ring"), "{same_thread}");
 }

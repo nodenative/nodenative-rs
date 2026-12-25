@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nodenative::config::parse_yaml;
-use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
 use serde::Deserialize;
 
 #[message("md.Tick", version = 1)]
@@ -71,7 +71,7 @@ impl Node for FeedNode {
             ticks: params.ticks,
             lockstep: params.lockstep,
             rounds: Cell::new(0),
-            publisher: ctx.publisher(name, &[])?,
+            publisher: ctx.publisher::<_, MainSymbol>(name, &[])?,
         })
     }
 
@@ -112,7 +112,7 @@ struct KeepNode {
 impl Node for KeepNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         for name in ["Ticks", "Trades"] {
-            ctx.subscribe(name, move |node: &Self, symbol: SymbolId, tick: &TickMsg| {
+            ctx.subscribe::<_, MainSymbol>(name, move |node: &Self, symbol: SymbolId, tick: &TickMsg| {
                 node.got.borrow_mut().push((name, symbol.0, tick.seq))
             })?;
         }
@@ -130,9 +130,9 @@ struct OtherNode {
 impl Node for OtherNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         Ok(Self {
-            _plain: ctx.publisher("Plain", &[])?,
-            _clock: ctx.publisher("Clock", &[])?,
-            _times: ctx.publisher("Times", &[])?,
+            _plain: ctx.publisher::<_, MainSymbol>("Plain", &[])?,
+            _clock: ctx.publisher::<_, MainSymbol>("Clock", &[])?,
+            _times: ctx.publisher::<_, MainSymbol>("Times", &[])?,
         })
     }
 }
@@ -142,9 +142,9 @@ struct OtherKeepNode;
 
 impl Node for OtherKeepNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Plain", |_: &Self, _, _: &PlainMsg| {})?;
-        ctx.subscribe("Clock", |_: &Self, _, _: &ClockMsg| {})?;
-        ctx.subscribe("Times", |_: &Self, _, _: &TimesMsg| {})?;
+        ctx.subscribe::<_, MainSymbol>("Plain", |_: &Self, _, _: &PlainMsg| {})?;
+        ctx.subscribe::<_, MainSymbol>("Clock", |_: &Self, _, _: &ClockMsg| {})?;
+        ctx.subscribe::<_, MainSymbol>("Times", |_: &Self, _, _: &TimesMsg| {})?;
         Ok(Self)
     }
 }

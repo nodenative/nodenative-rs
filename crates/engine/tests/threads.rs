@@ -7,7 +7,7 @@ use std::thread;
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, Flex, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, element, message,
+    Engine, Flex, NoSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, element, message,
 };
 use serde::Deserialize;
 
@@ -78,8 +78,8 @@ impl Node for FeedNode {
         Ok(Self {
             params: ctx.params()?,
             sent: Cell::new(0),
-            orders: ctx.publisher(&ctx.publish_name("orders", "Orders")?, &[])?,
-            books: ctx.publisher("Book", &[16])?,
+            orders: ctx.publisher::<_, NoSymbol>(&ctx.publish_name("orders", "Orders")?, &[])?,
+            books: ctx.publisher::<_, NoSymbol>("Book", &[16])?,
             book: RefCell::new(BookMsg::boxed(16)),
             _not_send: Rc::new(()),
         })
@@ -146,11 +146,14 @@ impl Node for StrategyNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         log(format!("{} new on {}", ctx.name(), thread_name()));
         let params: StrategyParams = ctx.params()?;
-        ctx.subscribe(&ctx.subscribe_name("orders", "Orders")?, Self::on_order)?;
+        ctx.subscribe::<_, NoSymbol>(&ctx.subscribe_name("orders", "Orders")?, Self::on_order)?;
         if params.books {
-            ctx.subscribe("Book", Self::on_book)?;
+            ctx.subscribe::<_, NoSymbol>("Book", Self::on_book)?;
         }
-        let ack = params.ack.then(|| ctx.publisher(&ctx.publish_name("ack", None)?, &[])).transpose()?;
+        let ack = params
+            .ack
+            .then(|| ctx.publisher::<_, NoSymbol>(&ctx.publish_name("ack", None)?, &[]))
+            .transpose()?;
         Ok(Self { ack, panic: params.panic, ..Self::default() })
     }
 
@@ -200,11 +203,13 @@ struct TallyNode {
 
 impl Node for TallyNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Orders", |node: &Self, _, order: &OrderMsg| {
+        ctx.subscribe::<_, NoSymbol>("Orders", |node: &Self, _, order: &OrderMsg| {
             node.orders.set(node.orders.get() + 1);
             node.ids.set(node.ids.get() + order.order_id);
         })?;
-        ctx.subscribe("Book", |node: &Self, _, _: &Flex<BookMsg>| node.books.set(node.books.get() + 1))?;
+        ctx.subscribe::<_, NoSymbol>("Book", |node: &Self, _, _: &Flex<BookMsg>| {
+            node.books.set(node.books.get() + 1)
+        })?;
         Ok(Self::default())
     }
 }

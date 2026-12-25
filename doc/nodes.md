@@ -5,7 +5,7 @@ config lists.
 
 ```rust
 use std::cell::Cell;
-use nodenative::{Node, NodeContext, NodeResult, Publisher, SymbolId, message, register_node};
+use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, message, register_node};
 
 #[message("md.Trade", version = 1)]
 struct TradeMsg { price: i64, qty: u64 }
@@ -26,8 +26,8 @@ struct RiskNode {
 
 impl Node for RiskNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe(&ctx.subscribe_name("trades", "Trades")?, Self::on_trade)?;
-        let position = ctx.publisher(&ctx.publish_name("position", None)?, &[])?;
+        ctx.subscribe::<_, MainSymbol>(&ctx.subscribe_name("trades", "Trades")?, Self::on_trade)?;
+        let position = ctx.publisher::<_, MainSymbol>(&ctx.publish_name("position", None)?, &[])?;
         Ok(Self { params: ctx.params()?, qty: Cell::new(0), position })
     }
 }
@@ -59,18 +59,50 @@ nodes:
 | `name()`, `info()` | the name of the node, and its whole entry of the config |
 | `params::<P>()` | its `params`, as a type with `serde::Deserialize` |
 | `publish_name(role, default)`, `subscribe_name(...)` | the message name the config gives to a role of the node. Without a default (`None`) the config must have it. A role of the config that the node never asks for fails the start. |
-| `publisher::<M>(name, capacities)` | a `Publisher<M>`, with the capacities the node needs for each array |
-| `subscribe(name, Self::method)` | calls the method for each message; a closure works too |
+| `publisher::<M, S>(name, capacities)` | a `Publisher<M>`, with the capacities the node needs for each array. `S` is the symbol type of the messages, see [Symbols of a message](#symbols-of-a-message). |
+| `subscribe::<M, S>(name, Self::method)` | calls the method for each message; a closure works too. `M` can be `_`: the method gives it. |
 | `symbol_table::<S>()` | a [symbol table](symbols.md) of the config |
 | `poll(Self::method)` | calls the method in each turn of the thread, see [Pollers](#pollers) |
 | `poll_input(Self::method)` | the same, from `start_receive` on, to read the node's ring |
-| `ring(messages, capacity)` | a ring that brings the node the messages of these names from every thread, see [Rings of nodes](#rings-of-nodes) |
-| `raw_publisher(name, info, capacities)` | a publisher of a type that the node finds in `registry()` when it runs |
+| `ring(messages, capacity, symbols)` | a ring that brings the node the messages of these names from every thread, see [Rings of nodes](#rings-of-nodes) |
+| `raw_publisher(name, info, symbols, capacities)` | a publisher of a type that the node finds in `registry()` when it runs |
 
 It only exists in `new()`, `init()` and `on_message_name()`, so nothing can be added once the engine runs.
 
 `on_message_name()` tells every node about every message name that has a publisher, whatever the order of the config. A
-node that handles any message, e.g. to record them, subscribes there with `ctx.subscribe_raw(message, ...)`.
+node that handles any message, e.g. to record them, subscribes there with `ctx.subscribe_raw(message, symbols, ...)`.
+
+## Symbols of a message
+
+A message comes with the `SymbolId` of the symbol it is about, an index in a [symbol table](symbols.md). Each publisher
+and subscriber names the symbol type, so that the IDs mean the same symbols for all:
+`ctx.publisher::<BookMsg, StockSym>("Book", &[])`, `ctx.subscribe::<_, StockSym>("Book", Self::on_book)`. `NoSymbol`
+is for a message about no symbol, whose `SymbolId` is `SymbolId::UNDEFINED` or a number of its own.
+
+After `init`, the start checks each message name, and fails with every name whose nodes don't fit together:
+
+- The symbol types of a name are levels of one hierarchy, any version: a publisher of `StockSym` and a subscriber of
+  `MainSymbol`, its parent, fit; `StockSym` and `FutureSym`, neither the parent of the other, don't. A level or a
+  version is only how a node reads the symbols: an ID is the same symbol in all of them.
+- The most derived type has one table, its own or the only table derived from it. A type that has a table of its own,
+  and a node that holds a table (from its config), name that one: with the tables `main` and `ms.Stock`, a subscriber
+  of `MainSymbol` reads `main`, and doesn't fit a publisher of `StockSym`.
+- A name is about symbols or about none: `NoSymbol` and a symbol type don't fit.
+
+```text
+the publishers, subscribers and readers of these messages name symbols that don't fit together, one table (any of its
+levels and versions) or NoSymbol:
+  Book: ms.Stock for publisher feed; ms.Future for subscriber watch
+  Status: none for publisher status; ms.Stock for subscriber statusWatch
+```
+
+Readers name their symbols too: `ctx.lvc::<QuoteMsg, StockSym>("Quotes")` on an [LVC](lvc.md), and
+`engine.lvc_reader::<QuoteMsg, StockSym>("Quotes")` outside the nodes. The nodes of the config that carry or bridge many
+names take the table of their `symbols` param, and also the names about no symbol, whose messages share a key: the
+ThrottleDisruptor and ConflatedDisruptor, the LVC, the network nodes, MsgPrinter and the HTTP plugins. Without `symbols`
+they take any. Such a node gives `MsgSymbols::table_or_any(store.as_ref())` to `ctx.ring()` or `ctx.raw_publishers()`.
+An entry of `messages` in the config can name the type too, `{ name: Book, type: md.Book, symbols: ms.Stock }`, or
+`symbols: none`.
 
 ## Pollers
 
@@ -94,7 +126,7 @@ had anything to do is in [Threads](threads.md#waiting).
 ## Rings of nodes
 
 A node that takes messages of any type off the hot path, such as the [TcpPublisher](network.md), asks for a ring of its
-own with `ctx.ring(messages, capacity)`: `messages` are names or regular expressions between slashes, as for a
+own with `ctx.ring(messages, capacity, symbols)`: `messages` are names or regular expressions between slashes, as for a
 Disruptor. At the start, each thread that publishes one of these names gets a publisher of the ring, which writes the
 message into it before the other subscribers of the thread get it. The node takes the reading end with
 `ring.take()` in `pre_start_receive`, and reads it in a `poll_input` poller, which runs from `start_receive` on: other
@@ -116,8 +148,9 @@ a borrow of a `RefCell` while you publish.
 
 The engine calls each phase on every node before the next phase, in the order of the config:
 
-- `start()`: `init`, then the checks that every role is known and every message name has a publisher, the dispatchers
-  start, `pre_start_receive`, `start_receive`, `pre_start_publish`, `start_publish`;
+- `start()`: `init`, then the checks that every role is known, that every message name has a publisher and that its
+  symbols fit together, the dispatchers start, `pre_start_receive`, `start_receive`, `pre_start_publish`,
+  `start_publish`;
 - `stop()`, in the reverse order: `pre_stop_publish`, `stop_publish`, `pre_stop_receive`, `stop_receive`.
 
 So every node receives before any node publishes, and no node publishes once one stops receiving.

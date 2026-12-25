@@ -10,7 +10,8 @@ use nodenative_channel as channel;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::table::Table;
 use nodenative_core::{
-    Dispatcher, Message, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
+    Dispatcher, Message, MsgSymbols, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore,
+    SymbolTable,
 };
 use parking_lot::{Mutex, RwLock};
 use tracing::error;
@@ -37,6 +38,8 @@ pub(crate) struct Shared {
     lvc_readers: Mutex<Vec<Arc<ReaderSlot>>>,
     /// Of the nodes that asked for a ring of their own
     rings: Mutex<Vec<Arc<RingSlot>>>,
+    /// The symbols of the message names of the config that name them, by name
+    configured: Mutex<BTreeMap<String, MsgSymbols>>,
     /// The config of the monitor, and the stages of the nodes until it takes them
     latency: Mutex<Latencies>,
 }
@@ -73,6 +76,7 @@ impl Shared {
             panicked: OnceLock::new(),
             lvc_readers: Mutex::default(),
             rings: Mutex::default(),
+            configured: Mutex::default(),
             latency: Mutex::default(),
         }
     }
@@ -103,7 +107,8 @@ impl Shared {
         self.store_of(self.registry.symbol(name, None)?)
     }
 
-    fn store_of(&self, view: &RecordInfo) -> Result<Arc<SymbolStore>, EngineError> {
+    /// The table of the symbols of a type: its own, or the only one derived from it
+    pub(crate) fn store_of(&self, view: &RecordInfo) -> Result<Arc<SymbolStore>, EngineError> {
         let symbols = self.symbols.read();
         let own = symbols.iter().find(|store| store.info().id == view.id);
         let mut derived = symbols.iter().filter(|store| store.info().level(view.id).is_some());
@@ -130,20 +135,32 @@ impl Shared {
     }
 
     /// A reader of a message name in an `LVC`, which the start connects
-    pub(crate) fn lvc_reader<M: Message + ?Sized>(&self, node: &str, message: &str) -> LvcReader<M> {
-        LvcReader::new(self.lvc_slot(node, message, Some(M::INFO)))
+    pub(crate) fn lvc_reader<M: Message + ?Sized>(
+        &self,
+        node: &str,
+        message: &str,
+        symbols: MsgSymbols,
+    ) -> LvcReader<M> {
+        LvcReader::new(self.lvc_slot(node, message, Some(M::INFO), symbols))
     }
 
     /// The same for a reader of any type
-    pub(crate) fn raw_lvc_reader(&self, node: &str, message: &str) -> RawLvcReader {
-        RawLvcReader::new(self.lvc_slot(node, message, None))
+    pub(crate) fn raw_lvc_reader(&self, node: &str, message: &str, symbols: MsgSymbols) -> RawLvcReader {
+        RawLvcReader::new(self.lvc_slot(node, message, None, symbols))
     }
 
-    fn lvc_slot(&self, node: &str, message: &str, info: Option<&'static RecordInfo>) -> Arc<ReaderSlot> {
+    fn lvc_slot(
+        &self,
+        node: &str,
+        message: &str,
+        info: Option<&'static RecordInfo>,
+        symbols: MsgSymbols,
+    ) -> Arc<ReaderSlot> {
         let slot = Arc::new(ReaderSlot {
             node: node.into(),
             message: message.into(),
             info,
+            symbols,
             started: OnceLock::new(),
         });
         self.lvc_readers.lock().push(slot.clone());
@@ -152,6 +169,20 @@ impl Shared {
 
     pub(crate) fn lvc_readers(&self) -> Vec<Arc<ReaderSlot>> {
         self.lvc_readers.lock().clone()
+    }
+
+    /// The symbols of a message name of the config: the start checks them with those of its nodes
+    pub(crate) fn configure_symbols(&self, name: &str, symbols: MsgSymbols) {
+        self.configured.lock().insert(name.into(), symbols);
+    }
+
+    pub(crate) fn configured_symbols(&self, name: &str) -> Option<MsgSymbols> {
+        self.configured.lock().get(name).cloned()
+    }
+
+    /// The table of a symbol type that has one of its own
+    pub(crate) fn own_store(&self, info: &RecordInfo) -> Option<Arc<SymbolStore>> {
+        self.symbols.read().iter().find(|store| store.info().id == info.id).cloned()
     }
 
     pub(crate) fn add_ring(&self, slot: Arc<RingSlot>) {
@@ -228,6 +259,10 @@ pub(crate) struct Endpoints {
     pub name: String,
     pub publishers: Vec<String>,
     pub subscribers: Vec<String>,
+    /// What each publisher names, with who: `publisher feed`
+    pub publisher_symbols: Vec<(String, MsgSymbols)>,
+    /// The same for the subscribers: `subscriber risk`
+    pub subscriber_symbols: Vec<(String, MsgSymbols)>,
 }
 
 pub(crate) type Poller = Box<dyn Fn() -> bool>;
@@ -340,10 +375,18 @@ impl Local {
                 };
                 list.iter().map(name).collect()
             };
+            let (publishers, subscribers) = (message.publishers(), message.subscribers());
+            let named = |role: &str, list: &[nodenative_core::Endpoint]| {
+                list.iter()
+                    .map(|endpoint| (endpoint.named(role), endpoint.symbols.clone()))
+                    .collect::<Vec<_>>()
+            };
             Endpoints {
                 name: message.name().into(),
-                publishers: names(message.publishers()),
-                subscribers: names(message.subscribers()),
+                publisher_symbols: named("publisher", &publishers),
+                subscriber_symbols: named("subscriber", &subscribers),
+                publishers: names(publishers),
+                subscribers: names(subscribers),
             }
         });
         endpoints.collect()

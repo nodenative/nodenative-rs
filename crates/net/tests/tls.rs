@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes};
-use nodenative::{Engine, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, message};
+use nodenative::{
+    Engine, NoSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, message,
+};
 use serde::Deserialize;
 
 mod common;
@@ -43,7 +45,7 @@ impl Node for FeedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
         let FeedParams { count } = ctx.params()?;
-        Ok(Self { count, sent: Cell::new(0), quotes: ctx.publisher("Quotes", &[])? })
+        Ok(Self { count, sent: Cell::new(0), quotes: ctx.publisher::<_, NoSymbol>("Quotes", &[])? })
     }
 }
 
@@ -68,7 +70,7 @@ struct TallyNode {
 
 impl Node for TallyNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+        ctx.subscribe::<_, NoSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
             let seq = node.quotes.get() + 1;
             node.quotes.set(seq);
             if quote.seq != seq || symbol != SymbolId(seq % 5) {

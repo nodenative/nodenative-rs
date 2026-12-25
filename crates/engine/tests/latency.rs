@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use nodenative_config::parse_yaml;
 use nodenative_core::latency::{LatencyBuckets, LatencyMsg, LatencyRecorder};
-use nodenative_core::{Record, SymbolId};
+use nodenative_core::{NoSymbol, Record, SymbolId};
 use nodenative_engine::{
     Engine, LatencyConfig, LatencyMonitor, LatencyOptions, Node, NodeContext, NodeResult, Registry,
 };
@@ -67,7 +67,7 @@ struct SinkNode;
 impl Node for SinkNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let name = ctx.subscribe_name("latency", "Latency")?;
-        ctx.subscribe(&name, |_: &Self, symbol, message: &LatencyMsg| {
+        ctx.subscribe::<_, NoSymbol>(&name, |_: &Self, symbol, message: &LatencyMsg| {
             assert_eq!(symbol, SymbolId::UNDEFINED);
             SINK.lock().unwrap().push(*message);
         })?;

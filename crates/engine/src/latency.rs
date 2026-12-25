@@ -5,11 +5,11 @@ use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
 use nodenative_config::{ConfigError, Kind, Value, duration};
-use nodenative_core::Publisher;
 use nodenative_core::latency::{
     BucketsError, LatencyBuckets, LatencyCollector, LatencyMsg, LatencyStats, format_nanos, ticks_invariant,
     ticks_per_second, ticks_source,
 };
+use nodenative_core::{NoSymbol, Publisher};
 use serde::{Deserialize, Deserializer};
 use tracing::{info, warn};
 
@@ -218,7 +218,7 @@ impl Node for LatencyMonitor {
         }
         let (config, entries) = ctx.take_latencies();
         let publisher = match entries.iter().any(|entry| entry.options.publish) {
-            true => Some(ctx.publisher(&config.message, &[])?),
+            true => Some(ctx.publisher::<_, NoSymbol>(&config.message, &[])?),
             false => None,
         };
         let now = Instant::now();

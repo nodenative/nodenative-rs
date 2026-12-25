@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nodenative_channel as channel;
 use nodenative_config::{ConfigError, Value};
-use nodenative_core::RecordInfo;
+use nodenative_core::{MsgSymbols, RecordInfo};
 use parking_lot::Mutex;
 
 use crate::filter::Filter;
@@ -67,6 +67,8 @@ pub(crate) struct RingSlot {
     pub thread: Option<String>,
     pub filter: Filter,
     pub capacity: usize,
+    /// What the node reads: the start checks them with those of each name it matches
+    pub symbols: MsgSymbols,
     /// The frames start with the `cpu_ticks` of the publish
     pub timed: bool,
     pub started: Mutex<Option<RingStart>>,
@@ -78,8 +80,10 @@ impl RingSlot {
         thread: Option<String>,
         messages: &Value,
         capacity: usize,
+        symbols: MsgSymbols,
         timed: bool,
     ) -> Result<Self, ConfigError> {
-        Ok(Self { node, thread, filter: Filter::new(messages)?, capacity, timed, started: Mutex::new(None) })
+        let filter = Filter::new(messages)?;
+        Ok(Self { node, thread, filter, capacity, symbols, timed, started: Mutex::new(None) })
     }
 }

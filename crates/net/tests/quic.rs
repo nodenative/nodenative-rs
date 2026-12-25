@@ -115,8 +115,8 @@ impl Node for FeedNode {
             levels,
             symbols,
             sent: Cell::new(0),
-            quotes: ctx.publisher("Quotes", &[])?,
-            books: ctx.publisher("Books", &[levels.max(1)])?,
+            quotes: ctx.publisher::<_, MainSymbol>("Quotes", &[])?,
+            books: ctx.publisher::<_, MainSymbol>("Books", &[levels.max(1)])?,
             book: RefCell::new(BookMsg::boxed(levels.max(1))),
         })
     }
@@ -159,7 +159,7 @@ struct RecorderNode {
 
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
+        ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
             while HOLD.load(Ordering::Acquire) {
                 HOLDING.store(true, Ordering::Release);
                 std::thread::sleep(Duration::from_millis(1));
@@ -167,7 +167,7 @@ impl Node for RecorderNode {
             HOLDING.store(false, Ordering::Release);
             node.quotes.borrow_mut().push((quote.seq, symbol));
         })?;
-        ctx.subscribe("Books", |node: &Self, _, book: &Flex<BookMsg>| {
+        ctx.subscribe::<_, MainSymbol>("Books", |node: &Self, _, book: &Flex<BookMsg>| {
             let levels = book.array(BookMsg::LEVELS);
             let right = levels.iter().enumerate().all(|(at, level)| level.price == at as i64);
             node.books.borrow_mut().push((book.seq, levels.len(), right));
@@ -968,10 +968,12 @@ fn quote_of(out: &mut Vec<u8>, sequence: u64, symbol: u64, flags: u16) {
     wire::append_message(out, sequence, 0, symbol, bytemuck::bytes_of(&QuoteMsg { seq: sequence }), flags);
 }
 
-/// A subscriber without a table of symbols, connected to the peer `fake`
+/// A subscriber without a table of symbols, connected to the peer `fake`. The recorder reads the IDs as those of its
+/// table `main`.
 fn subscribing_to(fake: &Peer, params: &str) -> Engine {
     engine(&format!(
         "
+symbols: [{{ type: main, capacity: 16 }}]
 nodes:
   - {{ type: UdpSubscriber, name: in, thread: net, params: {{ address: '127.0.0.1:{}', messages: {{ Quotes: \
          md.Quote, Books: {{ type: md.Book, capacities: [1] }} }}, quic: {CLIENT}, reconnect: 50ms{params} }} }}

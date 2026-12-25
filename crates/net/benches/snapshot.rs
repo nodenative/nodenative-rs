@@ -59,7 +59,7 @@ impl Node for FeedNode {
             ids.push(table.get_index(&MainSymbol::new(&format!("SYM{at}"))?)?);
         }
         ctx.poll(Self::poll);
-        Ok(Self { ids, sent: Cell::new(0), quotes: ctx.publisher("Quotes", &[])? })
+        Ok(Self { ids, sent: Cell::new(0), quotes: ctx.publisher::<_, MainSymbol>("Quotes", &[])? })
     }
 }
 

@@ -255,6 +255,13 @@ impl DisruptorNode {
         self.filter.to_string()
     }
 
+    /// The symbol type of the table of a ThrottleDisruptor or a ConflatedDisruptor: it keeps a time or a message for
+    /// each symbol
+    pub(crate) fn symbols(&self) -> Option<&str> {
+        let throttle = self.throttle.as_ref().map(|throttle| throttle.symbols.as_str());
+        throttle.or(self.conflated.as_ref().map(|conflated| conflated.symbols.as_str()))
+    }
+
     /// The threads of its params
     pub(crate) fn threads(&self) -> &[String] {
         self.threads.as_deref().unwrap_or_default()

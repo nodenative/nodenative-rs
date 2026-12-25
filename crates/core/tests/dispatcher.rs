@@ -6,7 +6,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use common::*;
-use nodenative::{DispatchError, Dispatcher, Flex, PublishError, Publisher, SymbolId, element, message};
+use std::sync::Arc;
+
+use nodenative::{
+    DispatchError, Dispatcher, Flex, MainSymbol, MsgSymbols, NoSymbol, PublishError, Publisher, Record,
+    SymbolId, SymbolStore, element, message, symbol,
+};
 
 /// The symbol of a message, its content, and where it was
 type Seen<T> = (SymbolId, T, *const T);
@@ -21,7 +26,7 @@ impl<T: nodenative::Message + Copy> Received<T> {
         let messages = Rc::new(RefCell::new(Vec::<Seen<T>>::new()));
         let keep = messages.clone();
         dispatcher
-            .subscribe::<T, _>(None, move |symbol, message| {
+            .subscribe::<T, NoSymbol>(None, move |symbol, message| {
                 keep.borrow_mut().push((symbol, *message, message))
             })
             .unwrap();
@@ -60,7 +65,7 @@ fn newer_publisher_older_subscriber() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
     let v1 = Received::<OrderMsg>::new(&orders);
     let v2 = Received::<OrderV2Msg>::new(&orders);
-    let publisher = orders.publisher::<OrderV2Msg>(None).unwrap();
+    let publisher = orders.publisher::<OrderV2Msg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     let order = OrderV2Msg { order_id: 1, flags: 3, ..Default::default() };
     publisher.publish(SymbolId(0), &order).unwrap();
@@ -73,7 +78,7 @@ fn newer_publisher_older_subscriber() {
 fn older_publisher_newer_subscriber() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
     let v2 = Received::<OrderV2Msg>::new(&orders);
-    let old = orders.publisher::<OrderMsg>(None).unwrap();
+    let old = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     old.publish(SymbolId(7), &OrderMsg { order_id: 4, price: -2, ..Default::default() }).unwrap();
     let (symbol, order, _) = v2.at(0);
@@ -104,10 +109,10 @@ fn versions_with_arrays() {
         *seen.orders.borrow_mut() = book.array(BookV2Msg::LEVELS).iter().map(|level| level.orders).collect();
         *seen.sides.borrow_mut() = book.array(BookV2Msg::TRADES).iter().map(|trade| trade.side).collect();
     };
-    books.subscribe(None, on_v1).unwrap();
-    books.subscribe(None, on_v2).unwrap();
-    let new_publisher = books.publisher::<Flex<BookV2Msg>>(None).unwrap();
-    let old_publisher = books.publisher::<Flex<BookMsg>>(None).unwrap();
+    books.subscribe::<_, NoSymbol>(None, on_v1).unwrap();
+    books.subscribe::<_, NoSymbol>(None, on_v2).unwrap();
+    let new_publisher = books.publisher::<Flex<BookV2Msg>, NoSymbol>(None).unwrap();
+    let old_publisher = books.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
     books.start().unwrap();
 
     let mut old = BookMsg::boxed(4, 2);
@@ -161,8 +166,8 @@ fn versions_with_small_elements() {
         keep.borrow_mut().extend(message.array(TicksV2Msg::TICKS).iter().map(new));
         keep.borrow_mut().extend(message.array(TicksV2Msg::MORE).iter().map(|tick| (tick.qty, 0)));
     };
-    ticks.subscribe(None, on_ticks).unwrap();
-    let old = ticks.publisher::<Flex<TicksMsg>>(None).unwrap();
+    ticks.subscribe::<_, NoSymbol>(None, on_ticks).unwrap();
+    let old = ticks.publisher::<Flex<TicksMsg>, NoSymbol>(None).unwrap();
     ticks.start().unwrap();
     let mut message = TicksMsg::boxed(3, 3);
     for qty in 1..=3 {
@@ -184,7 +189,9 @@ fn capacities() {
     let calls = Rc::new(Cell::new(0));
     for dispatcher in [&small, &large] {
         let calls = calls.clone();
-        dispatcher.subscribe::<Flex<BookMsg>, _>(None, move |_, _| calls.set(calls.get() + 1)).unwrap();
+        dispatcher
+            .subscribe::<Flex<BookMsg>, NoSymbol>(None, move |_, _| calls.set(calls.get() + 1))
+            .unwrap();
         dispatcher.start().unwrap();
     }
     let mut book = BookMsg::boxed(3, 1);
@@ -211,12 +218,12 @@ fn capacities() {
 fn nested_conversions() {
     // A handler publishes again: each converted message keeps its own memory
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
-    let old: Publisher<OrderMsg> = orders.publisher(None).unwrap();
+    let old: Publisher<OrderMsg> = orders.publisher::<_, NoSymbol>(None).unwrap();
     let seen = Rc::new(RefCell::new(Vec::new()));
     let deepest = Rc::new(Cell::new(Ok(())));
     let (publisher, keep, result) = (old.clone(), seen.clone(), deepest.clone());
     orders
-        .subscribe(None, move |symbol, order: &OrderV2Msg| {
+        .subscribe::<_, NoSymbol>(None, move |symbol, order: &OrderV2Msg| {
             let id = order.order_id;
             if id > 1
                 && let Err(error) =
@@ -243,8 +250,8 @@ fn nested_conversions() {
 #[test]
 fn a_panic_in_a_handler_gives_its_memory_back() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
-    orders.subscribe(None, |_, order: &OrderV2Msg| assert!(order.order_id != 13)).unwrap();
-    let old = orders.publisher::<OrderMsg>(None).unwrap();
+    orders.subscribe::<_, NoSymbol>(None, |_, order: &OrderV2Msg| assert!(order.order_id != 13)).unwrap();
+    let old = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     for _ in 0..10 {
         let publish = || old.publish(SymbolId(0), &OrderMsg { order_id: 13, ..Default::default() });
@@ -258,8 +265,12 @@ fn raw_subscribers() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
     let sizes = Rc::new(RefCell::new(Vec::new()));
     let keep = sizes.clone();
-    orders.subscribe_raw(None, move |_, message| keep.borrow_mut().push(message.bytes().len())).unwrap();
-    let old = orders.publisher::<OrderMsg>(None).unwrap();
+    orders
+        .subscribe_raw(None, MsgSymbols::None, move |_, message| {
+            keep.borrow_mut().push(message.bytes().len())
+        })
+        .unwrap();
+    let old = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     old.publish(SymbolId(0), &OrderMsg::default()).unwrap();
     orders.publish(SymbolId(0), &OrderV2Msg::default()).unwrap();
@@ -275,16 +286,16 @@ fn errors() {
     );
     let orders = Dispatcher::of::<OrderMsg>("Orders", &[]).unwrap();
     assert_eq!(
-        error(orders.subscribe(None, |_, _: &BoolMsg| ())),
+        error(orders.subscribe::<_, NoSymbol>(None, |_, _: &BoolMsg| ())),
         "message Orders has type trading.Order, not bool"
     );
     assert_eq!(
-        error(orders.publisher::<OrderV2Msg>(Some("risk")).map(drop)),
+        error(orders.publisher::<OrderV2Msg, NoSymbol>(Some("risk")).map(drop)),
         "node risk uses trading.Order version 2 (32 bytes), newer than message Orders, trading.Order version 1 (24 \
          bytes)"
     );
     orders.start().unwrap();
-    assert_eq!(error(orders.publisher::<OrderMsg>(None).map(drop)), "message Orders is started");
+    assert_eq!(error(orders.publisher::<OrderMsg, NoSymbol>(None).map(drop)), "message Orders is started");
 
     let books = Dispatcher::of::<Flex<BookMsg>>("Book", &[]).unwrap();
     assert_eq!(
@@ -302,12 +313,12 @@ fn errors() {
 fn describe() {
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
     assert_eq!(orders.to_string(), "Orders (trading.Order v2)");
-    orders.subscribe(Some("risk"), |_, _: &OrderMsg| ()).unwrap();
+    orders.subscribe::<_, NoSymbol>(Some("risk"), |_, _: &OrderMsg| ()).unwrap();
     assert_eq!(orders.to_string(), "Orders (trading.Order v2): subscribed by risk v1");
     for _ in 0..2 {
-        orders.publisher::<OrderV2Msg>(Some("feed")).unwrap();
+        orders.publisher::<OrderV2Msg, NoSymbol>(Some("feed")).unwrap();
     }
-    orders.publisher::<OrderMsg>(None).unwrap();
+    orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     assert_eq!(
         orders.to_string(),
         "Orders (trading.Order v2): published by feed, (no node) v1; subscribed by risk v1"
@@ -319,8 +330,10 @@ fn close_drops_the_handlers() {
     let owned = Rc::new(());
     let orders = Rc::new(Dispatcher::of::<OrderMsg>("Orders", &[]).unwrap());
     let (keep, itself) = (owned.clone(), orders.clone());
-    orders.subscribe(None, move |_, _: &OrderMsg| drop((keep.clone(), itself.clone()))).unwrap();
-    let publisher = orders.publisher::<OrderMsg>(None).unwrap();
+    orders
+        .subscribe::<_, NoSymbol>(None, move |_, _: &OrderMsg| drop((keep.clone(), itself.clone())))
+        .unwrap();
+    let publisher = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     publisher.publish(SymbolId(0), &OrderMsg::default()).unwrap();
     orders.close();
@@ -335,13 +348,13 @@ fn close_while_publishing() {
     let seen = Rc::new(Cell::new(0));
     let keep = seen.clone();
     orders
-        .subscribe(None, move |_, _: &OrderMsg| {
+        .subscribe::<_, NoSymbol>(None, move |_, _: &OrderMsg| {
             itself.close();
             value.set(value.get() + 1); // still there
             keep.set(value.get());
         })
         .unwrap();
-    let publisher = orders.publisher::<OrderMsg>(None).unwrap();
+    let publisher = orders.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     orders.start().unwrap();
     publisher.publish(SymbolId(0), &OrderMsg::default()).unwrap();
     assert_eq!(seen.get(), 2);
@@ -357,7 +370,7 @@ fn raw_records() {
     let frames = Rc::new(RefCell::new(Vec::<(SymbolId, Vec<u64>)>::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
     let (keep, seen) = (frames.clone(), order.clone());
-    from.subscribe::<Flex<BookV2Msg>, _>(None, move |_, _| seen.borrow_mut().push("node")).unwrap();
+    from.subscribe::<Flex<BookV2Msg>, NoSymbol>(None, move |_, _| seen.borrow_mut().push("node")).unwrap();
     let (info, seen) = (from.info(), order.clone());
     from.subscribe_forward(Some("bus"), move |symbol, record| {
         seen.borrow_mut().push("bus");
@@ -368,7 +381,7 @@ fn raw_records() {
     .unwrap();
     let received = Rc::new(RefCell::new(Vec::new()));
     let keep = received.clone();
-    to.subscribe(None, move |symbol, book: &Flex<BookMsg>| {
+    to.subscribe::<_, NoSymbol>(None, move |symbol, book: &Flex<BookMsg>| {
         let prices: Vec<_> = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
         keep.borrow_mut().push((symbol, book.instrument_id, prices));
     })
@@ -377,9 +390,9 @@ fn raw_records() {
     let forwarded = Rc::new(Cell::new(0));
     let count = forwarded.clone();
     to.subscribe_forward(Some("out"), move |_, _| count.set(count.get() + 1)).unwrap();
-    let publisher = from.publisher::<Flex<BookMsg>>(None).unwrap();
+    let publisher = from.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
     let raw = to.relay_publisher(Some("bus")).unwrap();
-    let local = to.publisher::<Flex<BookMsg>>(Some("here")).unwrap();
+    let local = to.publisher::<Flex<BookMsg>, NoSymbol>(Some("here")).unwrap();
     assert_eq!(
         to.to_string(),
         "Book (md.Book v2): published by bus, here v1; subscribed by out, (no node) v1"
@@ -402,4 +415,124 @@ fn raw_records() {
     assert_eq!(forwarded.get(), 0, "a relayed message is not forwarded again");
     local.publish(SymbolId(4), &BookMsg::boxed(4, 8)).unwrap();
     assert_eq!((received.borrow().len(), forwarded.get()), (2, 1), "a message of this thread is");
+}
+
+#[symbol("ms.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u32,
+    lot_size: u32,
+}
+
+#[symbol("ms.Stock", version = 2)]
+struct StockV2Sym {
+    #[parent]
+    h: MainSymbol,
+    currency: u32,
+    lot_size: u32,
+    tick_size: f64,
+}
+
+/// A third level
+#[symbol("ms.Option", version = 1)]
+struct OptionSym {
+    #[parent]
+    h: StockSym,
+    strike: i64,
+}
+
+/// A sibling of StockSym
+#[symbol("ms.Future", version = 1)]
+struct FutureSym {
+    #[parent]
+    h: MainSymbol,
+    expiry: u64,
+}
+
+#[test]
+fn symbols_of_publishers_and_subscribers() {
+    let book = Dispatcher::of::<BoolMsg>("Book", &[]).unwrap();
+    book.publisher::<BoolMsg, StockSym>(None).unwrap();
+    book.publisher::<BoolMsg, StockSym>(None).unwrap();
+    assert_eq!(book.publishers().len(), 1, "kept once");
+    book.publisher::<BoolMsg, OptionSym>(Some("options")).unwrap();
+    book.subscribe::<BoolMsg, MainSymbol>(None, |_, _| ()).unwrap();
+    book.subscribe::<BoolMsg, StockV2Sym>(None, |_, _| ()).unwrap();
+    let symbols = book.symbols().unwrap();
+    assert_eq!(symbols, MsgSymbols::Type(OptionSym::INFO), "the most derived type");
+    assert_eq!(symbols.to_string(), "ms.Option");
+
+    book.subscribe::<BoolMsg, NoSymbol>(Some("watch"), |_, _| ()).unwrap();
+    assert_eq!(
+        book.start().unwrap_err().to_string(),
+        "message Book: symbols that don't fit together, ms.Stock for publisher (no node), subscriber (no node); \
+         ms.Option for publisher options; main for subscriber (no node); none for subscriber watch"
+    );
+    assert!(!book.started());
+
+    let status = Dispatcher::of::<BoolMsg>("Status", &[]).unwrap();
+    status.publisher::<BoolMsg, NoSymbol>(None).unwrap();
+    status.subscribe_forward(None, |_, _| ()).unwrap();
+    status.subscribe_raw(None, MsgSymbols::Any, |_, _| ()).unwrap();
+    assert_eq!(status.symbols(), Ok(MsgSymbols::None));
+    status.start().unwrap();
+}
+
+#[test]
+fn symbols_that_fit() {
+    let named = |list: &[(&str, MsgSymbols)]| -> Vec<(String, MsgSymbols)> {
+        list.iter().map(|(who, symbols)| ((*who).to_string(), symbols.clone())).collect()
+    };
+    let fit = |list: &[(&str, MsgSymbols)]| MsgSymbols::fit(&named(list));
+    let (stock, stock_v2) = (MsgSymbols::of::<StockSym>(), MsgSymbols::of::<StockV2Sym>());
+    let (future, main) = (MsgSymbols::of::<FutureSym>(), MsgSymbols::of::<MainSymbol>());
+    assert_eq!(fit(&[]), Ok(MsgSymbols::Any));
+    assert_eq!(fit(&[("a", MsgSymbols::Any), ("b", MsgSymbols::Any)]), Ok(MsgSymbols::Any));
+    assert_eq!(
+        fit(&[("a", stock_v2.clone()), ("b", stock.clone())]),
+        Ok(stock_v2.clone()),
+        "the newest version"
+    );
+    assert_eq!(fit(&[("a", main.clone()), ("b", stock.clone())]), Ok(stock.clone()), "the derived type");
+    assert_eq!(
+        fit(&[
+            ("publisher feed", stock.clone()),
+            ("subscriber a", future.clone()),
+            ("reader b", stock.clone())
+        ]),
+        Err("ms.Stock for publisher feed, reader b; ms.Future for subscriber a".into()),
+        "siblings"
+    );
+    assert_eq!(
+        fit(&[("publisher feed", MsgSymbols::None), ("the config", main.clone())]),
+        Err("none for publisher feed; main for the config".into())
+    );
+
+    // A table that takes messages about no symbol too
+    let store = Arc::new(SymbolStore::new(MainSymbol::INFO, 4, &[]).unwrap());
+    let table = MsgSymbols::Table { store: store.clone(), or_none: true };
+    assert_eq!(table.to_string(), "main or none");
+    assert_eq!(fit(&[("lvc", table.clone()), ("feed", MsgSymbols::None)]), Ok(MsgSymbols::None));
+    assert_eq!(fit(&[("lvc", table.clone()), ("feed", stock.clone())]), Ok(stock.clone()));
+    assert_eq!(fit(&[("lvc", table.clone())]), Ok(table.clone()));
+    assert_eq!(
+        fit(&[
+            ("subscriber lvc", table.clone()),
+            ("publisher feed", future.clone()),
+            ("subscriber x", stock)
+        ]),
+        Err("main or none for subscriber lvc; ms.Future for publisher feed; ms.Stock for subscriber x".into())
+    );
+    assert_eq!(
+        fit(&[("subscriber lvc", table), ("publisher feed", MsgSymbols::None), ("subscriber x", future)]),
+        Err("none for publisher feed; ms.Future for subscriber x".into()),
+        "the table that takes none too isn't in the conflict"
+    );
+    let only = MsgSymbols::Table { store, or_none: false };
+    assert_eq!(
+        fit(&[("lvc", only.clone()), ("feed", MsgSymbols::None)]).unwrap_err(),
+        "main for lvc; none for feed"
+    );
+    assert_eq!(only.to_string(), "main");
 }

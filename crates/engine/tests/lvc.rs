@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use nodenative::config::parse_yaml;
 use nodenative::text::to_json;
 use nodenative::{
-    Engine, Flex, LvcReader, Node, NodeContext, NodeResult, Publisher, RawLvcReader, Registry, SymbolId,
-    element, message,
+    Engine, Flex, LvcReader, MainSymbol, MsgSymbols, Node, NodeContext, NodeResult, Publisher, RawLvcReader,
+    Registry, SymbolId, element, message,
 };
 use serde::Deserialize;
 
@@ -67,8 +67,8 @@ impl Node for FeedNode {
         Ok(Self {
             quotes: params.quotes,
             sent: Cell::new(0),
-            publisher: ctx.publisher("Quotes", &[])?,
-            books: ctx.publisher("Books", &[8])?,
+            publisher: ctx.publisher::<_, MainSymbol>("Quotes", &[])?,
+            books: ctx.publisher::<_, MainSymbol>("Books", &[8])?,
             book: RefCell::new(BookMsg::boxed(8)),
         })
     }
@@ -112,8 +112,8 @@ impl Node for ReaderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.poll(Self::poll);
         Ok(Self {
-            quotes: ctx.lvc("Quotes"),
-            books: ctx.lvc("Books"),
+            quotes: ctx.lvc::<_, MainSymbol>("Quotes"),
+            books: ctx.lvc::<_, MainSymbol>("Books"),
             versions: RefCell::new(vec![0; SYMBOLS as usize]),
             reads: Cell::new(0),
             wrong: Cell::new(0),
@@ -149,7 +149,9 @@ struct CountNode {
 
 impl Node for CountNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Quotes", |node: &Self, _, _: &QuoteMsg| node.quotes.set(node.quotes.get() + 1))?;
+        ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, _, _: &QuoteMsg| {
+            node.quotes.set(node.quotes.get() + 1)
+        })?;
         Ok(Self::default())
     }
 }
@@ -162,7 +164,8 @@ struct RawReaderNode {
 
 impl Node for RawReaderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        Ok(Self { quotes: ctx.raw_lvc("Quotes"), books: ctx.raw_lvc("Books") })
+        let symbols = MsgSymbols::of::<MainSymbol>();
+        Ok(Self { quotes: ctx.raw_lvc("Quotes", symbols.clone()), books: ctx.raw_lvc("Books", symbols) })
     }
 }
 
@@ -197,7 +200,7 @@ fn readers_on_other_threads() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut engine = Engine::new(registry());
     engine.configure(&parse_yaml(CONFIG, "a.yaml").unwrap()).unwrap();
-    let outside = engine.lvc_reader::<QuoteV2Msg>("Quotes").unwrap();
+    let outside = engine.lvc_reader::<QuoteV2Msg, MainSymbol>("Quotes").unwrap();
     engine.start().unwrap();
     let prices = engine.lvc("prices").unwrap();
     assert_eq!(
@@ -335,7 +338,7 @@ nodes:
 ";
     let mut engine = Engine::new(registry());
     engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
-    let quotes = engine.lvc_reader::<QuoteV2Msg>("Quotes").unwrap();
+    let quotes = engine.lvc_reader::<QuoteV2Msg, MainSymbol>("Quotes").unwrap();
     engine.start().unwrap();
     assert_eq!(
         engine.lvc("prices").unwrap().to_string(),
@@ -369,7 +372,7 @@ nodes:
 fn a_read_before_the_start() {
     let mut engine = Engine::new(registry());
     engine.configure(&parse_yaml(CONFIG, "a.yaml").unwrap()).unwrap();
-    engine.lvc_reader::<QuoteMsg>("Quotes").unwrap().get(SymbolId(0));
+    engine.lvc_reader::<QuoteMsg, MainSymbol>("Quotes").unwrap().get(SymbolId(0));
 }
 
 #[test]
@@ -417,14 +420,14 @@ fn errors() {
     engine
         .configure(&parse_yaml(&lvc("symbols: main, messages: [Quotes, Books, Things]"), "a.yaml").unwrap())
         .unwrap();
-    engine.lvc_reader::<ThingMsg>("Quotes").unwrap();
+    engine.lvc_reader::<ThingMsg, MainSymbol>("Quotes").unwrap();
     assert_eq!(
         engine.start().unwrap_err().to_string(),
         "node engine reads Quotes from an LVC: it reads other.Thing v1, the message is md.Quote v2"
     );
     let mut engine = Engine::new(registry());
     engine.configure(&parse_yaml(&lvc("symbols: main, messages: ['/.*/']"), "a.yaml").unwrap()).unwrap();
-    engine.lvc_reader::<ThingMsg>("Things").unwrap();
+    engine.lvc_reader::<ThingMsg, MainSymbol>("Things").unwrap();
     assert_eq!(
         engine.start().unwrap_err().to_string(),
         "node engine reads Things from an LVC: lvc prices has no publisher of it: it keeps Books, Quotes"

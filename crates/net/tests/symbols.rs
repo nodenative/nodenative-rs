@@ -85,7 +85,7 @@ impl Node for FeedNode {
         }
         ids.push(SymbolId(50));
         ctx.poll(Self::poll);
-        Ok(Self { ids, sent: Cell::new(0), trades: ctx.publisher("Trades", &[])? })
+        Ok(Self { ids, sent: Cell::new(0), trades: ctx.publisher::<_, MainSymbol>("Trades", &[])? })
     }
 }
 
@@ -110,7 +110,7 @@ impl Node for NameFeedNode {
         let mut ids = (0..SYMBOLS).map(|k| table.get_index(&stock(k).h)).collect::<Result<Vec<_>, _>>()?;
         ids.push(SymbolId(50));
         ctx.poll(|node: &Self| node.0.poll());
-        Ok(Self(FeedNode { ids, sent: Cell::new(0), trades: ctx.publisher("Trades", &[])? }))
+        Ok(Self(FeedNode { ids, sent: Cell::new(0), trades: ctx.publisher::<_, MainSymbol>("Trades", &[])? }))
     }
 }
 
@@ -122,7 +122,7 @@ struct RecorderNode {
 
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe("Trades", |node: &Self, symbol, trade: &TradeMsg| {
+        ctx.subscribe::<_, MainSymbol>("Trades", |node: &Self, symbol, trade: &TradeMsg| {
             node.trades.borrow_mut().push((trade.n, symbol));
         })?;
         Ok(Self::default())

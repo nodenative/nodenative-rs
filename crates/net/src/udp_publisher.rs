@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodenative_config::{ConfigError, Kind, Value, duration};
-use nodenative_core::SymbolStore;
 use nodenative_core::latency::LatencyRecorder;
+use nodenative_core::{MsgSymbols, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
 use quinn_proto::StreamId;
 use serde::Deserialize;
@@ -278,12 +278,13 @@ impl Node for UdpPublisher {
         let interface = interface(&params)?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
-        let ring = if latency.is_some() {
-            ctx.timed_ring(messages, capacity)?
-        } else {
-            ctx.ring(messages, capacity)?
-        };
         let symbols = symbol_store(ctx, &params)?;
+        let read = MsgSymbols::table_or_any(symbols.as_ref());
+        let ring = if latency.is_some() {
+            ctx.timed_ring(messages, capacity, read)?
+        } else {
+            ctx.ring(messages, capacity, read)?
+        };
         ctx.poll_input(if quic.is_some() { Self::step_quic } else { Self::step });
         Ok(Self {
             name: info.name.clone(),
