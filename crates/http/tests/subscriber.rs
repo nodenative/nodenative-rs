@@ -491,7 +491,8 @@ fn on_the_engine_thread() {
     engine.stop().unwrap();
 }
 
-/// The messages of a WebSocket's client are ignored, up to 4096 bytes; a stream keeps its connection busy
+/// The messages of a WebSocket's client are ignored, up to 4096 bytes; a stream keeps its connection busy. The idle
+/// timeout is 500 ms: a connection without a request for 100 ms was closed on a slow CI runner before its first one.
 #[test]
 fn clients_and_their_connections() {
     use bytes::Bytes;
@@ -501,7 +502,8 @@ fn clients_and_their_connections() {
     let _serial = serial();
     let mut engine = Engine::new(registry());
     let config = config("messages: [Quotes], heartbeat: 100ms")
-        .replace("threads: 2", "threads: 2\n      idleTimeout: 100ms");
+        .replace("threads: 2", "threads: 2\n      idleTimeout: 500ms");
+    let past_idle = Duration::from_millis(700);
     engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
     engine.start().unwrap();
     let web = engine.with_node("web", |server: &HttpServer| server.addresses()[0]).unwrap();
@@ -510,8 +512,10 @@ fn clients_and_their_connections() {
         assert_eq!(socket.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "{\"seq\":0}");
         socket.send(Message::text("x".repeat(4096))).await.unwrap();
         // The heartbeats, past the idle timeout
-        assert_eq!(socket.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "{\"seq\":0}");
-        assert_eq!(socket.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "{\"seq\":0}");
+        let start = Instant::now();
+        while start.elapsed() < past_idle {
+            assert_eq!(socket.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "{\"seq\":0}");
+        }
         socket.send(Message::text("x".repeat(4097))).await.unwrap();
         let (_, close) = socket_messages(&mut socket).await;
         assert_eq!(close.map(|close| close.0), Some(1009));
@@ -520,7 +524,7 @@ fn clients_and_their_connections() {
         let (mut sender, _) = common::connect(web, true, None).await.unwrap();
         let request = |path: &str| http::Request::get(path).body(Full::new(Bytes::new())).unwrap();
         let streaming = sender.send_request(request("/stream")).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(past_idle).await;
         let polled = sender.send_request(request("/stream/poll?timeout=0")).await.unwrap();
         assert_eq!(polled.status(), 200);
         drop(streaming);
