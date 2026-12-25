@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use common::{Reply, address, send};
 use nodenative::config::parse_yaml;
-use nodenative::http::add_nodes;
+use nodenative::http::{HttpServer, add_nodes};
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Registry, SymbolId, element, message, symbol,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Registry, SymbolId, SymbolRef, element, message,
+    symbol,
 };
 
 #[message("trading.Order", version = 1)]
@@ -54,6 +55,21 @@ struct StockSym {
     currency: u64,
 }
 
+/// Names the symbol it hedges with
+#[message("test.Hedge", version = 1)]
+struct HedgeMsg {
+    with: SymbolRef<MainSymbol>,
+    qty: i64,
+}
+
+/// A symbol that names another
+#[symbol("test.Leg", version = 1)]
+struct LegSym {
+    #[parent]
+    h: MainSymbol,
+    of: SymbolRef<MainSymbol>,
+}
+
 /// A symbol type without fields: no JSON
 #[symbol("test.Bare", version = 1)]
 #[derive(PartialEq, Eq, Hash)]
@@ -91,6 +107,7 @@ fn registry() -> Registry {
     registry.add_message::<OrderMsg>().unwrap().add_message::<QuoteMsg>().unwrap();
     registry.add_message::<Flex<BookMsg>>().unwrap().add_node::<Recorder>("OrderRecorder").unwrap();
     registry.add_symbol::<Flex<StockSym>>().unwrap().add_symbol::<BareSym>().unwrap();
+    registry.add_message::<HedgeMsg>().unwrap().add_symbol::<LegSym>().unwrap();
     registry
 }
 
@@ -687,4 +704,61 @@ fn errors_of_symbols() {
         error(&config("{type: Symbols, symbols: main, operations: [info, create], maxList: 10}")),
         "no error"
     );
+}
+
+/// The SymbolRef fields of messages and symbols are the names of their symbols, both ways
+#[test]
+fn symbol_refs_as_text() {
+    let _serial = serial();
+    let mut engine = engine(
+        "
+tables:
+  - { name: stocks, rows: [{ name: AAPL }, { name: MSFT }] }
+symbols:
+  - { type: main, capacity: 8, table: stocks }
+  - { type: test.Leg, capacity: 8 }
+nodes:
+  - { type: LVC, name: latest, params: { symbols: main, messages: [Hedges] } }
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins:
+        - { type: MsgPublisher, path: /publish, symbols: main, messages: { Hedges: test.Hedge } }
+        - { type: Lvc, path: /latest, messages: [Hedges], symbols: main }
+        - { type: Symbols, path: /symbols, symbols: test.Leg, operations: [create, get] }
+  - type: HttpServer
+    name: stream
+    thread: stream
+    params:
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins: [{ type: MsgSubscriber, path: /stream, messages: [Hedges], symbols: main }]
+",
+        &[],
+    );
+    let web = address(&mut engine, 0);
+    let stream = engine.with_node("stream", |server: &HttpServer| server.addresses()[0]).unwrap();
+
+    expect(post(web, "/publish/Hedges/AAPL", r#"{"with": "MSFT", "qty": 5}"#), 200, r#"{"published":1}"#);
+    let latest = r#"{"symbol":"AAPL","version":1,"message":{"with":"MSFT","qty":5}}"#;
+    expect(get(web, "/latest/Hedges/AAPL"), 200, latest);
+    let mut reply = get(stream, "/stream/poll?after=0&timeout=1");
+    for _ in 0..50 {
+        if reply.body.contains("\"seq\":1,") {
+            break;
+        }
+        reply = get(stream, "/stream/poll?after=0&timeout=1");
+    }
+    let event = r#"{"seq":1,"message":"Hedges","symbol":"AAPL","data":{"with":"MSFT","qty":5}}"#;
+    assert_eq!(reply.body, format!("{{\"seq\":1,\"events\":[{event}]}}\n"));
+    let reply = post(web, "/publish/Hedges/AAPL", r#"{"with": "IBM", "qty": 6}"#);
+    expect(reply, 400, r#"{"error":"with: no symbol IBM in the table main"}"#);
+
+    let leg = r#"{"h": {"name": "L1"}, "of": "AAPL"}"#;
+    expect(post(web, "/symbols/test.Leg/symbols", leg), 200, r#"{"id":0,"created":true}"#);
+    assert_eq!(engine.symbol_table::<LegSym>().unwrap().at(SymbolId(0)).of.value, SymbolId(0));
+    let symbol = r#"{"id":0,"symbol":{"h":{"name":"L1"},"of":"AAPL"}}"#;
+    expect(get(web, "/symbols/test.Leg/symbols/L1"), 200, symbol);
+    engine.stop().unwrap();
 }

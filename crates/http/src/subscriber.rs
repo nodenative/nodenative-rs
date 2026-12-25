@@ -14,7 +14,7 @@ use http::{HeaderValue, StatusCode, header};
 use hyper::body::Frame;
 use nodenative_config::{Value, duration};
 use nodenative_core::text::{to_json, write_json_string};
-use nodenative_core::{MsgSymbols, SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, SymbolId, SymbolStore, SymbolTables};
 use nodenative_engine::{NodeResult, NodeRing, RingStart};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -46,7 +46,8 @@ const MAX_POLL_TIMEOUT: u64 = 60;
 ///   maxClientBuffer: 1048576         # optional: the bytes that may wait for a client, else it is disconnected
 /// ```
 ///
-/// Each message is `{"seq":12,"message":"Quotes","symbol":"AAPL","data":{...}}`, numbered from 1 at the start.
+/// Each message is `{"seq":12,"message":"Quotes","symbol":"AAPL","data":{...}}`, numbered from 1 at the start. A
+/// `SymbolRef` field of the data is the text of its symbol in the engine's tables.
 /// `GET {path}` streams a line of JSON per message, the first `{"seq":N}`, the number of the last message, which comes
 /// again as a heartbeat; with `Accept: text/event-stream`, Server-Sent Events; a WebSocket on the same path gets a
 /// text message per line. `GET {path}/poll?after=12&timeout=25` answers `{"seq":N,"events":[...]}` once there are
@@ -107,6 +108,7 @@ impl HttpPlugin for MsgSubscriber {
             started: RefCell::new(None),
             hub: hub.clone(),
             symbols: symbols.clone(),
+            tables: ctx.node().symbol_tables(),
             seq: Cell::new(0),
             batch: RefCell::default(),
         };
@@ -763,6 +765,8 @@ struct Reading {
     started: RefCell<Option<RingStart>>,
     hub: Arc<Hub>,
     symbols: Option<Arc<SymbolStore>>,
+    /// For the text of the symbols of SymbolRef fields
+    tables: Arc<dyn SymbolTables + Send + Sync>,
     /// The number of the last message
     seq: Cell<u64>,
     batch: RefCell<Vec<Event>>,
@@ -796,7 +800,7 @@ impl Reading {
                 }
             }
             json.push_str(",\"data\":");
-            json.push_str(&to_json(message.info, record));
+            json.push_str(&to_json(message.info, record, Some(&*self.tables)));
             json.push('}');
             batch.push(Event { seq, kind: frame.kind, symbol, json: json.into(), end: 0 });
         });

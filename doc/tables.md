@@ -142,7 +142,11 @@ assert_eq!(venues.at(xlon).lot_size, 1);
 
 `table:` in a symbol table of the config adds a symbol for each row, with `RowReader`: `name` gives the name of a
 `MainSymbol`. Two rows of one symbol, or more rows than the capacity, fail the start. Symbol types with arrays can't
-come from a table yet. In code, `add_symbols(&store, &table)` does the same.
+come from a table yet. In code, `add_symbols(&store, &table, tables)` does the same.
+
+A [`SymbolRef`](symbols.md#a-symbol-in-a-field-symbolref) column names a symbol of a table declared before it, by its
+text: an option names its underlying stock by name, from a table loaded after the stocks. A number is an ID, and a null
+cell is `SymbolId::UNDEFINED`.
 
 ## In code
 

@@ -11,7 +11,7 @@ use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::table::Table;
 use nodenative_core::{
     Dispatcher, Message, MsgSymbols, RawPublisher, RawRecord, RecordInfo, Symbol, SymbolId, SymbolStore,
-    SymbolTable,
+    SymbolTable, SymbolTables,
 };
 use parking_lot::{Mutex, RwLock};
 use tracing::error;
@@ -66,6 +66,13 @@ pub(crate) struct Name {
     pub capacities: Vec<u32>,
 }
 
+/// The tables of the engine, those added later too
+impl SymbolTables for Shared {
+    fn find(&self, symbol_type: &RecordInfo) -> Option<Arc<SymbolStore>> {
+        self.symbols.read().find(symbol_type)
+    }
+}
+
 impl Shared {
     pub(crate) fn new(registry: Registry) -> Self {
         Self {
@@ -110,20 +117,18 @@ impl Shared {
     /// The table of the symbols of a type: its own, or the only one derived from it
     pub(crate) fn store_of(&self, view: &RecordInfo) -> Result<Arc<SymbolStore>, EngineError> {
         let symbols = self.symbols.read();
-        let own = symbols.iter().find(|store| store.info().id == view.id);
+        if let Some(store) = symbols.find(view) {
+            return Ok(store);
+        }
         let mut derived = symbols.iter().filter(|store| store.info().level(view.id).is_some());
-        let store = match (own, derived.next(), derived.next()) {
-            (Some(store), ..) | (None, Some(store), None) => store,
-            (None, Some(first), Some(second)) => {
-                return Err(EngineError::ManyTables {
-                    parent: view.name,
-                    first: first.info().name,
-                    second: second.info().name,
-                });
-            }
-            (None, None, _) => return Err(EngineError::NoTable(view.name)),
-        };
-        Ok(store.clone())
+        match (derived.next(), derived.next()) {
+            (Some(first), Some(second)) => Err(EngineError::ManyTables {
+                parent: view.name,
+                first: first.info().name,
+                second: second.info().name,
+            }),
+            _ => Err(EngineError::NoTable(view.name)),
+        }
     }
 
     /// The capacity of the table of a symbol type, by its name

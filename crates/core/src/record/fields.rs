@@ -1,9 +1,10 @@
 use bytemuck::Pod;
 
-use crate::SymbolId;
+use crate::record::RecordInfo;
+use crate::symbol::{Symbol, SymbolId, SymbolRef};
 
 /// What a field holds, for the text forms of records
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub enum FieldType {
     /// A signed integer of 1, 2, 4 or 8 bytes
     Int,
@@ -19,6 +20,19 @@ pub enum FieldType {
     Duration,
     /// A struct declared with `#[element]`, `#[message]` or `#[symbol]`
     Record(&'static Fields),
+    /// A [`SymbolRef`]: the ID of a symbol of this type, 8 bytes. A function, so that a symbol can name its own table.
+    SymbolRef(fn() -> &'static RecordInfo),
+}
+
+impl PartialEq for FieldType {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Record(a), Self::Record(b)) => a == b,
+            // The types they name: two functions may give one type, and one function may have two addresses
+            (Self::SymbolRef(a), Self::SymbolRef(b)) => (a().id, a().version) == (b().id, b().version),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
 }
 
 /// One field of a record: a value, or an array of one dimension of them
@@ -43,8 +57,8 @@ pub struct Fields {
     pub fields: &'static [Field],
 }
 
-/// A type whose values have a text form: integers, `f32`, `f64`, [`SymbolId`], the structs of the record macros, and
-/// arrays of one dimension of them. Each field of a record has one, or a name that starts with `_`.
+/// A type whose values have a text form: integers, `f32`, `f64`, [`SymbolId`], [`SymbolRef`], the structs of the
+/// record macros, and arrays of one dimension of them. Each field of a record has one, or a name that starts with `_`.
 #[diagnostic::on_unimplemented(
     message = "a field of type `{Self}` has no text form",
     note = "use a number, a struct declared with #[element], or start the name of the field with _"
@@ -94,6 +108,14 @@ impl Field {
             _ => None,
         }
     }
+
+    /// The symbol type that a [`SymbolRef`](FieldType::SymbolRef) names, else `None`
+    pub fn symbol(&self) -> Option<&'static RecordInfo> {
+        match self.ty {
+            FieldType::SymbolRef(symbol_type) => Some(symbol_type()),
+            _ => None,
+        }
+    }
 }
 
 macro_rules! scalars {
@@ -107,6 +129,16 @@ macro_rules! scalars {
 scalars!(Int: i8, i16, i32, i64);
 scalars!(UInt: u8, u16, u32, u64, SymbolId);
 scalars!(Float: f32, f64);
+
+impl<T: Symbol + ?Sized + 'static> TextForm for SymbolRef<T> {
+    const FIELD: Field = Field {
+        name: "",
+        offset: 0,
+        size: 8,
+        count: 1,
+        ty: FieldType::SymbolRef(SymbolRef::<T>::symbol_type),
+    };
+}
 
 impl<T: TextForm, const N: usize> TextForm for [T; N] {
     const FIELD: Field = {

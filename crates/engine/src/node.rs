@@ -9,7 +9,7 @@ use nodenative_core::latency::{LatencyRecorder, latency_reporter};
 use nodenative_core::table::Table;
 use nodenative_core::{
     DispatchError, Dispatcher, Message, MsgSymbol, MsgSymbols, Publisher, RawPublisher, RawRecord,
-    RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable,
+    RecordInfo, Symbol, SymbolId, SymbolStore, SymbolTable, SymbolTables,
 };
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -488,6 +488,11 @@ impl<N: Node> NodeContext<'_, N> {
     /// go to another process
     pub fn symbol_store(&self, name: &str) -> NodeResult<Arc<SymbolStore>> {
         self.local.shared.symbol_store(name).map_err(Into::into)
+    }
+
+    /// The symbol tables of the engine, as [`Engine::symbol_tables`](crate::Engine::symbol_tables)
+    pub fn symbol_tables(&self) -> Arc<dyn SymbolTables + Send + Sync> {
+        self.local.shared.clone()
     }
 
     /// A table of reference data of the config, by its name. Any thread reads it: it doesn't change.

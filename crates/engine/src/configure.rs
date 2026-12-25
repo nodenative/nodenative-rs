@@ -140,7 +140,8 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
         let store = added.map_err(|e| at(Some(value), e))?;
         if let Some(name) = &entry.table {
             let table = engine.table(name).map_err(|e| at(value.get("table"), e))?;
-            add_symbols(&store, &table).map_err(|e| at(value.get("table"), e))?;
+            // Its SymbolRef fields name symbols of the tables before it, by their text
+            add_symbols(&store, &table, Some(&*engine.shared)).map_err(|e| at(value.get("table"), e))?;
         }
     }
     for value in section(config, "messages")? {

@@ -4,6 +4,7 @@ mod key;
 mod main_symbol;
 mod messages;
 mod store;
+mod symbol_ref;
 mod table;
 
 use std::fmt;
@@ -15,6 +16,7 @@ pub use key::SymbolKey;
 pub use main_symbol::{MainSymbol, NameTooLong};
 pub use messages::{MsgSymbol, MsgSymbols, NoSymbol};
 pub use store::{SymbolStore, TableFull};
+pub use symbol_ref::{SymbolRef, SymbolTables};
 pub use table::SymbolTable;
 
 use crate::record::{ArrayHeader, Flex, Record, RecordId, RecordInfo};

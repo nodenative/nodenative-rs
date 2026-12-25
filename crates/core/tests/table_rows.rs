@@ -98,7 +98,7 @@ fn rows_as_records() {
 
     let reader = RowReader::new(&table, RowMsg::INFO).unwrap();
     let mut record = vec![0x5A_u8; size_of::<RowMsg>() + 3];
-    reader.read(1, &mut record).unwrap();
+    reader.read(1, &mut record, None).unwrap();
     assert_eq!(record[..size_of::<RowMsg>()], [0; size_of::<RowMsg>()], "the struct is cleared first");
     assert_eq!(record[size_of::<RowMsg>()..], [0x5A; 3], "and only the struct");
 }
@@ -226,7 +226,7 @@ fn a_record_too_short() {
     let table = parse_csv("t", &format!("{}\n", COLUMNS.join(",")), b',', "t.csv").unwrap();
     let mut table = table;
     table.add_row();
-    RowReader::new(&table, RowMsg::INFO).unwrap().read(0, &mut [0; 8]).unwrap();
+    RowReader::new(&table, RowMsg::INFO).unwrap().read(0, &mut [0; 8], None).unwrap();
 }
 
 fn venues(csv: &str) -> Table {
@@ -236,18 +236,18 @@ fn venues(csv: &str) -> Table {
 #[test]
 fn symbols_from_a_table() {
     let store = SymbolStore::new(VenueSym::INFO, 4, &[]).unwrap();
-    assert_eq!(add_symbols(&store, &venues("name,lot\nXNAS,100\nXLON,1\n")).unwrap(), 2);
+    assert_eq!(add_symbols(&store, &venues("name,lot\nXNAS,100\nXLON,1\n"), None).unwrap(), 2);
     assert_eq!(store.len(), 2);
     let xlon = store.find_text("XLON").unwrap();
     let symbol: &VenueSym = bytemuck::from_bytes(&store.get(xlon).unwrap().bytes()[..size_of::<VenueSym>()]);
     assert_eq!(symbol.lot, 1);
-    assert_eq!(add_symbols(&store, &venues("name,lot\n")).unwrap(), 0);
+    assert_eq!(add_symbols(&store, &venues("name,lot\n"), None).unwrap(), 0);
 
     // Each case on a table with XNAS and XLON: the rows before an error stay
     let error = |csv: &str| {
         let store = SymbolStore::new(VenueSym::INFO, 4, &[]).unwrap();
-        add_symbols(&store, &venues("name,lot\nXNAS,100\nXLON,1\n")).unwrap();
-        add_symbols(&store, &venues(csv)).unwrap_err().to_string()
+        add_symbols(&store, &venues("name,lot\nXNAS,100\nXLON,1\n"), None).unwrap();
+        add_symbols(&store, &venues(csv), None).unwrap_err().to_string()
     };
     assert_eq!(error("name,lot\nXPAR,1\nXNAS,2\n"), "table venues, row 2: symbol XNAS is there already");
     assert_eq!(
@@ -260,7 +260,7 @@ fn symbols_from_a_table() {
     );
     // Nothing added then
     let store = SymbolStore::new(VenueSym::INFO, 2, &[]).unwrap();
-    add_symbols(&store, &venues("name,lot\nA,1\nB,1\nC,1\n")).unwrap_err();
+    add_symbols(&store, &venues("name,lot\nA,1\nB,1\nC,1\n"), None).unwrap_err();
     assert_eq!(store.len(), 0);
     assert_eq!(error("name\nA\n"), "table venues has no column lot for test.Venue");
     assert_eq!(error("name,lot\nA,x\n"), "table venues, row 1, column lot: x is not an unsigned integer");

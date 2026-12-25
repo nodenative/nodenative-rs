@@ -12,7 +12,7 @@ use futures_util::stream::FuturesOrdered;
 use http::StatusCode;
 use nodenative_config::Kind;
 use nodenative_core::text::{JsonRecords, to_json, write_json_string};
-use nodenative_core::{MsgSymbols, PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore, SymbolTables};
 use nodenative_engine::{NamedPublisher, NodeResult, RawLvcReader};
 use serde_json::value::RawValue;
 use tokio::sync::oneshot;
@@ -55,7 +55,8 @@ struct Job {
 /// `POST {path}/{message}`, or `{path}/{message}/{symbol}` with `symbols`: the body is the JSON of a message (its
 /// fields; those missing are 0), or an array of them. Every message is read before any is published. It answers 200
 /// `{"published":n}`; 400 for a body that isn't one, with the error; 404 for a name it doesn't publish, or an unknown
-/// symbol: it never adds one. The symbol is the name of a `MainSymbol` (`BRK%20B`), else the ID.
+/// symbol: it never adds one. The symbol is the name of a `MainSymbol` (`BRK%20B`), else the ID. A `SymbolRef` field is
+/// the text of a symbol of the engine's tables, its ID, or null.
 ///
 /// The messages are published on the node's thread: the threads of the server send it the requests, and the node's
 /// thread publishes them in the order they came. The nodes of other threads subscribe through a `Disruptor` node.
@@ -93,6 +94,7 @@ impl HttpPlugin for MsgPublisher {
         let (jobs, receiver) = mpsc::channel();
         let publishing = Publishing {
             names: publishers,
+            tables: ctx.node().symbol_tables(),
             jobs: receiver,
             started: OnceCell::new(),
             buffer: RefCell::default(),
@@ -263,6 +265,8 @@ impl MsgPublisher {
 /// What publishes on the node's thread
 struct Publishing {
     names: Vec<NamedPublisher>,
+    /// For the SymbolRef fields of the messages
+    tables: Arc<dyn SymbolTables + Send + Sync>,
     jobs: mpsc::Receiver<Job>,
     /// The version and capacities of each name, from the start
     started: OnceCell<Vec<(&'static RecordInfo, Vec<u32>, usize)>>,
@@ -305,7 +309,7 @@ impl Publishing {
         // Every message is read before any is published
         for (i, record) in bytes.chunks_exact_mut(*size).enumerate() {
             info.init_record(record, capacities);
-            records.read(i, info, record).map_err(|e| match records.is_array() {
+            records.read(i, info, record, Some(&*self.tables)).map_err(|e| match records.is_array() {
                 true => (StatusCode::BAD_REQUEST, format!("[{i}] {e}")),
                 false => (StatusCode::BAD_REQUEST, e.to_string()),
             })?;
@@ -335,9 +339,11 @@ impl Publishing {
 ///
 /// `GET {path}/{message}/{symbol}`: `{"symbol":"AAPL","version":12,"message":{...}}`, the latest message of the
 /// symbol, 404 if none. `GET {path}/{message}`: an array of them, of every symbol with a message. The symbol is the name
-/// of a `MainSymbol`, else the ID. Every thread of the server reads the LVC.
+/// of a `MainSymbol`, else the ID; so is a `SymbolRef` field. Every thread of the server reads the LVC.
 pub struct Lvc {
     store: Arc<SymbolStore>,
+    /// For the text of the symbols of SymbolRef fields
+    tables: Arc<dyn SymbolTables + Send + Sync>,
     readers: BTreeMap<String, RawLvcReader>,
 }
 
@@ -372,7 +378,7 @@ impl HttpPlugin for Lvc {
                 ctx.node().raw_lvc(&name, MsgSymbols::Table { store: store.clone(), or_none: false });
             readers.insert(name, reader);
         }
-        Ok(Self { store, readers })
+        Ok(Self { store, tables: ctx.node().symbol_tables(), readers })
     }
 
     fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
@@ -448,7 +454,7 @@ impl Lvc {
         out.push_str("{\"symbol\":");
         write_json_string(out, &self.store.text(symbol));
         let _ = write!(out, ",\"version\":{version},\"message\":");
-        out.push_str(&to_json(reader.info(), record.bytes()));
+        out.push_str(&to_json(reader.info(), record.bytes(), Some(&*self.tables)));
         out.push('}');
         true
     }
