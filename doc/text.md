@@ -33,6 +33,7 @@ whose name starts with `_`: padding. `RecordInfo::fields` has them, and `ArrayIn
 | Field | Text | Example |
 |---|---|---|
 | `i8` to `i64`, `u8` to `u64`, `SymbolId` | the number | `-70` |
+| `SymbolRef<T>` ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) | the text of its symbol with the tables of an engine, else its ID; `null`, an empty cell or `undefined` for none | `"AAPL"`, `3` |
 | `f32`, `f64` | the shortest text that reads back as the number; `nan`, `inf`, `-inf` | `0.1`, `1e+21` |
 | `#[text]` on a `[u8; N]` | UTF-8 up to its first 0, in quotes | `"AAPL"` |
 | `#[timestamp]` on an `i64` of nanoseconds since 1970 | ISO 8601 in UTC, with the decimals it needs | `2025-12-20T10:00:00.5Z` |
@@ -116,7 +117,8 @@ or `name: a text of 9 bytes, at most 8`.
 ## Without the type
 
 A node that sees records of any type, as `RawRecord`, has their `RecordInfo`: the functions of `nodenative::text` take
-it with the bytes. `format_duration`, `parse_duration`, `format_timestamp` and `parse_timestamp` are there too.
+it with the bytes, and the symbol tables for the `SymbolRef` fields: `Some(&*ctx.symbol_tables())`, or `None` for IDs.
+`format_duration`, `parse_duration`, `format_timestamp` and `parse_timestamp` are there too.
 
 ```rust
 use nodenative::{Record, message, text};
@@ -126,7 +128,7 @@ struct TradeMsg { price: i64, qty: u64 }
 
 let trade = TradeMsg { price: 101, qty: 3 };
 let (info, bytes) = (TradeMsg::INFO, trade.raw().bytes());
-assert_eq!(text::pretty(info, bytes), "md.Trade{price: 101, qty: 3}");
+assert_eq!(text::pretty(info, bytes, None), "md.Trade{price: 101, qty: 3}");
 assert_eq!(text::format_duration(90_000_000_000), "1.5m");
 assert_eq!(text::parse_timestamp("1970-01-02"), Ok(86_400_000_000_000));
 ```
@@ -146,9 +148,9 @@ let info = TradeMsg::INFO;
 let mut buffer = vec![0u64; info.required_size(&[]).unwrap() / 8];
 let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
 info.init_record(bytes, &[]);
-records.read(0, info, bytes)?;
-assert_eq!(text::to_json(info, bytes), r#"{"price":101,"qty":0}"#);
-assert_eq!(records.read(1, info, bytes).unwrap_err().to_string(), "qty: 1.5 is not an unsigned integer");
+records.read(0, info, bytes, None)?;
+assert_eq!(text::to_json(info, bytes, None), r#"{"price":101,"qty":0}"#);
+assert_eq!(records.read(1, info, bytes, None).unwrap_err().to_string(), "qty: 1.5 is not an unsigned integer");
 # Ok::<(), nodenative::text::TextError>(())
 ```
 

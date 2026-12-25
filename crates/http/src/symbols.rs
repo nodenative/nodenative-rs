@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use http::StatusCode;
 use nodenative_core::text::{JsonRecords, symbol_name, to_json, write_json_string};
-use nodenative_core::{RecordInfo, SymbolId, SymbolStore};
+use nodenative_core::{RecordInfo, SymbolId, SymbolStore, SymbolTables};
 use nodenative_engine::NodeResult;
 
 use crate::json::{entry, error, one_or_many, path_value, query_value, symbol_store};
@@ -50,10 +50,12 @@ const OPERATIONS: [(&str, Operation); 5] = [
 /// | find | `POST {path}/{type}/find` with the JSON of a symbol, or an array | `{"id"}`, 404 for none; for an array, `{"id": null}` for one that is not there |
 /// | create | `POST {path}/{type}/symbols` with the JSON of a symbol, or an array | `{"id", "created"}` for each, added if there is none, its arrays up to the capacities of the table, the levels of the fields it names filled; 507 when the table has no room for all: then none is added |
 ///
-/// A name is that of a `MainSymbol`, else the ID. The tables are read and written from any thread: every thread of
-/// the server answers.
+/// A name is that of a `MainSymbol`, else the ID; so is a `SymbolRef` field, which names a symbol of the engine's
+/// tables. The tables are read and written from any thread: every thread of the server answers.
 pub struct Symbols {
     types: Vec<Type>,
+    /// For the text of the symbols of SymbolRef fields
+    tables: Arc<dyn SymbolTables + Send + Sync>,
     operations: u32,
     max_list: u64,
 }
@@ -115,7 +117,7 @@ impl HttpPlugin for Symbols {
             },
             None => 1000,
         };
-        Ok(Self { types, operations, max_list })
+        Ok(Self { types, tables: ctx.node().symbol_tables(), operations, max_list })
     }
 
     fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
@@ -163,25 +165,25 @@ impl HttpPlugin for Symbols {
             add(routes, &self, false, "/:type/symbols", Self::list)?;
         }
         if self.has(Operation::Get) {
-            add(routes, &self, false, "/:type/symbols/:symbol", |_, request, table| {
+            add(routes, &self, false, "/:type/symbols/:symbol", |plugin, request, table| {
                 let text = path_value(request, "symbol");
-                send_symbol(table, table.store.find_text(&text), &text)
+                send_symbol(table, table.store.find_text(&text), &text, &*plugin.tables)
             })?;
-            add(routes, &self, false, "/:type/ids/:id", |_, request, table| {
+            add(routes, &self, false, "/:type/ids/:id", |plugin, request, table| {
                 let text = path_value(request, "id");
                 let digits = !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
                 let id = text.parse().ok().filter(|_| digits).map(SymbolId);
-                send_symbol(table, id, &text)
+                send_symbol(table, id, &text, &*plugin.tables)
             })?;
         }
         if self.has(Operation::Find) {
-            add(routes, &self, true, "/:type/find", |_, request, table| {
-                find_or_create(request, table, false)
+            add(routes, &self, true, "/:type/find", |plugin, request, table| {
+                find_or_create(request, table, false, &*plugin.tables)
             })?;
         }
         if self.has(Operation::Create) {
-            add(routes, &self, true, "/:type/symbols", |_, request, table| {
-                find_or_create(request, table, true)
+            add(routes, &self, true, "/:type/symbols", |plugin, request, table| {
+                find_or_create(request, table, true, &*plugin.tables)
             })?;
         }
         Ok(())
@@ -218,7 +220,7 @@ impl Symbols {
         let mut body = format!("{{\"size\":{size},\"symbols\":[");
         for id in begin..end {
             body.push_str(if id == begin { "" } else { "," });
-            append_symbol(&mut body, store, SymbolId(id));
+            append_symbol(&mut body, store, SymbolId(id), &*self.tables);
         }
         body.push(']');
         if end < size {
@@ -256,18 +258,18 @@ fn append_info(out: &mut String, table: &Type) {
 }
 
 /// `{"id", "symbol"}`
-fn append_symbol(out: &mut String, store: &SymbolStore, id: SymbolId) {
+fn append_symbol(out: &mut String, store: &SymbolStore, id: SymbolId, tables: &dyn SymbolTables) {
     let symbol = store.get(id).expect("a symbol below the size");
     let _ = write!(out, "{{\"id\":{},\"symbol\":", id.0);
-    out.push_str(&to_json(store.info(), symbol.bytes()));
+    out.push_str(&to_json(store.info(), symbol.bytes(), Some(tables)));
     out.push('}');
 }
 
-fn send_symbol(table: &Type, id: Option<SymbolId>, text: &str) -> Response {
+fn send_symbol(table: &Type, id: Option<SymbolId>, text: &str, tables: &dyn SymbolTables) -> Response {
     match id.filter(|id| id.0 < table.store.len()) {
         Some(id) => {
             let mut body = String::new();
-            append_symbol(&mut body, &table.store, id);
+            append_symbol(&mut body, &table.store, id, tables);
             body.push('\n');
             json(StatusCode::OK, body)
         }
@@ -284,8 +286,9 @@ fn level_end(info: &RecordInfo, bytes: u32) -> u32 {
         .unwrap_or(info.size)
 }
 
-/// The IDs of the symbols of the body, those missing added with `create`
-fn find_or_create(request: &Request, table: &Type, create: bool) -> Response {
+/// The IDs of the symbols of the body, those missing added with `create`. A `SymbolRef` field names a symbol of
+/// `tables`.
+fn find_or_create(request: &Request, table: &Type, create: bool, tables: &dyn SymbolTables) -> Response {
     let store = &table.store;
     let info = store.info();
     let records = match std::str::from_utf8(request.body()).ok().map(JsonRecords::parse) {
@@ -302,7 +305,7 @@ fn find_or_create(request: &Request, table: &Type, create: bool) -> Response {
     let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
     for (i, symbol) in bytes.chunks_exact_mut(size).enumerate() {
         info.init_record(symbol, store.max_dims());
-        if let Err(why) = records.read(i, info, symbol) {
+        if let Err(why) = records.read(i, info, symbol, Some(tables)) {
             let message = if records.is_array() { format!("[{i}] {why}") } else { why.to_string() };
             return error(StatusCode::BAD_REQUEST, &message);
         }

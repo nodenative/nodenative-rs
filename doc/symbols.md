@@ -95,6 +95,58 @@ assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150));
   symbol: a table whose nodes all add at one level pays nothing. A key longer than the identity compares its other
   fields with the symbol's. `find()` fills and compares nothing.
 
+## A symbol in a field: SymbolRef
+
+A message can name a symbol of another table without carrying its fields: an order names the parameters it was sent
+with, kept once in their own table.
+
+```rust
+use std::sync::Arc;
+use nodenative::{MainSymbol, Record, SymbolRef, SymbolStore, SymbolTable, message, symbol, text};
+
+#[symbol("risk.Flow", version = 1)]
+struct RiskFlowSym {
+    #[parent]
+    h: MainSymbol,
+    max_qty: i64,
+}
+
+#[message("trading.OrderRequest", version = 1)]
+struct OrderRequestMsg {
+    order_id: u64,
+    risk_flow: SymbolRef<RiskFlowSym>,
+}
+
+let flows = SymbolTable::<RiskFlowSym>::new(Arc::new(SymbolStore::new(RiskFlowSym::INFO, 16, &[])?))?;
+let slow = flows.get_index(&RiskFlowSym { h: MainSymbol::new("slow")?, max_qty: 100 })?;
+let request = OrderRequestMsg { order_id: 7, risk_flow: SymbolRef::new(slow) };
+assert_eq!(flows.get(request.risk_flow.value).map(|flow| flow.max_qty), Some(100)); // None for UNDEFINED
+
+assert_eq!(request.to_json(), r#"{"order_id":7,"risk_flow":0}"#);
+// The tables of an engine: engine.symbol_tables(), or ctx.symbol_tables() in a node
+let tables = vec![flows.store().clone()];
+let json = text::to_json(OrderRequestMsg::INFO, request.raw().bytes(), Some(&tables));
+assert_eq!(json, r#"{"order_id":7,"risk_flow":"slow"}"#);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- `SymbolRef<T>` is 8 bytes: the ID of the symbol, in `value`. It is made from a `SymbolId` (`SymbolRef::new(id)`),
+  and compared with another of its type. `SymbolId::UNDEFINED` by default; a record made from bytes has their value,
+  as its other fields: 0 in a field that an older version of the message doesn't have, or in a zeroed record. A symbol
+  can name its own table.
+- The symbol is in the table of `T`, or in the only table of a type derived from `T`, as for `symbol_table::<T>()`.
+  Its fields are filled once ([filling the levels](#filling-the-levels)): other parameters are another symbol, and the
+  messages sent before keep naming the first one.
+- In the text forms ([text](text.md#fields): JSON, CSV, pretty print) it is the text of the symbol, its name (or its ID,
+  in a table told apart by another type than `MainSymbol`), when they have the tables of the engine. The HTTP plugins,
+  the MsgPrinter and the symbols of the config's tables pass them. Read back, a name is looked up, never added; a
+  number is an ID. Without the tables, `to_json()` and the others write the ID. `SymbolId::UNDEFINED` is `null` in
+  JSON, an empty cell in a CSV, `undefined` in a pretty print.
+- A table of the config names the symbols of the tables before it by their text
+  ([tables](tables.md#symbols-from-a-table)): options name their underlying stock, from a table loaded after the
+  stocks.
+- An ID is one of its process: the network nodes copy a `SymbolRef` as it is, for now.
+
 ## Symbols from other processes
 
 An ID is an index in the table of one process. Between processes, a symbol goes with its record, and the other process
@@ -124,5 +176,8 @@ Any thread can use a table, and it is allocated once.
 
 | C++ | Rust | Why |
 |---|---|---|
+| `RiskFlowSym::Ref`, which `NN_FIELDS` declares | `SymbolRef<RiskFlowSym>` | Rust has no associated types in an inherent `impl` yet |
+| The text forms take `const SymbolTables *tables = nullptr` | They take `tables: Option<&dyn SymbolTables>`; the methods of `Record` (`to_json()`...) write IDs | Rust has no default arguments |
+| `SymbolTables::find` gives a pointer to the table | It gives an `Arc<SymbolStore>` | The engine's tables are behind a lock, and nodes keep them on their threads |
 | A fill writes the fields of a level in place: `at(id)` gives a reference to fields that may change, read them once `filled(id)` is true | A fill writes a new version of the symbol: a reference keeps the values it had, a later `at(id)` has the new ones | Rust allows no reference to bytes that another thread writes. A version costs a slot, once per symbol and level filled after its add; `get()` loads a pointer more |
 | A key with other values for filled fields keeps the first ones without a word ([nodenative#65](https://github.com/nodenative/nodenative/issues/65)) | It keeps them, and logs a warning, once per symbol and level | Two nodes that disagree on a symbol learn it |

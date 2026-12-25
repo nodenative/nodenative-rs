@@ -83,7 +83,7 @@ fn pretty() {
     let order = OrderMsg { order_id: 7, price: -70, qty: 3, _pad0: 0 };
     assert_eq!(order.pretty(), "trading.Order{order_id: 7, price: -70, qty: 3}");
     assert_eq!(
-        text::pretty(<OrderMsg as Record>::INFO, order.raw().bytes()),
+        text::pretty(<OrderMsg as Record>::INFO, order.raw().bytes(), None),
         order.pretty(),
         "from the info alone"
     );
@@ -418,14 +418,17 @@ fn json_records() {
     let mut order = [0u64; 3];
     let one = text::JsonRecords::parse(r#"{"order_id": 7, "qty": 3}"#).unwrap();
     assert_eq!((one.len(), one.is_array(), one.is_empty()), (1, false, false));
-    one.read(0, info, bytemuck::cast_slice_mut(&mut order)).unwrap();
-    assert_eq!(text::to_json(info, bytemuck::cast_slice(&order)), r#"{"order_id":7,"price":0,"qty":3}"#);
+    one.read(0, info, bytemuck::cast_slice_mut(&mut order), None).unwrap();
+    assert_eq!(
+        text::to_json(info, bytemuck::cast_slice(&order), None),
+        r#"{"order_id":7,"price":0,"qty":3}"#
+    );
 
     let two = text::JsonRecords::parse(r#" [{"price": 1}, {"qty": 2}] "#).unwrap();
     assert_eq!((two.len(), two.is_array()), (2, true));
-    two.read(1, info, bytemuck::cast_slice_mut(&mut order)).unwrap();
+    two.read(1, info, bytemuck::cast_slice_mut(&mut order), None).unwrap();
     assert_eq!(
-        text::to_json(info, bytemuck::cast_slice(&order)),
+        text::to_json(info, bytemuck::cast_slice(&order), None),
         r#"{"order_id":0,"price":0,"qty":2}"#,
         "cleared"
     );
@@ -438,9 +441,9 @@ fn json_records() {
     assert_eq!(refused("[{}, [], {}]"), "[1]: an array is not an object");
     assert_eq!(refused("[{}"), "wrong JSON at 3: expected , or ]");
     let wrong = text::JsonRecords::parse(r#"[{"qty": 1}, {"qty": 1.5}]"#).unwrap();
-    wrong.read(0, info, bytemuck::cast_slice_mut(&mut order)).unwrap();
+    wrong.read(0, info, bytemuck::cast_slice_mut(&mut order), None).unwrap();
     assert_eq!(
-        error(wrong.read(1, info, bytemuck::cast_slice_mut(&mut order))),
+        error(wrong.read(1, info, bytemuck::cast_slice_mut(&mut order), None)),
         "qty: 1.5 is not an unsigned integer"
     );
 }
@@ -448,7 +451,7 @@ fn json_records() {
 #[test]
 #[should_panic(expected = "8 bytes are not a record trading.Order version 1 (24 bytes)")]
 fn json_records_into_too_few_bytes() {
-    let _ = text::JsonRecords::parse("{}").unwrap().read(0, <OrderMsg as Record>::INFO, &mut [0; 8]);
+    let _ = text::JsonRecords::parse("{}").unwrap().read(0, <OrderMsg as Record>::INFO, &mut [0; 8], None);
 }
 
 #[test]
@@ -461,5 +464,5 @@ fn json_strings() {
 #[test]
 #[should_panic(expected = "8 bytes are not a record test.AllTypes version 1 (128 bytes)")]
 fn too_few_bytes() {
-    let _ = text::to_json(<AllTypes as Record>::INFO, &[0; 8]);
+    let _ = text::to_json(<AllTypes as Record>::INFO, &[0; 8], None);
 }

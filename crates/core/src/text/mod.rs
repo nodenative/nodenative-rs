@@ -9,8 +9,8 @@ mod time;
 
 use std::fmt::{self, Write};
 
-use crate::record::{Dim, Field, FieldType, Record, RecordInfo};
-use crate::symbol::MainSymbol;
+use crate::record::{Dim, Field, FieldType, Fields, Record, RecordInfo};
+use crate::symbol::{MainSymbol, SymbolId, SymbolTables};
 use json::{Number, Value};
 pub use time::{format_duration, format_timestamp, parse_duration, parse_timestamp};
 
@@ -54,6 +54,15 @@ impl Style {
     fn separator(self) -> &'static str {
         if self == Self::Pretty { ", " } else { "," }
     }
+}
+
+/// How values are written: the style, and the tables that give the text of the symbols of [`SymbolRef`] fields
+///
+/// [`SymbolRef`]: crate::SymbolRef
+#[derive(Clone, Copy)]
+struct Form<'t> {
+    style: Style,
+    tables: Option<&'t dyn SymbolTables>,
 }
 
 // Values in memory: little endian, `size` bytes at `at`
@@ -142,6 +151,60 @@ pub(crate) fn store_nanos(record: &mut [u8], at: usize, nanos: i64) {
     record[at..at + 8].copy_from_slice(&nanos.to_le_bytes());
 }
 
+/// The ID of a symbol in a [`SymbolRef`](crate::SymbolRef) field
+pub(crate) fn store_symbol_ref(record: &mut [u8], at: usize, id: SymbolId) {
+    record[at..at + 8].copy_from_slice(&id.0.to_le_bytes());
+}
+
+/// A symbol by its ID: in its table, if there are tables
+fn store_symbol_id(
+    symbol_type: fn() -> &'static RecordInfo,
+    record: &mut [u8],
+    at: usize,
+    id: u64,
+    path: &str,
+    tables: Option<&dyn SymbolTables>,
+) -> Result<(), TextError> {
+    if let Some(store) = tables.and_then(|tables| tables.find(symbol_type()))
+        && id >= store.len()
+    {
+        return fail(path, format!("no symbol {id} in the table {}", store.info().name));
+    }
+    store_symbol_ref(record, at, SymbolId(id));
+    Ok(())
+}
+
+/// A symbol by its text in its table ([`SymbolStore::find_text`](crate::SymbolStore::find_text)), else by its ID;
+/// [`SymbolId::UNDEFINED`] for an empty text
+fn parse_symbol_ref(
+    text: &str,
+    symbol_type: fn() -> &'static RecordInfo,
+    record: &mut [u8],
+    at: usize,
+    path: &str,
+    tables: Option<&dyn SymbolTables>,
+) -> Result<(), TextError> {
+    let id = match tables.and_then(|tables| tables.find(symbol_type())) {
+        _ if text.is_empty() => SymbolId::UNDEFINED,
+        Some(store) => match store.find_text(text) {
+            Some(id) => id,
+            None => return fail(path, format!("no symbol {text} in the table {}", store.info().name)),
+        },
+        None => match parse_integer(text) {
+            Some(id) => SymbolId(id),
+            None => {
+                let name = symbol_type().name;
+                return fail(
+                    path,
+                    format!("{text} is not the ID of a symbol {name}, and there is no table for its text"),
+                );
+            }
+        },
+    };
+    store_symbol_ref(record, at, id);
+    Ok(())
+}
+
 /// Array `k` of a record, checked: its elements, `count` of them, are in the record and at least as large as those
 /// of `info`. Panics if not, as [`Flex::array`](crate::Flex::array).
 fn dim_of(info: &RecordInfo, record: &[u8], k: usize, count: impl Fn(&Dim) -> u32) -> Dim {
@@ -223,7 +286,8 @@ fn write_words(out: &mut String, text: &str, style: Style, quote_pretty: bool) {
 }
 
 /// One value of a field that is not a record, at `at`
-fn write_scalar(out: &mut String, field: &Field, record: &[u8], at: usize, style: Style) {
+fn write_scalar(out: &mut String, field: &Field, record: &[u8], at: usize, form: Form<'_>) {
+    let style = form.style;
     match field.ty {
         FieldType::Int => {
             let _ = write!(out, "{}", load_int(record, at, field.size));
@@ -248,7 +312,29 @@ fn write_scalar(out: &mut String, field: &Field, record: &[u8], at: usize, style
             write_words(out, &format_timestamp(load_int(record, at, 8)), style, false);
         }
         FieldType::Duration => write_words(out, &format_duration(load_int(record, at, 8)), style, false),
+        FieldType::SymbolRef(symbol_type) => {
+            write_symbol_ref(out, symbol_type, load_uint(record, at, 8), form)
+        }
         FieldType::Record(_) => unreachable!("not a scalar"),
+    }
+}
+
+/// A [`SymbolRef`](crate::SymbolRef): null for [`SymbolId::UNDEFINED`], the text of its symbol
+/// ([`SymbolStore::text`](crate::SymbolStore::text)) with its table, else its ID
+fn write_symbol_ref(out: &mut String, symbol_type: fn() -> &'static RecordInfo, id: u64, form: Form<'_>) {
+    if id == SymbolId::UNDEFINED.0 {
+        out.push_str(match form.style {
+            Style::Json => "null",
+            Style::Pretty => "undefined",
+            Style::Csv => "",
+        });
+        return;
+    }
+    match form.tables.and_then(|tables| tables.find(symbol_type())) {
+        Some(store) if id < store.len() => write_words(out, &store.text(SymbolId(id)), form.style, true),
+        _ => {
+            let _ = write!(out, "{id}");
+        }
     }
 }
 
@@ -266,15 +352,15 @@ fn write_key(out: &mut String, name: &str, style: Style, first: bool) {
 }
 
 /// The elements of array `k` of a record
-fn write_elements(out: &mut String, info: &RecordInfo, k: usize, record: &[u8], style: Style) {
+fn write_elements(out: &mut String, info: &RecordInfo, k: usize, record: &[u8], form: Form<'_>) {
     let dim = dim_of(info, record, k, |dim| dim.count);
     out.push('[');
     for i in 0..dim.count as usize {
         if i != 0 {
-            out.push_str(style.separator());
+            out.push_str(form.style.separator());
         }
         let at = dim.offset as usize + i * dim.elem_size as usize;
-        write_object(out, info.arrays[k].fields.fields, record, at, style, None);
+        write_object(out, info.arrays[k].fields.fields, record, at, form, None);
     }
     out.push(']');
 }
@@ -285,9 +371,10 @@ fn write_object(
     fields: &[Field],
     record: &[u8],
     base: usize,
-    style: Style,
+    form: Form<'_>,
     with_arrays: Option<&RecordInfo>,
 ) {
+    let style = form.style;
     out.push('{');
     let mut first = true;
     for field in fields {
@@ -295,8 +382,8 @@ fn write_object(
         first = false;
         let at = base + field.offset as usize;
         let value = |out: &mut String, at| match field.ty {
-            FieldType::Record(inner) => write_object(out, inner.fields, record, at, style, None),
-            _ => write_scalar(out, field, record, at, style),
+            FieldType::Record(inner) => write_object(out, inner.fields, record, at, form, None),
+            _ => write_scalar(out, field, record, at, form),
         };
         if field.count == 1 {
             value(out, at);
@@ -314,17 +401,18 @@ fn write_object(
     for (k, array) in with_arrays.map_or(&[][..], |info| info.arrays).iter().enumerate() {
         write_key(out, array.name, style, first);
         first = false;
-        write_elements(out, with_arrays.expect("arrays"), k, record, style);
+        write_elements(out, with_arrays.expect("arrays"), k, record, form);
     }
     out.push('}');
 }
 
 /// Field names and values: `trading.Order{order_id: 7, price: 70, qty: 7}`. Texts are quoted, times and durations
-/// are not. Panics for bytes that are not a record of `info`.
-pub fn pretty(info: &RecordInfo, record: &[u8]) -> String {
+/// are not. A [`SymbolRef`](crate::SymbolRef) is the text of its symbol with `tables`, else its ID; `undefined` for
+/// none. Panics for bytes that are not a record of `info`.
+pub fn pretty(info: &RecordInfo, record: &[u8], tables: Option<&dyn SymbolTables>) -> String {
     check_size(info, record);
     let mut out = info.name.to_string();
-    write_object(&mut out, info.fields, record, 0, Style::Pretty, Some(info));
+    write_object(&mut out, info.fields, record, 0, Form { style: Style::Pretty, tables }, Some(info));
     out
 }
 
@@ -336,14 +424,15 @@ pub fn symbol_name(info: &RecordInfo, symbol: &[u8]) -> String {
         let main: MainSymbol = bytemuck::pod_read_unaligned(&symbol[..size_of::<MainSymbol>()]);
         return main.name().into_owned();
     }
-    to_json(info, symbol)
+    to_json(info, symbol, None)
 }
 
-/// `{"order_id":7,"price":70,"qty":7}`. Panics for bytes that are not a record of `info`.
-pub fn to_json(info: &RecordInfo, record: &[u8]) -> String {
+/// `{"order_id":7,"price":70,"qty":7}`. A [`SymbolRef`](crate::SymbolRef) is the text of its symbol with `tables`,
+/// else its ID; `null` for none. Panics for bytes that are not a record of `info`.
+pub fn to_json(info: &RecordInfo, record: &[u8], tables: Option<&dyn SymbolTables>) -> String {
     check_size(info, record);
     let mut out = String::new();
-    write_object(&mut out, info.fields, record, 0, Style::Json, Some(info));
+    write_object(&mut out, info.fields, record, 0, Form { style: Style::Json, tables }, Some(info));
     out
 }
 
@@ -400,8 +489,9 @@ pub fn csv_header(info: &RecordInfo) -> String {
 }
 
 /// A line of CSV, without its line break: `7,70,7`. An array of the record is a cell with a JSON array of its
-/// elements. Panics for bytes that are not a record of `info`.
-pub fn to_csv(info: &RecordInfo, record: &[u8]) -> String {
+/// elements. A [`SymbolRef`](crate::SymbolRef) is the text of its symbol with `tables`, else its ID; an empty cell for
+/// none. Panics for bytes that are not a record of `info`.
+pub fn to_csv(info: &RecordInfo, record: &[u8], tables: Option<&dyn SymbolTables>) -> String {
     check_size(info, record);
     let mut out = String::new();
     let mut cell = String::new();
@@ -415,12 +505,12 @@ pub fn to_csv(info: &RecordInfo, record: &[u8]) -> String {
     };
     for_each_column(info.fields, "", 0, &mut |_, field, at| {
         cell.clear();
-        write_scalar(&mut cell, field, record, at, Style::Csv);
+        write_scalar(&mut cell, field, record, at, Form { style: Style::Csv, tables });
         next(&mut out, &cell);
     });
     for k in 0..info.arrays.len() {
         cell.clear();
-        write_elements(&mut cell, info, k, record, Style::Json);
+        write_elements(&mut cell, info, k, record, Form { style: Style::Json, tables });
         next(&mut out, &cell);
     }
     out
@@ -485,13 +575,15 @@ fn parse_integer<T: std::str::FromStr + Default>(text: &str) -> Option<T> {
     }
 }
 
-/// A value from its text, in a CSV cell. An empty text is 0.
+/// A value from its text, in a CSV cell. An empty text is 0, or [`SymbolId::UNDEFINED`] for a
+/// [`SymbolRef`](crate::SymbolRef).
 pub(crate) fn parse_scalar(
     text: &str,
     field: &Field,
     record: &mut [u8],
     at: usize,
     path: &str,
+    tables: Option<&dyn SymbolTables>,
 ) -> Result<(), TextError> {
     match field.ty {
         FieldType::Int => {
@@ -520,6 +612,7 @@ pub(crate) fn parse_scalar(
             store_nanos(record, at, nanos.or_else(|why| fail(path, why))?);
             Ok(())
         }
+        FieldType::SymbolRef(symbol_type) => parse_symbol_ref(text, symbol_type, record, at, path, tables),
         FieldType::Record(_) => unreachable!("not a scalar"),
     }
 }
@@ -531,6 +624,7 @@ fn read_value(
     record: &mut [u8],
     at: usize,
     path: &str,
+    tables: Option<&dyn SymbolTables>,
 ) -> Result<(), TextError> {
     let wrong = |expected: &str| fail(path, format!("{} is not {expected}", json.describe()));
     let number = match json {
@@ -553,7 +647,7 @@ fn read_value(
                 Ok(())
             }
             (None, Value::Text(text)) if matches!(&**text, "nan" | "inf" | "-inf") => {
-                parse_scalar(text, field, record, at, path)
+                parse_scalar(text, field, record, at, path, tables)
             }
             _ => wrong("a number"),
         },
@@ -566,12 +660,26 @@ fn read_value(
                 store_nanos(record, at, nanos);
                 Ok(())
             }
-            (None, Value::Text(text)) => parse_scalar(text, field, record, at, path),
+            (None, Value::Text(text)) => parse_scalar(text, field, record, at, path, tables),
             _ if field.ty == FieldType::Timestamp => wrong("a time"),
             _ => wrong("a duration"),
         },
+        FieldType::SymbolRef(symbol_type) => match (number, json) {
+            (_, Value::Null) => {
+                store_symbol_ref(record, at, SymbolId::UNDEFINED);
+                Ok(())
+            }
+            (Some(Number::Int(id)), _) if id >= 0 => {
+                store_symbol_id(symbol_type, record, at, id as u64, path, tables)
+            }
+            (Some(Number::UInt(id)), _) => store_symbol_id(symbol_type, record, at, id, path, tables),
+            (None, Value::Text(text)) if !text.is_empty() => {
+                parse_symbol_ref(text, symbol_type, record, at, path, tables)
+            }
+            _ => wrong("a symbol: its text, its ID or null"),
+        },
         FieldType::Record(inner) => match json {
-            Value::Object(members) => read_object(members, inner.name, inner.fields, record, at, path, None),
+            Value::Object(members) => read_object(members, inner, record, at, path, None, tables),
             _ => wrong("an object"),
         },
     }
@@ -584,6 +692,7 @@ fn read_elements(
     k: usize,
     record: &mut [u8],
     path: &str,
+    tables: Option<&dyn SymbolTables>,
 ) -> Result<(), TextError> {
     let Value::Array(values) = json else {
         return fail(path, format!("{} is not an array", json.describe()));
@@ -600,7 +709,7 @@ fn read_elements(
         let Value::Object(members) = value else {
             return fail(&path, format!("{} is not an object", value.describe()));
         };
-        read_object(members, elements.name, elements.fields, record, at, &path, None)?;
+        read_object(members, elements, record, at, &path, None, tables)?;
         // The count grows with each element read: a record with an error has those before it
         set_count(info, record, k, i as u32 + 1);
     }
@@ -615,19 +724,19 @@ fn set_count(info: &RecordInfo, record: &mut [u8], k: usize, count: u32) {
 /// The members of a JSON object into the struct at `base`, and the arrays of `with_arrays`
 fn read_object(
     members: &[(std::borrow::Cow<'_, str>, Value<'_>)],
-    name: &str,
-    fields: &[Field],
+    of: &Fields,
     record: &mut [u8],
     base: usize,
     path: &str,
     with_arrays: Option<&RecordInfo>,
+    tables: Option<&dyn SymbolTables>,
 ) -> Result<(), TextError> {
     for (key, value) in members {
         let path = join(path, key);
-        if let Some(field) = fields.iter().find(|field| field.name == key) {
+        if let Some(field) = of.fields.iter().find(|field| field.name == key) {
             let at = base + field.offset as usize;
             if field.count == 1 {
-                read_value(value, field, record, at, &path)?;
+                read_value(value, field, record, at, &path, tables)?;
                 continue;
             }
             let Value::Array(values) = value else {
@@ -637,14 +746,21 @@ fn read_object(
                 return fail(&path, format!("{} values, at most {}", values.len(), field.count));
             }
             for (i, value) in values.iter().enumerate() {
-                read_value(value, field, record, at + i * field.size as usize, &format!("{path}[{i}]"))?;
+                read_value(
+                    value,
+                    field,
+                    record,
+                    at + i * field.size as usize,
+                    &format!("{path}[{i}]"),
+                    tables,
+                )?;
             }
             continue;
         }
         let array = with_arrays.and_then(|info| info.arrays.iter().position(|array| array.name == key));
         match (array, with_arrays) {
-            (Some(k), Some(info)) => read_elements(value, info, k, record, &path)?,
-            _ => return fail(&path, format!("no such field in {name}")),
+            (Some(k), Some(info)) => read_elements(value, info, k, record, &path, tables)?,
+            _ => return fail(&path, format!("no such field in {}", of.name)),
         }
     }
     Ok(())
@@ -662,19 +778,31 @@ fn clear(info: &RecordInfo, record: &mut [u8]) {
 
 /// Reads a record from JSON. Every field is set: those missing are 0, and fields whose name starts with `_` too. The
 /// arrays of the record keep their capacity: their elements are read up to it. Times and durations are texts, or
-/// nanoseconds. Keys that are not fields are refused. Panics for bytes that are not a record of `info`.
-pub fn from_json(info: &RecordInfo, json: &str, record: &mut [u8]) -> Result<(), TextError> {
+/// nanoseconds. A [`SymbolRef`](crate::SymbolRef) is an ID, the text of a symbol of `tables` (looked up, never added),
+/// or `null` for none. Keys that are not fields are refused. Panics for bytes that are not a record of `info`.
+pub fn from_json(
+    info: &RecordInfo,
+    json: &str,
+    record: &mut [u8],
+    tables: Option<&dyn SymbolTables>,
+) -> Result<(), TextError> {
     check_size(info, record);
     let json = json::parse(json).or_else(|why| fail("", why))?;
-    read_json_value(info, &json, record)
+    read_json_value(info, &json, record, tables)
 }
 
-fn read_json_value(info: &RecordInfo, json: &Value<'_>, record: &mut [u8]) -> Result<(), TextError> {
+fn read_json_value(
+    info: &RecordInfo,
+    json: &Value<'_>,
+    record: &mut [u8],
+    tables: Option<&dyn SymbolTables>,
+) -> Result<(), TextError> {
     let Value::Object(members) = json else {
         return fail("", format!("{} is not an object", json.describe()));
     };
     clear(info, record);
-    read_object(members, info.name, info.fields, record, 0, "", Some(info))
+    let of = Fields { name: info.name, fields: info.fields };
+    read_object(members, &of, record, 0, "", Some(info), tables)
 }
 
 /// A JSON text of records, read once: an object, or an array of objects. For a body that brings one message or
@@ -727,9 +855,15 @@ impl<'a> JsonRecords<'a> {
 
     /// Reads the record `index` as [`from_json`] does. Panics for an index beyond [`len`](Self::len), or bytes that are
     /// not a record of `info`.
-    pub fn read(&self, index: usize, info: &RecordInfo, record: &mut [u8]) -> Result<(), TextError> {
+    pub fn read(
+        &self,
+        index: usize,
+        info: &RecordInfo,
+        record: &mut [u8],
+        tables: Option<&dyn SymbolTables>,
+    ) -> Result<(), TextError> {
         check_size(info, record);
-        read_json_value(info, &self.items[index], record)
+        read_json_value(info, &self.items[index], record, tables)
     }
 
     /// The bytes of the struct of `info` up to the end of the last field that the record `index` names, its arrays
@@ -757,8 +891,14 @@ impl<'a> JsonRecords<'a> {
 }
 
 /// Reads a record from a line of CSV, with a line break at the end or not. An empty cell is 0, or no element for an
-/// array. Panics for bytes that are not a record of `info`.
-pub fn from_csv(info: &RecordInfo, line: &str, record: &mut [u8]) -> Result<(), TextError> {
+/// array. A [`SymbolRef`](crate::SymbolRef) is the text of a symbol of `tables` (looked up, never added), else an ID;
+/// an empty cell for none. Panics for bytes that are not a record of `info`.
+pub fn from_csv(
+    info: &RecordInfo,
+    line: &str,
+    record: &mut [u8],
+    tables: Option<&dyn SymbolTables>,
+) -> Result<(), TextError> {
     check_size(info, record);
     let cells = split_csv(line)?;
     let mut columns = info.arrays.len();
@@ -773,14 +913,14 @@ pub fn from_csv(info: &RecordInfo, line: &str, record: &mut [u8]) -> Result<(), 
     for_each_column(info.fields, "", 0, &mut |column, field, at| {
         let cell = cells.next().expect("a cell for each column");
         if result.is_ok() {
-            result = parse_scalar(cell, field, record, at, column);
+            result = parse_scalar(cell, field, record, at, column, tables);
         }
     });
     result?;
     for (k, (array, cell)) in info.arrays.iter().zip(cells).enumerate() {
         if !cell.is_empty() {
             let json = json::parse(cell).or_else(|why| fail(array.name, why))?;
-            read_elements(&json, info, k, record, array.name)?;
+            read_elements(&json, info, k, record, array.name, tables)?;
         }
     }
     Ok(())

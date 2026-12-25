@@ -29,7 +29,7 @@ pub use record::{
 };
 pub use symbol::{
     MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolError,
-    SymbolHeader, SymbolId, SymbolKey, SymbolStore, SymbolTable, TableFull,
+    SymbolHeader, SymbolId, SymbolKey, SymbolRef, SymbolStore, SymbolTable, SymbolTables, TableFull,
 };
 
 /// For the code the macros generate

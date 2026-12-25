@@ -289,7 +289,9 @@ nodes:
     let read = |reader: &RawLvcReader, symbol| {
         let mut buffer = Vec::new();
         let read = reader.read(SymbolId(symbol), &mut buffer);
-        read.map(|(version, record)| (version, record.bytes().len(), to_json(reader.info(), record.bytes())))
+        read.map(|(version, record)| {
+            (version, record.bytes().len(), to_json(reader.info(), record.bytes(), None))
+        })
     };
     let (quotes, books) = engine
         .with_node("raw", move |raw: &RawReaderNode| {

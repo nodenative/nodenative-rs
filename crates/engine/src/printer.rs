@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use nodenative_core::text;
-use nodenative_core::{MsgSymbols, SymbolId, SymbolStore};
+use nodenative_core::{MsgSymbols, SymbolId, SymbolStore, SymbolTables};
 use serde::Deserialize;
 use tracing::{Level, info};
 
@@ -60,12 +60,13 @@ enum Format {
 /// The publishers write each message into a ring, and the node formats and logs them on its own thread: a publisher
 /// pays a copy, and waits only if the ring is full. The thread of the node publishes none of these names. The log
 /// level `INFO` of the target `nodenative_engine::printer` turns it off. The start fails if no message name with a
-/// publisher matches.
-#[derive(Debug)]
+/// publisher matches. A [`SymbolRef`](nodenative_core::SymbolRef) field is the text of its symbol.
 pub struct MsgPrinter {
     name: String,
     format: Format,
     symbols: Option<Arc<SymbolStore>>,
+    /// For the text of the symbols of SymbolRef fields
+    tables: Arc<dyn SymbolTables + Send + Sync>,
     ring: NodeRing,
     /// From the start
     started: RefCell<Option<RingStart>>,
@@ -94,6 +95,7 @@ impl Node for MsgPrinter {
             name: info.name.clone(),
             format,
             symbols,
+            tables: ctx.symbol_tables(),
             ring,
             started: RefCell::new(None),
             printed: Cell::new(0),
@@ -113,6 +115,17 @@ impl Node for MsgPrinter {
     fn stop_receive(&self) -> NodeResult {
         while self.step() {}
         Ok(())
+    }
+}
+
+impl fmt::Debug for MsgPrinter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MsgPrinter")
+            .field("name", &self.name)
+            .field("format", &self.format)
+            .field("symbols", &self.symbols)
+            .field("printed", &self.printed)
+            .finish_non_exhaustive()
     }
 }
 
@@ -155,9 +168,10 @@ impl MsgPrinter {
     }
 
     fn text(&self, message: &RingMessage, symbol: SymbolId, record: &[u8]) -> String {
+        let tables = Some(&*self.tables as &dyn SymbolTables);
         let body = match self.format {
-            Format::Pretty => text::pretty(message.info, record),
-            Format::Json => text::to_json(message.info, record),
+            Format::Pretty => text::pretty(message.info, record, tables),
+            Format::Json => text::to_json(message.info, record, tables),
         };
         format!("{} {}: {body}", message.name, SymbolText(symbol, self.symbols.as_deref()))
     }

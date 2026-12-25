@@ -69,7 +69,8 @@ gets one with `engine.lvc_reader::<M, S>("Quotes")`. A read before the start pan
 A node that doesn't know the type of a name, e.g. to send its messages as JSON, gets a `RawLvcReader` with
 `ctx.raw_lvc("Quotes", symbols)`. Its `info()` is the type of the name, in the version of its dispatchers, and
 `read(symbol, &mut buffer)` gives the bytes of the latest message, with its arrays compacted:
-`nodenative::text::to_json(reader.info(), record.bytes())`. The HTTP plugin [Lvc](http.md#lvc) is such a node.
+`nodenative::text::to_json(reader.info(), record.bytes(), None)`, or with `ctx.symbol_tables()` for its
+[`SymbolRef`](symbols.md#a-symbol-in-a-field-symbolref) fields. The HTTP plugin [Lvc](http.md#lvc) is such a node.
 
 ## How
 

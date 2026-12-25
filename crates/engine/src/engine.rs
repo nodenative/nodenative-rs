@@ -9,6 +9,7 @@ use nodenative_config::{Kind, Value};
 use nodenative_core::table::Table;
 use nodenative_core::{
     DispatchError, Dispatcher, Message, MsgSymbol, Record, RecordInfo, Symbol, SymbolStore, SymbolTable,
+    SymbolTables,
 };
 use tracing::{debug, error, info};
 
@@ -188,6 +189,13 @@ impl Engine {
         let store = Arc::new(SymbolStore::new(info, capacity, max_dims)?);
         symbols.push(store.clone());
         Ok(store)
+    }
+
+    /// The symbol tables, for the text of the symbols of [`SymbolRef`](nodenative_core::SymbolRef) fields
+    /// ([`text`](nodenative_core::text)): the table of a type, or the only one of a type derived from it. Those added
+    /// later too.
+    pub fn symbol_tables(&self) -> Arc<dyn SymbolTables + Send + Sync> {
+        self.shared.clone()
     }
 
     /// The table of symbol type `S`, or the only one of a type derived from it, seen as `S`. `S` may be an older
