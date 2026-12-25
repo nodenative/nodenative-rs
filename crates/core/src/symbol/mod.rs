@@ -1,5 +1,6 @@
 //! Symbols: records kept in a table for the whole run, e.g. instruments or venues. See `doc/symbols.md`.
 
+mod changes;
 mod key;
 mod main_symbol;
 mod messages;
@@ -12,6 +13,7 @@ use std::hash::Hash;
 
 use bytemuck::{Pod, Zeroable};
 
+pub use changes::{SymbolChange, SymbolChanges};
 pub use key::SymbolKey;
 pub use main_symbol::{MainSymbol, NameTooLong};
 pub use messages::{MsgSymbol, MsgSymbols, NoSymbol};

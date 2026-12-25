@@ -556,6 +556,31 @@ doesn't compare the values. A first run, at 14:09, before `SymbolStore::len` and
 [2026-12-24-i9-9980HK-symbols-fill-uninlined.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill-uninlined.tsv).
 Without LTO, `at` called `len` from the bench's crate: 2.0 ns, 1.5 to 1.8 after.
 
+### The log of changes
+
+Each add and each fill also writes the table's [log of changes](symbols.md#changes-of-a-table-symbolpublisher): the
+claim, the entry of the ring, then the count, under the mutex it holds anyway. The same bench before (`2d6e79a`) and
+after, in turns, both built with every function aligned to 64 bytes, 2026-12-25 14:52, 30 rounds, load 2.9 to 4.0:
+indicative. [2026-12-25-i9-9980HK-symbols-changes-30.tsv](../bench/results/2026-12-25-i9-9980HK-symbols-changes-30.tsv).
+
+| Case | Before | After | After - before, median of the rounds | Rounds slower |
+|---|---:|---:|---:|---:|
+| find, 10000 symbols | 33.5 | 34.1 | -0.04 | 14 of 30 |
+| find a symbol that is not there | 17.1 | 17.6 | +0.16 | 18 of 30 |
+| get_index of a symbol that is there | 36.3 | 36.7 | +0.04 | 16 of 30 |
+| get_index of a new symbol | 32.3 | 32.6 | +0.34 | 17 of 30 |
+| at, 10000 symbols | 1.77 | 1.62 | -0.03 | 14 of 30 |
+| get_index through a parent view, 3 levels | 36.3 | 35.4 | -0.55 | 13 of 30 |
+| get_index of a known symbol, all its fields | 42.3 | 41.5 | -0.60 | 14 of 30 |
+| get_index that fills the levels a parent added | 64.2 | 64.0 | +0.31 | 17 of 30 |
+| find on 4 threads at once | 36.5 | 37.1 | -0.05 | 15 of 30 |
+
+The medians of the rounds, in ns. An add and a fill cost 0.3 ns more, within the noise: the cases whose code didn't
+change move by as much. Lookups don't see the log. A first run of 10 rounds, load 2.9 to 3.1, gave +1.4 and +1.0 ns,
+with rounds from -1.8 to +4.6 ns:
+[2026-12-25-i9-9980HK-symbols-changes.tsv](../bench/results/2026-12-25-i9-9980HK-symbols-changes.tsv). C++ measured
+the same within its noise (nodenative PR 79).
+
 ## Latency
 
 The cost of measuring a latency on the hot path, in ns: a read of the clock, and a record into the histogram of a

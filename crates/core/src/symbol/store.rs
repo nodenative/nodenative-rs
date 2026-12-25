@@ -37,6 +37,10 @@ struct Entry {
 /// values for filled fields is logged, once per symbol and level. A fill writes a new version of the symbol, a copy,
 /// then publishes it (release): a version never changes, so a reference to a symbol stays valid, with the values it
 /// had. The versions that fills replaced are freed with the store.
+///
+/// The store keeps a log of its changes, which [`SymbolChanges`](super::SymbolChanges) reads: the ID of each symbol
+/// added or filled, in a ring of the last [`CHANGE_LOG_SIZE`](Self::CHANGE_LOG_SIZE). The threads that add and fill
+/// symbols write it under the mutex they take anyway; lookups don't see it.
 pub struct SymbolStore {
     info: &'static RecordInfo,
     key: SymbolKey,
@@ -60,10 +64,25 @@ pub struct SymbolStore {
     warned: Box<[AtomicU8]>,
     /// Open addressing, hash -> ID, at most half full
     index: Box<[Entry]>,
-    /// The threads that add or fill a symbol, and the versions the fills made. On its own cache line: lookups don't
-    /// write it.
-    adding: CachePadded<Mutex<Versions>>,
+    /// The IDs of the last changes: change `n` at `n % CHANGE_LOG_SIZE`, written under the mutex
+    change_log: Box<[AtomicU64; CHANGE_LOG_SIZE as usize]>,
+    /// The threads that add or fill a symbol. On its own cache line: lookups don't write it.
+    adding: CachePadded<Adding>,
 }
+
+/// What the threads that add or fill a symbol write
+struct Adding {
+    /// The mutex they take, and the versions the fills made
+    versions: Mutex<Versions>,
+    /// Written under the mutex: the changes in the log, whose symbols and fills are written
+    changes: AtomicU64,
+    /// Written under the mutex: the change being made, whose entry may have replaced one that a reader reads
+    claim: AtomicU64,
+}
+
+/// See [`SymbolStore::CHANGE_LOG_SIZE`]. Under Miri, which runs the tests that go around the log a hundred times
+/// slower, 64.
+const CHANGE_LOG_SIZE: u64 = if cfg!(miri) { 64 } else { 4096 };
 
 // SAFETY: a slot, or the version of a fill, is written by one thread, under the mutex, before its ID or its pointer is
 // visible (release), and only read after an ID, the size that covers it or the pointer was read (acquire). Neither
@@ -163,6 +182,7 @@ impl SymbolStore {
         let index =
             (0..index_size).map(|_| Entry { hash: AtomicU64::new(0), id: AtomicU64::new(EMPTY) }).collect();
         let identity = info.identity.and_then(|id| info.level(id)).map_or(info.size, |level| level.size);
+        let change_log = (0..CHANGE_LOG_SIZE).map(|_| AtomicU64::new(0)).collect::<Box<[_]>>();
         Ok(Self {
             info,
             key,
@@ -177,8 +197,58 @@ impl SymbolStore {
             identity_size: identity,
             warned,
             index,
-            adding: CachePadded::new(Mutex::new(Versions::default())),
+            change_log: change_log.try_into().expect("CHANGE_LOG_SIZE entries"),
+            adding: CachePadded::new(Adding {
+                versions: Mutex::new(Versions::default()),
+                changes: AtomicU64::new(0),
+                claim: AtomicU64::new(0),
+            }),
         })
+    }
+
+    /// The changes that [`SymbolChanges`](super::SymbolChanges) reads from the log, 4096: a reader further behind
+    /// reads the whole table again
+    pub const CHANGE_LOG_SIZE: u64 = CHANGE_LOG_SIZE;
+
+    /// Symbols added and fills so far: each is a change, and the log keeps the IDs of the last
+    /// [`CHANGE_LOG_SIZE`](Self::CHANGE_LOG_SIZE) of them. From any thread.
+    #[inline]
+    pub fn changes(&self) -> u64 {
+        // Acquire: the symbols and fills of these changes are written
+        self.adding.changes.load(Ordering::Acquire)
+    }
+
+    /// The ID of a change in the log: of `change` if no later change replaced it, which
+    /// [`change_claim`](Self::change_claim) tells
+    #[inline]
+    pub(super) fn logged(&self, change: u64) -> u64 {
+        // Acquire: a later change that replaced the entry claimed it first
+        self.change_log[(change & (CHANGE_LOG_SIZE - 1)) as usize].load(Ordering::Acquire)
+    }
+
+    /// The change being made, or the last one: an entry read before it whose change is more than the log older was
+    /// replaced
+    #[inline]
+    pub(super) fn change_claim(&self) -> u64 {
+        self.adding.claim.load(Ordering::Relaxed)
+    }
+
+    /// A change of a symbol, an add or a fill: its ID in the log, before the change. Under the mutex, whose content is
+    /// `_locked`.
+    #[inline]
+    fn begin_change(&self, _locked: &mut Versions, id: u64) {
+        let n = self.adding.changes.load(Ordering::Relaxed);
+        // The claim, then the entry: a reader that reads the new entry (acquire) sees the claim, and knows that the
+        // change the entry had, n - CHANGE_LOG_SIZE, is gone. Readers read the entries of the changes before n only.
+        self.adding.claim.store(n + 1, Ordering::Relaxed);
+        self.change_log[(n & (CHANGE_LOG_SIZE - 1)) as usize].store(id, Ordering::Release);
+    }
+
+    /// After the change: readers read its entry
+    #[inline]
+    fn end_change(&self, _locked: &mut Versions) {
+        let n = self.adding.changes.load(Ordering::Relaxed);
+        self.adding.changes.store(n + 1, Ordering::Release);
     }
 
     pub fn info(&self) -> &'static RecordInfo {
@@ -299,7 +369,7 @@ impl SymbolStore {
             self.fill_known(id, key);
             return Ok(id);
         }
-        let mut versions = self.adding.lock();
+        let mut versions = self.adding.versions.lock();
         // Another thread may have added it meanwhile: entries change only under the lock
         let probe = self.probe(hash, equal);
         if let Some(id) = probe.id {
@@ -309,6 +379,7 @@ impl SymbolStore {
         let id = self.size.load(Ordering::Relaxed);
         let entry = probe.entry.filter(|_| id < self.capacity).ok_or(TableFull(self.info.name))?;
 
+        self.begin_change(&mut versions, id);
         let slot = self.slot_ptr(id).as_ptr();
         // SAFETY: the slot has no ID and we hold the lock, so nothing else accesses its slot_size bytes. It may have
         // the rest of a symbol whose fill panicked: cleared first.
@@ -332,6 +403,7 @@ impl SymbolStore {
         self.size.store(id + 1, Ordering::Release);
         entry.hash.store(hash, Ordering::Relaxed);
         entry.id.store(id, Ordering::Release);
+        self.end_change(&mut versions);
         Ok(SymbolId(id))
     }
 
@@ -357,7 +429,7 @@ impl SymbolStore {
     fn fill_or_check(&self, id: SymbolId, key: &[u8]) {
         let filled = self.filled[id.0 as usize].load(Ordering::Acquire) as usize;
         if key.len() > filled {
-            let mut versions = self.adding.lock();
+            let mut versions = self.adding.versions.lock();
             self.fill_locked(&mut versions, id, key);
         } else {
             // SAFETY: the caller found its ID, with acquire; its version has the fields up to filled (acquire)
@@ -378,6 +450,7 @@ impl SymbolStore {
         if key.len() <= filled {
             return;
         }
+        self.begin_change(versions, id.0);
         let to = versions.allocate(self.slot_size / 8).as_ptr().cast::<u8>();
         // SAFETY: slot_size new bytes that only this thread sees, written whole before they are read: the current
         // version, then the fields of the key
@@ -390,6 +463,7 @@ impl SymbolStore {
         // The version, then its size: a thread that reads the size (acquire) gets this version or a later one
         self.versions[index].store(to, Ordering::Release);
         self.filled[index].store(key.len() as u32, Ordering::Release);
+        self.end_change(versions);
     }
 
     /// The bytes of the fields from `begin` to `end` of the struct, without the descriptors of the arrays: theirs are

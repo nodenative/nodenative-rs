@@ -147,6 +147,60 @@ assert_eq!(json, r#"{"order_id":7,"risk_flow":"slow"}"#);
   stocks.
 - An ID is one of its process: the network nodes copy a `SymbolIdOf` as it is, for now.
 
+## Changes of a table: SymbolPublisher
+
+A `SymbolPublisher` node publishes the symbols of a table as messages, for the nodes that keep them elsewhere: an
+HttpServer's subscriber shows them in a browser ([HTTP](http.md)), a TcpPublisher sends them to another process.
+
+```yaml
+nodes:
+  - type: SymbolPublisher
+    name: flowChanges
+    thread: symbols                   # required: it reads the changes of the table and publishes on it
+    params:
+      symbols: risk.Flow              # the table, by its type or the type of a level
+      message: Flows                  # the message name
+```
+
+- The message has the type of the table (its version), and is about the symbol itself: its `SymbolId` is the
+  symbol's, so nodes that keep the latest message of each symbol keep one per symbol.
+- Each symbol comes when it is added, then again each time more of its levels are filled; first the symbols in the
+  table at the start. The latest message of a symbol has everything filled; the fields not filled yet are 0.
+- The message has the arrays of the symbol: a version of a symbol, arrays included, is complete before others see it.
+- Nothing wakes the node's thread for a change: it comes at the next turn of the thread, after its `wait`. The threads
+  that add and fill symbols don't wait for it.
+- `published()` counts the messages, `rescans()` the times the node fell behind the log (below).
+
+The table keeps a log of its changes: the ID of each symbol added or filled, in a ring of the last 4096
+(`SymbolStore::CHANGE_LOG_SIZE`), written under the mutex that adds and fills take anyway. Lookups don't see it. A
+reader, `SymbolChanges`, takes no lock:
+
+```rust
+use std::sync::Arc;
+use nodenative::{MainSymbol, Record, SymbolChanges, SymbolStore, SymbolTable};
+
+let store = Arc::new(SymbolStore::new(MainSymbol::INFO, 16, &[])?);
+let names = SymbolTable::<MainSymbol>::new(store.clone())?;
+names.get_index(&MainSymbol::new("AAPL")?)?;
+let mut changes = SymbolChanges::new(store); // on one thread: first the symbols in the table now
+names.get_index(&MainSymbol::new("MSFT")?)?;
+let mut seen = Vec::new();
+changes.poll(256, |change| {
+    let symbol = names.at(change.id); // its last version: what is filled, and its arrays
+    seen.push((symbol.name().into_owned(), change.filled)); // filled: bytes of the struct, 64 for a MainSymbol
+});
+assert_eq!(seen, [("AAPL".to_string(), 64), ("MSFT".to_string(), 64)]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- `poll()` gives a symbol once per change it sees: two fills between polls come as one, with the larger filled size.
+- A change writes its entry, then the symbol or its fill, then the count of changes, after which readers read the
+  entry. A reader that falls more than the ring behind, or that reads an entry while a later change takes its place,
+  reads the whole table again (`rescans()`): it gets each symbol that changed meanwhile, as it is now. Only how many
+  steps a symbol took is lost.
+- An add or a fill costs 0.3 ns more for its entry, within the noise; a lookup costs nothing more
+  ([benchmarks](benchmarks.md#the-log-of-changes)).
+
 ## Symbols from other processes
 
 An ID is an index in the table of one process. Between processes, a symbol goes with its record, and the other process
@@ -180,4 +234,6 @@ Any thread can use a table, and it is allocated once.
 | The text forms take `const SymbolTables *tables = nullptr` | They take `tables: Option<&dyn SymbolTables>`; the methods of `Record` (`to_json()`...) write IDs | Rust has no default arguments |
 | `SymbolTables::find` gives a pointer to the table | It gives an `Arc<SymbolStore>` | The engine's tables are behind a lock, and nodes keep them on their threads |
 | A fill writes the fields of a level in place: `at(id)` gives a reference to fields that may change, read them once `filled(id)` is true | A fill writes a new version of the symbol: a reference keeps the values it had, a later `at(id)` has the new ones | Rust allows no reference to bytes that another thread writes. A version costs a slot, once per symbol and level filled after its add; `get()` loads a pointer more |
+| The SymbolPublisher's message has empty arrays: the thread that adds a symbol fills them after the symbol has its ID | It has the symbol's arrays | A symbol, arrays included, is complete before its ID is visible (`get_index_with`) |
+| `SymbolChanges::poll(std::span<SymbolChange> out)` fills `out` | `poll(max, \|change\| ...)` calls a closure, as the readers of rings do | No buffer to keep: the closure publishes |
 | A key with other values for filled fields keeps the first ones without a word ([nodenative#65](https://github.com/nodenative/nodenative/issues/65)) | It keeps them, and logs a warning, once per symbol and level | Two nodes that disagree on a symbol learn it |
