@@ -39,13 +39,13 @@ registry refuses two names with the same ID.
 ## Versions
 
 Several structs with the same name are versions of a type. A new version only adds fields at the end, and gives each
-one a meaning for 0, "not set".
+one a meaning for 0, "not set", or a default that its `upgrade()` sets after a copy from an older version.
 
 ```rust
 # use nodenative::{Record, message};
 # #[message("trading.Order", version = 1)]
 # struct OrderMsg { order_id: u64, price: i64, qty: u32, _pad0: u32 }
-#[message("trading.Order", version = 2)]
+#[message("trading.Order", version = 2, upgrade)]
 struct OrderV2Msg {
     order_id: u64,
     price: i64,
@@ -54,12 +54,26 @@ struct OrderV2Msg {
     flags: u32, // new in version 2
     _pad1: u32,
 }
+
+impl OrderV2Msg {
+    fn upgrade(&mut self, from_version: u32) {
+        self.flags = 1; // the orders of version 1 were all of this kind
+    }
+}
 assert!(OrderV2Msg::INFO.reads_as(OrderMsg::INFO));
 assert!(!OrderMsg::INFO.reads_as(OrderV2Msg::INFO));
+
+let mut out = [0_u64; 4];
+let order = OrderMsg { order_id: 7, price: 10, qty: 1, _pad0: 0 };
+OrderV2Msg::INFO.convert_from(OrderMsg::INFO.size, 1, order.raw().bytes(), bytemuck::cast_slice_mut(&mut out));
+assert_eq!(out[3], 1, "flags");
 ```
 
 - A newer record is read as it is: an older reader sees the beginning of it.
-- An older record is copied into the newer layout, with the new fields 0.
+- An older record is copied into the newer layout, with the new fields 0, then the `upgrade()` of the newer struct if
+  it has one (`RecordInfo::convert_from`, `RecordInfo::upgrade`). A message with arrays has
+  `fn upgrade(record: &mut Flex<Self>, from_version: u32)`: the arrays are in place, so it can set the new fields of
+  their elements too.
 
 ## Flex
 

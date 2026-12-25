@@ -8,7 +8,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use crate::message::Message;
-use crate::record::{MAX_ARRAYS, RawRecord, RecordInfo, convert};
+use crate::record::{MAX_ARRAYS, RawRecord, RecordInfo};
 use crate::symbol::{MsgSymbol, MsgSymbols, SymbolId};
 
 /// Converted messages nested in handlers that publish again
@@ -48,6 +48,10 @@ pub enum DispatchError {
     Versions { message: String, conflict: String },
     #[error("message {message}: symbols that don't fit together, {conflict}")]
     Symbols { message: String, conflict: String },
+    #[error(
+        "message {message}: {who} reads {newer}, newer than {by}, {older}: nothing would set its new fields"
+    )]
+    NewerSubscriber { message: String, who: String, newer: String, by: String, older: String },
 }
 
 /// A subscriber or a publisher, with the version it uses and the symbols it names. `node` is `None` outside a node,
@@ -57,9 +61,16 @@ pub struct Endpoint {
     pub node: Option<Rc<str>>,
     pub info: &'static RecordInfo,
     pub symbols: MsgSymbols,
+    /// Built with the struct of its version: [`Dispatcher::publisher`] and [`Dispatcher::subscribe`]. The others carry
+    /// messages for other nodes or bridge other processes, and get older messages converted.
+    pub direct: bool,
 }
 
 impl Endpoint {
+    fn new(node: Option<&str>, info: &'static RecordInfo, symbols: MsgSymbols, direct: bool) -> Self {
+        Self { node: node.map(Rc::from), info, symbols, direct }
+    }
+
     /// `publisher feed`, `subscriber risk`; `publisher (no node)` outside a node
     pub fn named(&self, role: &str) -> String {
         format!("{role} {}", self.node.as_deref().unwrap_or("(no node)"))
@@ -188,9 +199,10 @@ impl Route {
         let scratch = live.scratch.as_ref().expect("start() allocates it for conversions");
         scratch
             .with_frame(|frame| {
-                let size = convert(self.info.size as usize, to, message.bytes(), frame);
+                // With the upgrade() of the subscriber's version, if it has one
+                let size = to.convert_from(self.info.size, self.info.version, message.bytes(), frame);
                 let frame = &*frame;
-                // SAFETY: convert() wrote size bytes of a record of the version `to`, the one of the subscriber
+                // SAFETY: convert_from() wrote size bytes of a record of the version `to`, the one of the subscriber
                 unsafe {
                     let converted = RawRecord::from_parts(NonNull::from(frame).cast(), size);
                     (target.call)(target.data, symbol, converted);
@@ -401,7 +413,7 @@ impl Dispatcher {
         handler: impl Fn(SymbolId, &M) + 'static,
     ) -> Result<(), DispatchError> {
         self.check(M::INFO, node)?;
-        self.add_subscriber(node, M::INFO, S::msg_symbols(), move |symbol, raw| {
+        self.add_subscriber(Endpoint::new(node, M::INFO, S::msg_symbols(), true), move |symbol, raw| {
             // SAFETY: the subscriber is registered with M::INFO, so it gets records that read as it
             handler(symbol, unsafe { M::from_raw(raw) });
         });
@@ -420,7 +432,7 @@ impl Dispatcher {
         F: Fn(SymbolId, RawRecord<'_>) + 'static,
     {
         self.check(self.info, node)?;
-        self.add_subscriber(node, self.info, symbols, handler);
+        self.add_subscriber(Endpoint::new(node, self.info, symbols, false), handler);
         Ok(())
     }
 
@@ -433,20 +445,13 @@ impl Dispatcher {
         F: Fn(SymbolId, RawRecord<'_>) + 'static,
     {
         self.check(self.info, node)?;
-        let endpoint = Endpoint { node: node.map(Rc::from), info: self.info, symbols: MsgSymbols::Any };
+        let endpoint = Endpoint::new(node, self.info, MsgSymbols::Any, false);
         let subscriber = Subscriber { endpoint, handler: Handler::new(handler), forwards: true };
         self.wiring.borrow_mut().subscribers.insert(0, subscriber);
         Ok(())
     }
 
-    fn add_subscriber(
-        &self,
-        node: Option<&str>,
-        info: &'static RecordInfo,
-        symbols: MsgSymbols,
-        handler: impl Fn(SymbolId, RawRecord<'_>) + 'static,
-    ) {
-        let endpoint = Endpoint { node: node.map(Rc::from), info, symbols };
+    fn add_subscriber(&self, endpoint: Endpoint, handler: impl Fn(SymbolId, RawRecord<'_>) + 'static) {
         let subscriber = Subscriber { endpoint, handler: Handler::new(handler), forwards: false };
         self.wiring.borrow_mut().subscribers.push(subscriber);
     }
@@ -458,7 +463,7 @@ impl Dispatcher {
         node: Option<&str>,
     ) -> Result<Publisher<M>, DispatchError> {
         Ok(Publisher {
-            route: self.add_route(node, M::INFO, S::msg_symbols(), false)?,
+            route: self.add_route(Endpoint::new(node, M::INFO, S::msg_symbols(), true), false)?,
             _message: PhantomData,
         })
     }
@@ -469,33 +474,31 @@ impl Dispatcher {
         node: Option<&str>,
         symbols: MsgSymbols,
     ) -> Result<RawPublisher, DispatchError> {
-        Ok(RawPublisher { route: self.add_route(node, self.info, symbols, false)? })
+        Ok(RawPublisher { route: self.add_route(Endpoint::new(node, self.info, symbols, false), false)? })
     }
 
     /// The same for messages that come from elsewhere, e.g. another thread: they go to the subscribers, but not to
     /// those of [`subscribe_forward`](Self::subscribe_forward), which would send them back. It carries any symbols:
     /// their publishers are elsewhere.
     pub fn relay_publisher(&self, node: Option<&str>) -> Result<RawPublisher, DispatchError> {
-        Ok(RawPublisher { route: self.add_route(node, self.info, MsgSymbols::Any, true)? })
+        Ok(RawPublisher {
+            route: self.add_route(Endpoint::new(node, self.info, MsgSymbols::Any, false), true)?,
+        })
     }
 
     /// The route of a version, shared by its publishers. A relay's skips the subscribers that forward. A node that
-    /// publishes one version with the same symbols twice is kept once.
-    fn add_route(
-        &self,
-        node: Option<&str>,
-        info: &'static RecordInfo,
-        symbols: MsgSymbols,
-        relay: bool,
-    ) -> Result<Rc<Route>, DispatchError> {
-        self.check(info, node)?;
+    /// publishes one version with the same symbols twice, in the same form, is kept once.
+    fn add_route(&self, publisher: Endpoint, relay: bool) -> Result<Rc<Route>, DispatchError> {
+        let info = publisher.info;
+        self.check(info, publisher.node.as_deref())?;
         let mut wiring = self.wiring.borrow_mut();
-        if !wiring
-            .publishers
-            .iter()
-            .any(|p| p.node.as_deref() == node && p.info.same_layout(info) && p.symbols == symbols)
-        {
-            wiring.publishers.push(Endpoint { node: node.map(Rc::from), info, symbols });
+        if !wiring.publishers.iter().any(|p| {
+            p.node == publisher.node
+                && p.info.same_layout(info)
+                && p.symbols == publisher.symbols
+                && p.direct == publisher.direct
+        }) {
+            wiring.publishers.push(publisher);
         }
         let known = wiring.routes.iter().find(|route| route.relay == relay && route.info.same_layout(info));
         Ok(known.cloned().unwrap_or_else(|| {
@@ -533,6 +536,21 @@ impl Dispatcher {
             return Err(DispatchError::Symbols { message: self.name.clone(), conflict });
         }
         let mut wiring = self.wiring.borrow_mut();
+        // A node built with a newer struct than a node of this thread publishes would read fields that nothing sets.
+        // Those that carry messages or bridge other processes may: they get the older ones converted, with upgrade().
+        // Only typed publishers can be older: the others publish the version of the dispatcher.
+        for subscriber in wiring.subscribers.iter().map(|s| &s.endpoint).filter(|s| s.direct) {
+            let older = |p: &&Endpoint| p.info.version < subscriber.info.version;
+            if let Some(publisher) = wiring.publishers.iter().find(older) {
+                return Err(DispatchError::NewerSubscriber {
+                    message: self.name.clone(),
+                    who: subscriber.named("subscriber"),
+                    newer: subscriber.info.to_string(),
+                    by: publisher.named("publisher"),
+                    older: publisher.info.to_string(),
+                });
+            }
+        }
         if let Some((array, _)) =
             self.info.arrays.iter().zip(&wiring.capacities).find(|(_, capacity)| **capacity == 0)
         {

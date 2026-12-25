@@ -127,7 +127,8 @@ when the versions allow it.
 What it checks:
 
 - **Types**: a name whose type or arrays differ from the local one is logged once as an error, and not published. An
-  older or newer version of the same type is converted, as for any subscriber of another version.
+  older or newer version of the same type is converted, as for any subscriber of another version: an older one with
+  the `upgrade()` of the local struct, given the version of the publisher.
 - **Records**: each record (`RecordInfo::check_received`): aligned, its arrays inside it, after the struct. Arrays
   larger than the capacities of the name are dropped too: the dispatchers and rings are sized for them.
 - **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()`, also at the end with a

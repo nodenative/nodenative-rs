@@ -6,7 +6,9 @@ use std::hint::black_box;
 use std::rc::Rc;
 use std::time::Instant;
 
-use nodenative::{Dispatcher, Flex, NoSymbol, Publisher, SymbolId, element, message};
+use nodenative::{
+    Dispatcher, Flex, Message, MsgSymbols, NoSymbol, Publisher, RawRecord, SymbolId, element, message,
+};
 
 #[message("trading.Order", version = 1)]
 #[derive(Default)]
@@ -26,6 +28,55 @@ struct OrderV2Msg {
     _pad0: u32,
     flags: u32,
     _pad1: u32,
+}
+
+#[message("trading.UpOrder", version = 1)]
+#[derive(Default)]
+struct UpOrderMsg {
+    order_id: u64,
+    price: i64,
+    qty: u32,
+    _pad0: u32,
+}
+
+#[message("trading.UpOrder", version = 2, upgrade)]
+struct UpOrderV2Msg {
+    order_id: u64,
+    price: i64,
+    qty: u32,
+    _pad0: u32,
+    flags: u32,
+    _pad1: u32,
+}
+
+impl UpOrderV2Msg {
+    fn upgrade(&mut self, _from_version: u32) {
+        self.flags = 1;
+    }
+}
+
+/// The orders that the cases publish
+trait Order: Message + Sized {
+    fn new(order_id: u64) -> Self;
+    fn set_id(&mut self, order_id: u64);
+}
+
+impl Order for OrderMsg {
+    fn new(order_id: u64) -> Self {
+        Self { order_id, price: 100, qty: 5, ..Default::default() }
+    }
+    fn set_id(&mut self, order_id: u64) {
+        self.order_id = order_id;
+    }
+}
+
+impl Order for UpOrderMsg {
+    fn new(order_id: u64) -> Self {
+        Self { order_id, price: 100, qty: 5, ..Default::default() }
+    }
+    fn set_id(&mut self, order_id: u64) {
+        self.order_id = order_id;
+    }
 }
 
 #[element]
@@ -80,6 +131,9 @@ impl Node {
     fn on_order_v2(&self, symbol: SymbolId, order: &OrderV2Msg) {
         self.add(order.order_id + symbol.0 + u64::from(order.flags));
     }
+    fn on_up_order_v2(&self, symbol: SymbolId, order: &UpOrderV2Msg) {
+        self.add(order.order_id + symbol.0 + u64::from(order.flags));
+    }
     fn on_book(&self, symbol: SymbolId, book: &Flex<BookMsg>) {
         let prices = book.array(BookMsg::LEVELS).iter().map(|level| level.price as u64);
         self.add(prices.sum::<u64>() + symbol.0);
@@ -88,6 +142,22 @@ impl Node {
         let prices = book.array(BookV2Msg::LEVELS).iter().map(|level| level.price as u64);
         self.add(prices.sum::<u64>() + symbol.0);
     }
+}
+
+/// Subscribes as a node that carries the messages for others (a raw subscriber, in the version of the dispatcher): it
+/// may be newer than the publisher, and gets its messages converted, with `upgrade()`. `on` is a method, a type of its
+/// own: the call is direct, as for the other subscribers.
+fn carry<M, F>(dispatcher: &Dispatcher, node: &Rc<Node>, on: F)
+where
+    M: Message + ?Sized,
+    F: Fn(&Node, SymbolId, &M) + 'static,
+{
+    let node = node.clone();
+    let read = move |symbol: SymbolId, raw: RawRecord<'_>| {
+        // SAFETY: a raw subscriber gets records of the dispatcher's version, M's
+        on(&node, symbol, unsafe { M::from_raw(raw) });
+    };
+    dispatcher.subscribe_raw(None, MsgSymbols::Any, read).unwrap();
 }
 
 const SAMPLES: usize = 501;
@@ -116,10 +186,10 @@ fn measure(name: &str, mut publish: impl FnMut(u64)) {
     println!("{name}\t{:.2}\t{:.2}\t{:.2}", times[0], times[SAMPLES / 2], times[SAMPLES * 99 / 100]);
 }
 
-fn publish_orders(name: &str, publisher: &Publisher<OrderMsg>) {
-    let mut order = OrderMsg { price: 100, qty: 5, ..Default::default() };
+fn publish_orders<M: Order>(name: &str, publisher: &Publisher<M>) {
+    let mut order = M::new(0);
     measure(name, |i| {
-        order.order_id = i;
+        order.set_id(i);
         let result = publisher.publish(SymbolId(i & 63), black_box(&order));
         let _ = black_box(result);
     });
@@ -132,7 +202,7 @@ fn orders(name: &str, subscribers: usize) {
         let node = node.clone();
         dispatcher.subscribe::<_, NoSymbol>(None, move |symbol, order| node.on_order(symbol, order)).unwrap();
     }
-    let publisher = dispatcher.publisher::<_, NoSymbol>(None).unwrap();
+    let publisher = dispatcher.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     dispatcher.start().unwrap();
     publish_orders(name, &publisher);
     black_box(nodes);
@@ -141,13 +211,20 @@ fn orders(name: &str, subscribers: usize) {
 fn converted_order() {
     let dispatcher = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
     let node = Rc::new(Node::default());
-    let subscriber = node.clone();
-    dispatcher
-        .subscribe::<_, NoSymbol>(None, move |symbol, order| subscriber.on_order_v2(symbol, order))
-        .unwrap();
-    let publisher = dispatcher.publisher::<_, NoSymbol>(None).unwrap();
+    carry(&dispatcher, &node, Node::on_order_v2);
+    let publisher = dispatcher.publisher::<OrderMsg, NoSymbol>(None).unwrap();
     dispatcher.start().unwrap();
     publish_orders("order v1 to a v2 subscriber (copy)", &publisher);
+    black_box(node);
+}
+
+fn upgraded_order() {
+    let dispatcher = Dispatcher::of::<UpOrderV2Msg>("UpOrders", &[]).unwrap();
+    let node = Rc::new(Node::default());
+    carry(&dispatcher, &node, Node::on_up_order_v2);
+    let publisher = dispatcher.publisher::<UpOrderMsg, NoSymbol>(None).unwrap();
+    dispatcher.start().unwrap();
+    publish_orders("order v1 to a v2 subscriber with upgrade() (copy)", &publisher);
     black_box(node);
 }
 
@@ -184,10 +261,7 @@ fn books(name: &str, both_versions: bool) {
     let subscriber = node.clone();
     dispatcher.subscribe::<_, NoSymbol>(None, move |symbol, book| subscriber.on_book(symbol, book)).unwrap();
     if both_versions {
-        let subscriber = node.clone();
-        dispatcher
-            .subscribe::<_, NoSymbol>(None, move |symbol, book| subscriber.on_book_v2(symbol, book))
-            .unwrap();
+        carry(&dispatcher, &node, Node::on_book_v2);
     }
     let publisher = dispatcher.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
     dispatcher.start().unwrap();
@@ -210,6 +284,7 @@ fn main() {
     orders("order, 16 subscribers", 16);
     chain();
     converted_order();
+    upgraded_order();
     books("book of 10 levels, 1 subscriber", false);
     books("book v1, a v1 and a v2 subscriber (copy)", true);
 }

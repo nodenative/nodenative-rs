@@ -37,6 +37,7 @@ pub struct Args {
     arrays: Vec<Array>,
     own_identity: Option<Ident>,
     inherit_arrays: Option<Ident>,
+    upgrade: Option<Ident>,
 }
 
 impl Parse for Args {
@@ -49,6 +50,7 @@ impl Parse for Args {
         let mut arrays = Vec::new();
         let mut own_identity = None;
         let mut inherit_arrays = None;
+        let mut upgrade = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -75,16 +77,17 @@ impl Parse for Args {
                 }
                 "own_identity" => own_identity = Some(key),
                 "inherit_arrays" => inherit_arrays = Some(key),
+                "upgrade" => upgrade = Some(key),
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected version = N, arrays(name: Type, ...), own_identity or inherit_arrays",
+                        "expected version = N, arrays(name: Type, ...), own_identity, inherit_arrays or upgrade",
                     ));
                 }
             }
         }
         let version = version.ok_or_else(|| Error::new(name.span(), "give the version: version = 1"))?;
-        Ok(Self { name, version, arrays, own_identity, inherit_arrays })
+        Ok(Self { name, version, arrays, own_identity, inherit_arrays, upgrade })
     }
 }
 
@@ -190,6 +193,11 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
     {
         return Err(Error::new(option.span(), "only one type of a hierarchy declares arrays"));
     }
+    if let Some(option) = &args.upgrade
+        && kind == Kind::Symbol
+    {
+        return Err(Error::new(option.span(), "upgrade is for a message: symbols are read in any version"));
+    }
 
     let Fields::Named(fields) = &mut item.fields else {
         return Err(Error::new_spanned(&item, "a record has named fields"));
@@ -216,6 +224,22 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
                 ::core::mem::offset_of!(#ty, __dims),
                 &[#(::nodenative::ArrayInfo::of::<#elems>(#array_names)),*],
             )
+        };
+    }
+    if args.upgrade.is_some() {
+        // A safe call of the struct's own upgrade(), with the record or the Flex of its bytes: they are checked
+        let record = if count == 0 {
+            quote!(::nodenative::__private::bytemuck::from_bytes_mut(&mut record[..::core::mem::size_of::<#ty>()]))
+        } else {
+            quote!(::nodenative::Flex::<#ty>::from_bytes_mut(record))
+        };
+        info = quote! {
+            #info.with_upgrade({
+                fn upgrade(record: &mut [u8], from_version: u32) {
+                    <#ty>::upgrade(#record, from_version)
+                }
+                upgrade
+            })
         };
     }
     if kind == Kind::Symbol {

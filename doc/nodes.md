@@ -148,9 +148,9 @@ a borrow of a `RefCell` while you publish.
 
 The engine calls each phase on every node before the next phase, in the order of the config:
 
-- `start()`: `init`, then the checks that every role is known, that every message name has a publisher and that its
-  symbols fit together, the dispatchers start, `pre_start_receive`, `start_receive`, `pre_start_publish`,
-  `start_publish`;
+- `start()`: `init`, then the checks that every role is known, that every message name has a publisher, that its symbols
+  fit together and that no subscriber is newer than a publisher of its thread ([versions](messages.md#versions)), the
+  dispatchers start, `pre_start_receive`, `start_receive`, `pre_start_publish`, `start_publish`;
 - `stop()`, in the reverse order: `pre_stop_publish`, `stop_publish`, `pre_stop_receive`, `stop_receive`.
 
 So every node receives before any node publishes, and no node publishes once one stops receiving.

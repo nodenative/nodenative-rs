@@ -159,6 +159,35 @@ fn bytes_from_another_process() {
     assert!(!wrong(|dim| dim.count = u32::MAX), "past the end, with any capacity");
 }
 
+/// A record in bytes of its own, e.g. a copy: checked, since the arrays are found through their descriptors
+#[test]
+fn flex_from_bytes() {
+    let mut book = BookMsg::boxed(2, 1);
+    book.seq = 4;
+    book.array_mut(BookMsg::LEVELS).push(BookLevel { price: 1, qty: 3, _pad0: 0 }).unwrap();
+    let mut words = received(book.raw().bytes());
+    let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
+    let len = bytes.len();
+    let copy = Flex::<BookMsg>::from_bytes_mut(bytes);
+    copy.seq = 5;
+    assert_eq!((copy.seq, copy.array(BookMsg::LEVELS)[0].qty), (5, 3));
+
+    // The panic of the check, not another one later
+    let refused = |range: std::ops::Range<usize>| {
+        let mut words = words.clone();
+        let bytes = &mut bytemuck::cast_slice_mut::<u64, u8>(&mut words)[range];
+        let read = std::panic::AssertUnwindSafe(|| Flex::<BookMsg>::from_bytes_mut(bytes).seq);
+        std::panic::catch_unwind(read).err().map(|panic| *panic.downcast::<String>().unwrap())
+    };
+    assert_eq!(refused(0..len), None, "the whole record");
+    for (range, why) in
+        [(4..len - 4, "not aligned"), (0..len - 4, "not whole words"), (0..8, "shorter than the struct")]
+    {
+        let refused = refused(range).expect(why);
+        assert!(refused.ends_with("are not a record md.Book"), "{why}: {refused}");
+    }
+}
+
 #[test]
 fn bytes_of_another_version() {
     let (v1, v2) = (<Flex<BookMsg>>::INFO, <Flex<BookV2Msg>>::INFO);
@@ -171,7 +200,7 @@ fn bytes_of_another_version() {
     assert!(!v2.read_as_is(v1.size, bytes), "an older struct, and smaller levels");
 
     let mut out = vec![0u64; v2.required_size(&[1, 0]).unwrap() / 8];
-    let size = v2.convert_from(v1.size, bytes, bytemuck::cast_slice_mut(&mut out));
+    let size = v2.convert_from(v1.size, v1.version, bytes, bytemuck::cast_slice_mut(&mut out));
     assert_eq!(size, 56 + 24, "the struct, one level");
     // SAFETY: convert_from wrote a record of this layout
     let newer = unsafe {

@@ -52,8 +52,24 @@ A dispatcher and what belongs to it stay on one thread: they are not `Send`, so 
 A `Publisher<M>` publishes the version `M`, and each subscriber gets its own:
 
 - the publisher's version is the same or newer: a reference to the message itself, without copy;
-- older: a copy with the new fields 0, in memory allocated by `start()`. A handler that publishes again gets its own
-  memory, up to 4 levels deep, then `PublishError::TooDeep`.
+- older: a copy with the new fields 0, in memory allocated by `start()`, then the `upgrade()` of the subscriber's
+  struct if it has one ([records](records.md#versions)). A handler that publishes again gets its own memory, up to 4
+  levels deep, then `PublishError::TooDeep`.
+
+A subscriber may not be newer than a publisher of its thread: when both are built with their structs (`publisher::<M,
+S>()`, `subscribe::<M, S>()`), the start fails, since nothing would set the new fields:
+
+```text
+message Orders: subscriber risk reads trading.Order version 2 (32 bytes), newer than publisher feed, trading.Order
+version 1 (24 bytes): nothing would set its new fields
+```
+
+Older messages come from other processes, through the nodes that bridge them (the TCP and UDP subscribers), which
+convert them with the `upgrade()` of the local struct. The nodes that carry messages for others (Disruptor nodes, LVC,
+the network publishers, MsgPrinter, the HTTP plugins) subscribe with `subscribe_raw()` or `subscribe_forward()`, in the
+version of the name, and get the older messages converted. The version of the name is the newest one the process
+knows: the slots of a ring and the cells of an LVC have its size, so the subscribers of other threads and the readers of
+an LVC are never newer than what they read.
 
 ## How publish() is fast
 

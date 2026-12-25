@@ -18,6 +18,10 @@ use syn::{ItemStruct, parse_macro_input};
 /// With arrays, `#[message("md.Book", version = 1, arrays(levels: BookLevel, trades: TradeItem))]`, the struct gets
 /// the descriptors of its arrays as its first field, a key for each array (`BookMsg::LEVELS`) and
 /// `BookMsg::boxed(levels, trades)`. It is then the header of a `Flex<BookMsg>`, which is the message.
+///
+/// A newer version with `upgrade` sets the fields that an older version doesn't have, after a copy from it:
+/// `#[message("trading.Order", version = 2, upgrade)]` calls the struct's `fn upgrade(&mut self, from_version: u32)`,
+/// or `fn upgrade(record: &mut Flex<Self>, from_version: u32)` for a message with arrays, which are then in place.
 #[proc_macro_attribute]
 pub fn message(args: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as record::Args);

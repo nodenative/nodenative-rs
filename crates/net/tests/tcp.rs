@@ -23,11 +23,20 @@ struct QuoteMsg {
     bid: i64,
 }
 
-#[message("md.Quote", version = 2)]
+#[message("md.Quote", version = 2, upgrade)]
 struct QuoteV2Msg {
     seq: u64,
     bid: i64,
     ask: i64,
+}
+
+impl QuoteV2Msg {
+    /// The ask of a quote from a process with version 1, as the feeds of version 2 set it
+    fn upgrade(&mut self, from_version: u32) {
+        if from_version < 2 {
+            self.ask = self.bid + 1;
+        }
+    }
 }
 
 #[element]
@@ -412,7 +421,9 @@ fn messages_of_an_older_version() {
     let got =
         |b: &mut Engine| b.with_node("tally", |node: &TallyV2Node| node.tally.borrow().clone()).unwrap();
     wait_for("the quotes", || got(&mut b).quotes == 1000);
-    assert_eq!(got(&mut b), Tally { quotes: 1000, seqs: 1000 * 1001 / 2, ..Tally::default() }, "asks of 0");
+    let asks = 10 * 1000 * 1001 / 2 + 1000; // bid + 1
+    let tally = Tally { quotes: 1000, seqs: 1000 * 1001 / 2, asks, ..Tally::default() };
+    assert_eq!(got(&mut b), tally, "asks set by upgrade(), with the version of the publisher");
     assert_eq!(counts(&mut b), (1000, 0, 0, 0, 1));
 }
 

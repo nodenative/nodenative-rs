@@ -73,6 +73,8 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | `registerMsg` after the start throws | Doesn't compile | The `NodeContext` only exists before the start. |
 | `subscribeMsg<T, S, &Node::method>(name)` | `ctx.subscribe::<_, S>(name, Self::method)` | The method gives the message type. |
 | `store ? MsgSymbols::ofOrNone(*store) : MsgSymbols::any()` | `MsgSymbols::table_or_any(store.as_ref())` | One call for the nodes with an optional `symbols`. |
+| `void upgrade(uint32_t fromVersion)` in the struct, found by a template | `#[message(..., upgrade)]` and `fn upgrade(&mut self, from_version: u32)`, or `(record: &mut Flex<Self>, ...)` with arrays | The macro makes `RecordInfo` a constant, so it is told. A `Flex` reaches the arrays. |
+| A bridge publishes an older version: `publisher(msgInfo<T>(), symbols)` | A bridge converts what it gets, and publishes the version of the name | A raw publisher has the version of its dispatcher. The network subscribers already converted. |
 | Virtual methods | A trait with defaults | |
 | `params()["depth"].asUnsigned(1000)` | `ctx.params::<Params>()` | A struct with `serde`. The errors have the file and line too. |
 | Exceptions | `Result` | |
@@ -87,7 +89,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Records, messages, arrays, conversion between versions | done |
 | Dispatcher on one thread, `Publisher`, raw subscribers | done |
 | Symbols of a message: publishers, subscribers and readers name the symbol type, the start checks that they fit | done |
-| Versions of a process, LVC `from`, `SymbolRef<T>`, the SymbolPublisher node | next |
+| Versions in a process: no subscriber newer than a publisher of its thread, `upgrade()` sets new fields | done |
+| `SymbolRef<T>`, the SymbolPublisher node, SymbolRef over the network | next |
 | Threads of the nodes, Disruptor, ThrottleDisruptor and ConflatedDisruptor nodes between them | done |
 | LVC nodes | done, without shared memory |
 | Symbol tables, hierarchies, views by a parent or an older version, any thread | done |

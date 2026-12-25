@@ -46,6 +46,7 @@ fn book() -> RecordInfo {
         parent: None,
         identity: None,
         key: None,
+        upgrade: None,
     }
 }
 

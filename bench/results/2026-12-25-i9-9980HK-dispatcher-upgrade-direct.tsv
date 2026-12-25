@@ -1,0 +1,123 @@
+# dispatcher bench, before = message-symbols cf78e8e, after = message-versions; both -align-all-functions=6
+# load before: 11:07  up 8 days, 13:37, 2 users, load averages: 3.35 6.53 9.37
+round	build	case	fastest_ns	median_ns	p99_ns
+1	before	order, no subscriber	2.44	2.51	3.17
+1	before	order, 1 subscriber	4.33	4.36	9.93
+1	before	order, 4 subscribers	8.20	8.60	18.19
+1	before	order, 16 subscribers	24.62	28.16	46.80
+1	before	order through a chain of 3 nodes	13.84	16.20	26.60
+1	before	order v1 to a v2 subscriber (copy)	19.30	20.37	38.68
+1	before	book of 10 levels, 1 subscriber	12.53	14.41	22.09
+1	before	book v1, a v1 and a v2 subscriber (copy)	63.70	78.56	102.74
+1	after	order, no subscriber	2.23	2.51	3.21
+1	after	order, 1 subscriber	5.01	5.30	7.01
+1	after	order, 4 subscribers	8.83	10.07	15.02
+1	after	order, 16 subscribers	24.06	27.02	41.56
+1	after	order through a chain of 3 nodes	12.92	14.59	21.74
+1	after	order v1 to a v2 subscriber (copy)	15.15	17.78	25.86
+1	after	order v1 to a v2 subscriber with upgrade() (copy)	15.19	16.95	30.23
+1	after	book of 10 levels, 1 subscriber	13.19	14.83	21.05
+1	after	book v1, a v1 and a v2 subscriber (copy)	65.26	79.92	102.35
+2	before	order, no subscriber	2.23	2.51	3.15
+2	before	order, 1 subscriber	5.17	5.30	6.48
+2	before	order, 4 subscribers	8.20	9.84	18.84
+2	before	order, 16 subscribers	24.60	24.61	49.69
+2	before	order through a chain of 3 nodes	13.16	13.78	26.44
+2	before	order v1 to a v2 subscriber (copy)	15.22	19.04	36.44
+2	before	book of 10 levels, 1 subscriber	13.15	15.62	20.73
+2	before	book v1, a v1 and a v2 subscriber (copy)	63.56	78.60	102.21
+2	after	order, no subscriber	2.51	2.51	3.25
+2	after	order, 1 subscriber	4.33	5.29	8.35
+2	after	order, 4 subscribers	8.48	10.69	14.61
+2	after	order, 16 subscribers	24.06	26.48	38.15
+2	after	order through a chain of 3 nodes	14.17	15.19	27.43
+2	after	order v1 to a v2 subscriber (copy)	15.26	19.63	34.60
+2	after	order v1 to a v2 subscriber with upgrade() (copy)	15.54	18.93	34.49
+2	after	book of 10 levels, 1 subscriber	13.49	16.79	28.18
+2	after	book v1, a v1 and a v2 subscriber (copy)	65.65	81.20	104.71
+3	before	order, no subscriber	2.44	2.51	3.71
+3	before	order, 1 subscriber	4.33	5.15	9.96
+3	before	order, 4 subscribers	8.59	9.02	18.08
+3	before	order, 16 subscribers	24.06	24.70	45.23
+3	before	order through a chain of 3 nodes	13.39	13.78	27.17
+3	before	order v1 to a v2 subscriber (copy)	15.21	15.76	28.77
+3	before	book of 10 levels, 1 subscriber	12.25	13.71	19.75
+3	before	book v1, a v1 and a v2 subscriber (copy)	62.26	78.35	103.09
+3	after	order, no subscriber	2.51	2.51	3.25
+3	after	order, 1 subscriber	4.54	5.29	9.60
+3	after	order, 4 subscribers	10.03	11.30	15.59
+3	after	order, 16 subscribers	24.60	25.97	39.83
+3	after	order through a chain of 3 nodes	12.64	15.32	17.45
+3	after	order v1 to a v2 subscriber (copy)	14.82	17.15	27.31
+3	after	order v1 to a v2 subscriber with upgrade() (copy)	14.87	17.66	27.71
+3	after	book of 10 levels, 1 subscriber	14.66	15.83	17.30
+3	after	book v1, a v1 and a v2 subscriber (copy)	64.20	75.84	112.14
+4	before	order, no subscriber	2.15	2.15	2.22
+4	before	order, 1 subscriber	4.65	4.89	5.68
+4	before	order, 4 subscribers	9.02	9.26	11.21
+4	before	order, 16 subscribers	23.53	27.07	30.28
+4	before	order through a chain of 3 nodes	12.88	14.40	24.71
+4	before	order v1 to a v2 subscriber (copy)	16.70	17.78	19.64
+4	before	book of 10 levels, 1 subscriber	12.25	14.42	19.90
+4	before	book v1, a v1 and a v2 subscriber (copy)	63.34	73.36	102.65
+4	after	order, no subscriber	2.10	2.51	4.39
+4	after	order, 1 subscriber	4.33	4.33	11.72
+4	after	order, 4 subscribers	10.23	11.19	16.61
+4	after	order, 16 subscribers	24.06	27.00	33.94
+4	after	order through a chain of 3 nodes	12.64	14.54	20.06
+4	after	order v1 to a v2 subscriber (copy)	14.50	17.48	22.89
+4	after	order v1 to a v2 subscriber with upgrade() (copy)	14.50	16.95	23.33
+4	after	book of 10 levels, 1 subscriber	13.16	13.94	24.71
+4	after	book v1, a v1 and a v2 subscriber (copy)	66.57	81.44	113.12
+5	before	order, no subscriber	2.51	2.51	3.80
+5	before	order, 1 subscriber	5.29	5.30	7.77
+5	before	order, 4 subscribers	10.02	10.64	19.34
+5	before	order, 16 subscribers	25.78	30.07	44.97
+5	before	order through a chain of 3 nodes	13.85	15.10	24.37
+5	before	order v1 to a v2 subscriber (copy)	14.34	15.87	28.59
+5	before	book of 10 levels, 1 subscriber	12.26	13.84	23.93
+5	before	book v1, a v1 and a v2 subscriber (copy)	63.79	73.92	101.38
+5	after	order, no subscriber	2.15	2.51	5.60
+5	after	order, 1 subscriber	4.54	4.56	12.71
+5	after	order, 4 subscribers	8.59	10.82	16.07
+5	after	order, 16 subscribers	24.60	30.08	45.04
+5	after	order through a chain of 3 nodes	15.16	15.43	28.55
+5	after	order v1 to a v2 subscriber (copy)	16.23	19.77	29.33
+5	after	order v1 to a v2 subscriber with upgrade() (copy)	15.31	17.66	31.58
+5	after	book of 10 levels, 1 subscriber	13.48	14.69	29.71
+5	after	book v1, a v1 and a v2 subscriber (copy)	68.33	81.68	107.31
+6	before	order, no subscriber	2.10	2.66	3.93
+6	before	order, 1 subscriber	4.54	5.16	10.44
+6	before	order, 4 subscribers	8.59	10.03	20.89
+6	before	order, 16 subscribers	25.78	30.11	47.67
+6	before	order through a chain of 3 nodes	13.87	17.36	30.61
+6	before	order v1 to a v2 subscriber (copy)	16.24	19.25	31.47
+6	before	book of 10 levels, 1 subscriber	13.13	15.62	29.42
+6	before	book v1, a v1 and a v2 subscriber (copy)	66.29	76.59	101.44
+6	after	order, no subscriber	2.15	2.15	4.10
+6	after	order, 1 subscriber	4.33	4.56	7.82
+6	after	order, 4 subscribers	8.81	9.98	12.05
+6	after	order, 16 subscribers	23.53	28.51	51.15
+6	after	order through a chain of 3 nodes	13.09	15.27	24.94
+6	after	order v1 to a v2 subscriber (copy)	15.15	18.88	28.22
+6	after	order v1 to a v2 subscriber with upgrade() (copy)	15.15	18.89	21.90
+6	after	book of 10 levels, 1 subscriber	13.63	15.96	18.93
+6	after	book v1, a v1 and a v2 subscriber (copy)	62.82	77.33	90.31
+7	before	order, no subscriber	1.96	2.05	3.73
+7	before	order, 1 subscriber	4.14	4.76	10.53
+7	before	order, 4 subscribers	8.24	10.21	11.80
+7	before	order, 16 subscribers	24.60	30.07	50.58
+7	before	order through a chain of 3 nodes	13.17	15.28	20.61
+7	before	order v1 to a v2 subscriber (copy)	15.23	19.05	24.35
+7	before	book of 10 levels, 1 subscriber	12.44	13.72	17.92
+7	before	book v1, a v1 and a v2 subscriber (copy)	62.37	76.91	87.30
+7	after	order, no subscriber	1.96	2.10	5.98
+7	after	order, 1 subscriber	4.14	4.89	6.87
+7	after	order, 4 subscribers	8.20	10.09	18.22
+7	after	order, 16 subscribers	24.06	27.19	38.95
+7	after	order through a chain of 3 nodes	14.20	17.91	27.20
+7	after	order v1 to a v2 subscriber (copy)	15.16	18.51	21.44
+7	after	order v1 to a v2 subscriber with upgrade() (copy)	15.12	17.66	29.75
+7	after	book of 10 levels, 1 subscriber	13.32	15.77	22.86
+7	after	book v1, a v1 and a v2 subscriber (copy)	64.91	76.65	84.47
+# load after: 11:08  up 8 days, 13:37, 2 users, load averages: 3.52 6.26 9.17

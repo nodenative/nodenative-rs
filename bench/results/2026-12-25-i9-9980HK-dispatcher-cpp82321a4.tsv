@@ -1,0 +1,181 @@
+bench	program	case	fastest	median	p99
+dispatcher	cpp-lto	order, no subscriber	4.18	4.18	5.62
+dispatcher	cpp-lto	order, 1 subscriber	5.38	5.41	7.01
+dispatcher	cpp-lto	order, 4 subscribers	10.58	11.15	17.80
+dispatcher	cpp-lto	order, 16 subscribers	30.07	30.92	34.84
+dispatcher	cpp-lto	order through a chain of 3 nodes	15.73	15.76	18.61
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	16.38	16.90	27.91
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	15.46	17.92	24.89
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	12.53	12.78	15.31
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	108.49	116.37	126.45
+dispatcher	rust	order, no subscriber	3.34	3.35	4.17
+dispatcher	rust	order, 1 subscriber	5.64	5.77	6.70
+dispatcher	rust	order, 4 subscribers	10.58	10.77	12.58
+dispatcher	rust	order, 16 subscribers	29.55	32.11	171.04
+dispatcher	rust	order through a chain of 3 nodes	18.14	18.48	58.66
+dispatcher	rust	order v1 to a v2 subscriber (copy)	19.27	23.91	33.94
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	24.88	31.60	55.15
+dispatcher	rust	book of 10 levels, 1 subscriber	14.93	18.60	29.48
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	64.42	80.96	120.10
+dispatcher	rust-lto	order, no subscriber	2.15	2.20	2.95
+dispatcher	rust-lto	order, 1 subscriber	4.78	4.78	5.64
+dispatcher	rust-lto	order, 4 subscribers	8.50	9.90	14.23
+dispatcher	rust-lto	order, 16 subscribers	24.20	29.28	51.09
+dispatcher	rust-lto	order through a chain of 3 nodes	13.15	14.90	22.24
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	16.26	19.89	27.61
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	17.02	20.82	23.86
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.29	14.49	28.74
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	56.48	67.98	97.72
+dispatcher	cpp	order, no subscriber	2.90	3.34	8.46
+dispatcher	cpp	order, 1 subscriber	4.30	4.88	6.06
+dispatcher	cpp	order, 4 subscribers	9.58	10.62	13.69
+dispatcher	cpp	order, 16 subscribers	27.46	30.08	48.74
+dispatcher	cpp	order through a chain of 3 nodes	11.95	14.93	25.65
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	14.32	16.19	18.18
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	13.27	15.57	31.00
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.50	11.81	22.50
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	97.29	108.56	158.01
+dispatcher	rust	order, no subscriber	3.25	3.35	4.26
+dispatcher	rust	order, 1 subscriber	4.64	5.10	6.27
+dispatcher	rust	order, 4 subscribers	9.51	9.81	17.50
+dispatcher	rust	order, 16 subscribers	24.71	30.57	41.14
+dispatcher	rust	order through a chain of 3 nodes	14.45	14.95	23.82
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.32	17.35	32.08
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	16.52	19.54	33.40
+dispatcher	rust	book of 10 levels, 1 subscriber	12.09	14.78	17.62
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	64.40	76.74	104.89
+dispatcher	rust-lto	order, no subscriber	2.51	2.52	2.65
+dispatcher	rust-lto	order, 1 subscriber	4.78	5.44	6.53
+dispatcher	rust-lto	order, 4 subscribers	10.52	11.01	19.37
+dispatcher	rust-lto	order, 16 subscribers	23.67	25.88	36.56
+dispatcher	rust-lto	order through a chain of 3 nodes	13.61	15.68	21.79
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	16.63	18.69	29.52
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	17.01	20.87	38.57
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	14.56	17.16	27.09
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	58.78	73.69	107.42
+dispatcher	cpp	order, no subscriber	3.62	3.63	4.62
+dispatcher	cpp	order, 1 subscriber	5.01	6.05	7.47
+dispatcher	cpp	order, 4 subscribers	9.58	10.25	15.86
+dispatcher	cpp	order, 16 subscribers	27.46	29.55	48.69
+dispatcher	cpp	order through a chain of 3 nodes	12.21	13.15	21.77
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.08	14.67	22.78
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	13.81	15.28	28.62
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.27	10.74	17.22
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	94.45	109.31	152.09
+dispatcher	cpp-lto	order, no subscriber	3.34	3.42	5.73
+dispatcher	cpp-lto	order, 1 subscriber	4.24	4.92	10.80
+dispatcher	cpp-lto	order, 4 subscribers	10.59	11.25	22.89
+dispatcher	cpp-lto	order, 16 subscribers	26.49	31.02	55.92
+dispatcher	cpp-lto	order through a chain of 3 nodes	13.03	13.34	22.61
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	14.09	16.94	32.35
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	17.54	17.98	25.46
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	12.20	12.81	17.31
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	91.85	116.68	137.54
+dispatcher	rust-lto	order, no subscriber	2.05	2.05	3.80
+dispatcher	rust-lto	order, 1 subscriber	4.89	5.02	5.84
+dispatcher	rust-lto	order, 4 subscribers	8.50	10.03	12.43
+dispatcher	rust-lto	order, 16 subscribers	25.29	29.70	52.45
+dispatcher	rust-lto	order through a chain of 3 nodes	13.45	15.54	25.96
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	16.26	21.30	32.91
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	16.88	19.81	36.57
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.90	16.09	22.52
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	58.92	67.03	108.66
+dispatcher	cpp	order, no subscriber	2.96	3.03	7.67
+dispatcher	cpp	order, 1 subscriber	4.10	4.56	10.66
+dispatcher	cpp	order, 4 subscribers	9.80	10.78	23.93
+dispatcher	cpp	order, 16 subscribers	28.71	35.09	40.99
+dispatcher	cpp	order through a chain of 3 nodes	12.48	13.89	20.48
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.67	16.70	31.38
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	14.13	15.21	27.65
+dispatcher	cpp	book of 10 levels, 1 subscriber	11.19	13.23	17.71
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	95.03	124.30	147.50
+dispatcher	cpp-lto	order, no subscriber	3.27	3.58	6.11
+dispatcher	cpp-lto	order, 1 subscriber	4.14	4.54	10.65
+dispatcher	cpp-lto	order, 4 subscribers	8.47	9.43	19.60
+dispatcher	cpp-lto	order, 16 subscribers	25.29	27.82	53.11
+dispatcher	cpp-lto	order through a chain of 3 nodes	12.59	14.18	28.61
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	13.44	14.40	27.18
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	14.35	17.82	27.10
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	10.25	12.54	21.90
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	93.53	117.58	147.74
+dispatcher	rust	order, no subscriber	3.34	3.35	6.45
+dispatcher	rust	order, 1 subscriber	5.63	6.13	9.62
+dispatcher	rust	order, 4 subscribers	11.86	11.90	16.37
+dispatcher	rust	order, 16 subscribers	30.87	31.33	41.61
+dispatcher	rust	order through a chain of 3 nodes	15.54	18.25	24.79
+dispatcher	rust	order v1 to a v2 subscriber (copy)	16.09	17.55	28.53
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	16.49	18.58	32.88
+dispatcher	rust	book of 10 levels, 1 subscriber	11.73	12.22	26.03
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	66.05	81.09	108.41
+dispatcher	cpp	order, no subscriber	3.62	3.62	5.65
+dispatcher	cpp	order, 1 subscriber	5.02	5.09	7.29
+dispatcher	cpp	order, 4 subscribers	10.26	11.98	20.51
+dispatcher	cpp	order, 16 subscribers	28.71	35.14	47.00
+dispatcher	cpp	order through a chain of 3 nodes	12.52	13.16	30.98
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.67	14.35	28.12
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	15.06	17.67	26.59
+dispatcher	cpp	book of 10 levels, 1 subscriber	12.78	13.20	20.03
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	99.14	122.88	161.22
+dispatcher	cpp-lto	order, no subscriber	3.76	4.18	8.02
+dispatcher	cpp-lto	order, 1 subscriber	5.15	5.30	7.63
+dispatcher	cpp-lto	order, 4 subscribers	10.58	11.14	14.84
+dispatcher	cpp-lto	order, 16 subscribers	30.07	30.93	37.04
+dispatcher	cpp-lto	order through a chain of 3 nodes	13.49	15.74	30.13
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	15.99	16.99	22.14
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	17.29	17.96	24.31
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	11.53	12.47	14.84
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	110.28	117.25	140.06
+dispatcher	rust	order, no subscriber	3.34	3.35	4.70
+dispatcher	rust	order, 1 subscriber	5.65	5.80	7.66
+dispatcher	rust	order, 4 subscribers	10.18	11.89	17.83
+dispatcher	rust	order, 16 subscribers	24.74	29.58	41.97
+dispatcher	rust	order through a chain of 3 nodes	14.83	15.27	24.42
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.38	19.24	34.43
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	16.86	20.25	40.03
+dispatcher	rust	book of 10 levels, 1 subscriber	12.57	14.78	20.60
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	60.67	69.56	95.59
+dispatcher	rust-lto	order, no subscriber	2.05	2.44	3.70
+dispatcher	rust-lto	order, 1 subscriber	4.56	4.56	12.32
+dispatcher	rust-lto	order, 4 subscribers	8.66	8.99	19.71
+dispatcher	rust-lto	order, 16 subscribers	25.29	29.34	54.01
+dispatcher	rust-lto	order through a chain of 3 nodes	13.90	14.68	28.32
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	16.13	18.76	37.34
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	17.00	19.77	32.80
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.90	15.41	18.20
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	57.96	68.93	95.99
+dispatcher	cpp-lto	order, no subscriber	3.42	4.18	7.58
+dispatcher	cpp-lto	order, 1 subscriber	4.33	4.67	7.80
+dispatcher	cpp-lto	order, 4 subscribers	8.66	9.78	16.27
+dispatcher	cpp-lto	order, 16 subscribers	24.73	27.14	50.18
+dispatcher	cpp-lto	order through a chain of 3 nodes	12.87	13.51	27.55
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	13.15	14.64	20.54
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	14.04	16.14	29.01
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	10.43	11.02	19.69
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	89.70	101.47	144.16
+dispatcher	rust	order, no subscriber	2.62	2.94	7.57
+dispatcher	rust	order, 1 subscriber	4.39	5.07	5.96
+dispatcher	rust	order, 4 subscribers	9.14	10.81	19.56
+dispatcher	rust	order, 16 subscribers	25.26	27.69	52.18
+dispatcher	rust	order through a chain of 3 nodes	15.64	19.21	33.53
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.85	19.49	34.39
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	16.42	18.65	28.84
+dispatcher	rust	book of 10 levels, 1 subscriber	11.60	12.22	25.74
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	62.29	70.02	90.96
+dispatcher	rust-lto	order, no subscriber	2.05	2.05	3.32
+dispatcher	rust-lto	order, 1 subscriber	4.36	4.56	6.50
+dispatcher	rust-lto	order, 4 subscribers	8.39	9.31	20.78
+dispatcher	rust-lto	order, 16 subscribers	23.68	27.29	47.29
+dispatcher	rust-lto	order through a chain of 3 nodes	14.10	15.59	27.53
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	16.49	18.41	26.90
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	16.27	18.71	28.65
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.29	14.04	23.97
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	57.26	67.39	82.02
+dispatcher	cpp	order, no subscriber	2.72	2.84	7.36
+dispatcher	cpp	order, 1 subscriber	3.76	4.36	6.25
+dispatcher	cpp	order, 4 subscribers	9.37	10.03	17.21
+dispatcher	cpp	order, 16 subscribers	27.46	29.37	47.25
+dispatcher	cpp	order through a chain of 3 nodes	11.71	13.15	26.49
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	13.37	15.84	31.53
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	14.13	16.38	27.36
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.27	10.96	16.56
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	95.48	105.03	135.79

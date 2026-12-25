@@ -114,6 +114,24 @@ impl<H: ArrayHeader> Flex<H> {
         record
     }
 
+    /// The record in `bytes`, e.g. a copy into memory of its own. Panics unless they are aligned to 8, and have the
+    /// struct and a multiple of 8 bytes: the arrays are found through the descriptors when they are read.
+    pub fn from_bytes_mut(bytes: &mut [u8]) -> &mut Self {
+        let fits = bytes.as_ptr().cast::<u64>().is_aligned()
+            && bytes.len() >= size_of::<H>()
+            && bytes.len().is_multiple_of(8);
+        assert!(
+            fits,
+            "{} bytes at {:p} are not a record {}",
+            bytes.len(),
+            bytes.as_ptr(),
+            <H as ArrayHeader>::INFO.name
+        );
+        // SAFETY: aligned and as long as the struct and whole words of the tail, which H's size, a multiple of 8
+        // (RecordInfo::with_arrays), starts on; any bytes are a valid H (Pod) and u64; borrowed mutably as bytes was
+        unsafe { &mut *Self::fat(bytes.as_mut_ptr(), bytes.len()) }
+    }
+
     /// The pointer to a record of `len` bytes, a multiple of 8
     #[inline(always)]
     fn fat(ptr: *mut u8, len: usize) -> *mut Self {
