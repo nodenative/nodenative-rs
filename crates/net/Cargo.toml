@@ -27,7 +27,7 @@ tracing.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Networking_WinSock"] }
+windows-sys = { workspace = true, features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [dev-dependencies]
 nodenative = { path = "../nodenative" }

@@ -29,6 +29,46 @@ pub(crate) mod error {
     pub(crate) const TOO_LARGE: i32 = WinSock::WSAEMSGSIZE;
 }
 
+/// A UDP socket of the family of `address`. On Windows, a datagram that a closed port refused (ICMP) would fail the
+/// next receive with `WSAECONNRESET`: turned off, as the C++ nodenative and quinn do. Elsewhere such an error reaches
+/// only a connected socket.
+fn udp_socket(address: SocketAddr) -> io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(windows)]
+    no_reset_reports(&socket).map_err(at("SIO_UDP_CONNRESET"))?;
+    Ok(socket)
+}
+
+/// Turns off the reports of an ICMP "port unreachable" to the receives of `socket` (`SIO_UDP_CONNRESET`)
+#[cfg(windows)]
+fn no_reset_reports(socket: &Socket) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+
+    use windows_sys::Win32::Networking::WinSock::{SIO_UDP_CONNRESET, SOCKET_ERROR, WSAIoctl};
+
+    let report: u32 = 0; // a BOOL: FALSE
+    let mut returned = 0;
+    // SAFETY: `socket` stays open through the call; the input is the 4 bytes of `report`, which outlive it; no output
+    // buffer, no overlapped I/O
+    let status = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            (&raw const report).cast(),
+            4,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    if status == SOCKET_ERROR {
+        return Err(io::Error::last_os_error()); // WSAGetLastError is GetLastError
+    }
+    Ok(())
+}
+
 /// A socket that sends to `destination`, a multicast group or one address: connected to it, so that a send names no
 /// address. For a group: `ttl` hops, through `interface` (an IPv4 address), and the host's own subscribers receive it.
 pub(crate) fn udp_sender(
@@ -37,7 +77,7 @@ pub(crate) fn udp_sender(
     ttl: u8,
     send_buffer: Option<usize>,
 ) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::for_address(destination), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = udp_socket(destination)?;
     if let Some(size) = send_buffer {
         // macOS: also the largest datagram, 9216 bytes by default
         socket.set_send_buffer_size(size).map_err(at("SO_SNDBUF"))?;
@@ -70,7 +110,7 @@ pub(crate) fn quic_socket(
     send_buffer: Option<usize>,
     receive_buffer: Option<usize>,
 ) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = udp_socket(address)?;
     if let Some(size) = send_buffer {
         socket.set_send_buffer_size(size).map_err(at("SO_SNDBUF"))?;
     }
@@ -89,12 +129,14 @@ pub(crate) fn udp_receiver(
     interface: Option<Ipv4Addr>,
     receive_buffer: Option<usize>,
 ) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = udp_socket(address)?;
     let multicast = address.ip().is_multicast();
-    socket.set_reuse_address(true)?;
+    // Several receivers of a group on a host. Not for an address of the host: Linux and Windows would let a second
+    // subscriber take its port, and only one would get the datagrams.
     if multicast {
+        socket.set_reuse_address(true)?;
         #[cfg(unix)]
-        socket.set_reuse_port(true)?; // several receivers of a group on a host
+        socket.set_reuse_port(true)?;
     }
     if let Some(size) = receive_buffer {
         socket.set_recv_buffer_size(size).map_err(at("SO_RCVBUF"))?;

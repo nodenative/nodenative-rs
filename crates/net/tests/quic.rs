@@ -509,7 +509,10 @@ fn a_backlog_is_dropped_and_shown_at_once() {
     assert!(gaps > 0);
     assert!(subscriber(&mut b, |node| node.connected()), "the connection stays");
     // A symbol of the round before the last, which waited when what waited was dropped: its Symbol frame went again
-    std::thread::sleep(Duration::from_millis(500)); // the announcement goes as the congestion window lets it
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    let name = MainSymbol::new(&format!("S{}", sent - 1500)).unwrap();
+    // The announcement goes as the congestion window lets it: on Windows, it took more than 500 ms
+    wait_for("its Symbol frame", || table.find(&name).is_some());
     let (before, ..) = counts(&mut b);
     SYMBOL.store(sent - 1500, Ordering::Release);
     send_up_to(&mut a, sent + 5, sent + 5);

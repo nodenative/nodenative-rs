@@ -214,6 +214,12 @@ dropped, and the sequence goes on from it: the subscriber starts at the first me
 again. `heartbeats()` counts the heartbeats. A datagram that doesn't hold whole and valid frames is counted by
 `invalid_datagrams()`. `port()` gives the port it receives on, also when the system chose it.
 
+A UdpSubscriber at an address of the host has its port alone: a second one fails to start. Several of them may join
+one multicast group on a host. A burst larger than the buffers of the system loses datagrams, also over QUIC: on
+Windows, a test lost some of a 128 KB message with the system's buffers, and none with `sendBuffer` and
+`receiveBuffer` of 1 MiB. On Windows, an ICMP error of an earlier datagram doesn't fail the next receive
+(`SIO_UDP_CONNRESET` is off), as on Linux and macOS.
+
 The subscriber puts the Part frames of each publisher together, and reads the frame once all its pieces came, in order.
 A piece lost or out of order loses the frame: a lost message shows its gap at the next one, as when it is lost whole.
 The pieces of the next frame start another one. Pieces of one frame with two sizes, or that don't make one frame, count
@@ -471,6 +477,7 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | QUIC subscribers beyond 1024 are ignored: they time out | Refused at once | The subscriber knows, and tries again after `reconnect` |
 | A frame that started in QUIC Parts may go whole, once the connection's datagrams grew | It ends in Parts | The next frame in Parts lost its start ([nodenative#78](https://github.com/nodenative/nodenative/issues/78)) |
 | The QUIC publisher reads its socket when the system says it is readable | At every turn while a handshake goes on or frames wait, otherwise every millisecond | A system call less at each turn: the messages don't wait for it |
+| A UdpSubscriber sets `SO_REUSEADDR` also at an address of the host | Only for a multicast group | Linux and Windows let a second subscriber share the port, and only one gets the datagrams: its start fails instead ([nodenative#81](https://github.com/nodenative/nodenative/issues/81)) |
 | The next part of a QUIC recovery once less than 64 KiB of its stream is unsent | Once the connection takes it: it keeps at most 1 MiB that the subscriber didn't acknowledge | quinn-proto doesn't say what it didn't send yet |
 
 Not there yet, refused by the config: `fullDisruptorReport`; `sendBuffer` and `receiveBuffer` of the TCP nodes.
