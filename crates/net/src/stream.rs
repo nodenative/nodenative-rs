@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use nodenative_channel as channel;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
-use nodenative_core::{SymbolId, SymbolStore};
+use nodenative_core::{RecordInfo, SymbolId, SymbolStore};
 use nodenative_engine::{RingMessage, RingStart};
 
 use crate::wire;
@@ -89,6 +89,24 @@ impl Feed {
     }
 }
 
+/// What the Hello frames of a publisher say
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hello<'a> {
+    /// Random, new at each start
+    pub(crate) session: u64,
+    pub(crate) publisher: &'a str,
+    /// UDP: the TCP port of the recovery, 0 for none
+    pub(crate) recovery_port: u16,
+    /// The type of the publisher's symbol table, whose levels the Hello gives
+    pub(crate) table: Option<&'static RecordInfo>,
+}
+
+impl Hello<'_> {
+    fn append(&self, out: &mut Vec<u8>) {
+        wire::append_hello(out, self.session, self.publisher, self.recovery_port, self.table);
+    }
+}
+
 /// The frames that wait to be sent, and the names and symbols already sent: each goes before the first message with it
 #[derive(Default)]
 pub(crate) struct Stream {
@@ -128,20 +146,15 @@ struct Partly {
 
 impl Stream {
     /// For the names of a ring, starting with a Hello
-    pub(crate) fn new(names: usize, session: u64, publisher: &str, recovery_port: u16) -> Self {
+    pub(crate) fn new(names: usize, hello: Hello<'_>) -> Self {
         let mut stream = Self { names: vec![false; names], ..Self::default() };
-        wire::append_hello(&mut stream.out, session, publisher, recovery_port);
+        hello.append(&mut stream.out);
         stream
     }
 
     /// For a stream that announces itself again (UDP): it keeps the Symbol frames it sends
-    pub(crate) fn with_announcements(
-        names: usize,
-        session: u64,
-        publisher: &str,
-        recovery_port: u16,
-    ) -> Self {
-        Self { symbol_frames: Some(Vec::new()), ..Self::new(names, session, publisher, recovery_port) }
+    pub(crate) fn with_announcements(names: usize, hello: Hello<'_>) -> Self {
+        Self { symbol_frames: Some(Vec::new()), ..Self::new(names, hello) }
     }
 
     /// Appends a message, after the Name of its name and the Symbol of its symbol the first time
@@ -169,14 +182,8 @@ impl Stream {
     /// Starts an announcement, for the UDP subscribers that started later, or lost frames: the Hello and the Names
     /// sent so far, now, then the Symbols sent so far, a part at each `announce_more`. Those sent partly filled that
     /// `names.table` filled more since go as they are now.
-    pub(crate) fn announce(
-        &mut self,
-        session: u64,
-        publisher: &str,
-        recovery_port: u16,
-        names: &mut Names<'_>,
-    ) {
-        wire::append_hello(&mut self.out, session, publisher, recovery_port);
+    pub(crate) fn announce(&mut self, hello: Hello<'_>, names: &mut Names<'_>) {
+        hello.append(&mut self.out);
         for (kind, message) in names.messages.iter().enumerate() {
             if self.names[kind] {
                 wire::append_name(&mut self.out, kind as u32, &message.name, message.info);

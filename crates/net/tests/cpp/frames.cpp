@@ -25,6 +25,13 @@ int main() {
   wire::appendHello(out, 0x0102030405060708, "feed", 9002);
   print("hello", out);
 
+  // With the levels of the publisher's symbol type: an option, a stock, the name, which tells the symbols apart
+  const SymbolLevel levels[] = {
+      {typeIdOf("h.Option"), 1, 96}, {typeIdOf("h.Stock"), 2, 88}, {typeIdOf("main"), 1, 64}};
+  out.clear();
+  wire::appendHello(out, 0x0102030405060708, "feed", 9002, levels, 2);
+  print("hello-levels", out);
+
   // md.Book version 2: a struct of 40 bytes, 2 arrays with their descriptors at 8
   RecordInfo info{};
   info.id = typeIdOf("md.Book");

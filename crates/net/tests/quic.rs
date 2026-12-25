@@ -1088,7 +1088,7 @@ fn a_recovery_on_a_stream_is_tried_again() {
     let port = fake.port();
     fake.connected();
     let hello = |out: &mut Vec<u8>| {
-        wire::append_hello(out, 8, "one", port);
+        wire::append_hello(out, 8, "one", port, None);
         wire::append_name(out, 0, "Quotes", QuoteMsg::INFO);
     };
     fake.datagram(|out| {

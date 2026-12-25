@@ -320,7 +320,7 @@ fn a_publisher_of_another_protocol() {
                 let connection = rustls::ServerConnection::new(Arc::new(config.clone())).unwrap();
                 let mut tls = rustls::StreamOwned::new(connection, stream);
                 let mut hello = Vec::new();
-                wire::append_hello(&mut hello, 1, "other", 0);
+                wire::append_hello(&mut hello, 1, "other", 0, None);
                 wire::append_name(&mut hello, 0, "Quotes", QuoteMsg::INFO);
                 wire::append_message(&mut hello, 1, 0, 1, bytemuck::bytes_of(&QuoteMsg { seq: 1 }), 0);
                 if tls.write_all(&hello).and_then(|()| tls.flush()).is_ok() {

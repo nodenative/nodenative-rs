@@ -735,7 +735,7 @@ fn the_newest_value_wins() {
         wire::append_message(out, sequence, 0, seq % 5, bytemuck::bytes_of(&record), wire::CONFLATED);
     };
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_hello(&mut out, 7, "fake", 0, None);
     wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
     quote(&mut out, 5, 5); // symbol 0, live
     quote(&mut out, 6, 6); // symbol 1, live
@@ -948,7 +948,7 @@ fn gaps_late_and_wrong_messages() {
     let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
     fake.accept();
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_hello(&mut out, 7, "fake", 0, None);
     quote(&mut out, 1, 1); // before its Name frame
     wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
     wire::append_name(&mut out, 1, "Things", ThingMsg::INFO); // not a name of the subscriber
@@ -982,7 +982,7 @@ fn wrong_data_closes_the_connection() {
     let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
     fake.accept();
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_hello(&mut out, 7, "fake", 0, None);
     out.extend_from_slice(&[12, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // a frame of 12 bytes
     fake.send(&out);
     fake.closed();
@@ -990,7 +990,7 @@ fn wrong_data_closes_the_connection() {
     // It connects again, and counts the connection at the first frame
     fake.accept();
     let mut hello = Vec::new();
-    wire::append_hello(&mut hello, 8, "fake", 0);
+    wire::append_hello(&mut hello, 8, "fake", 0, None);
     fake.send(&hello);
     wait_for("the second connection", || counts(&mut b).4 == 2);
 }
@@ -1012,7 +1012,7 @@ fn connected_at_the_first_frame() {
         "accepted, no frame"
     );
     let mut hello = Vec::new();
-    wire::append_hello(&mut hello, 7, "fake", 0);
+    wire::append_hello(&mut hello, 7, "fake", 0, None);
     let (first, rest) = hello.split_at(hello.len() / 2);
     fake.send(first);
     std::thread::sleep(Duration::from_millis(50));
@@ -1048,7 +1048,7 @@ fn a_message_of_another_type() {
     let mut b = engine(1, &subscribing(fake.port(), "Tally", QUOTES_AND_BOOKS));
     fake.accept();
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_hello(&mut out, 7, "fake", 0, None);
     wire::append_name(&mut out, 0, "Quotes", ThingMsg::INFO);
     wire::append_message(&mut out, 1, 0, 0, bytemuck::bytes_of(&ThingMsg { x: 1 }), 0);
     quote(&mut out, 2, 1); // the name 0 is still a Thing

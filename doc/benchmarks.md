@@ -899,6 +899,27 @@ the rounds.
   C++ measured 3 to 4% more for the same change (its PR 63).
 - The round trip through a relay with symbols is the same.
 
+### Symbols of another level
+
+The Hello gives the levels of the type of the publisher's table, and the subscriber reads the part of each new symbol
+that its table has in common with them ([symbols](symbols.md#symbols-from-other-processes)). A Symbol frame of a
+known symbol costs what it did: the subscriber computes that part only for a symbol it doesn't have yet, or one
+received partly filled. The announcement of [announce.rs](../crates/net/benches/announce.rs), before (`b031662`) and
+after, default builds and builds with every function aligned to 64, in turns, the order swapped each round, 5 rounds,
+2026-12-25 15:31, load 2.7 to 3.0 at the start of the rounds:
+[2026-12-25-i9-9980HK-symbol-levels-announce.tsv](../bench/results/2026-12-25-i9-9980HK-symbol-levels-announce.tsv).
+Medians of the rounds.
+
+| µs an announcement of 10000 known symbols | Build | Before | After | Rounds slower after |
+|---|---|---:|---:|---:|
+| Median | default | 1684 | 1667 | 2 of 5 |
+| Median | aligned to 64 | 1684 | 1693 | 2 of 5 |
+| Fastest | default | 1515 | 1493 | |
+| Fastest | aligned to 64 | 1492 | 1499 | |
+
+The same within the noise: the rounds differ by -73 to +69 µs. C++ measured the same for its change (PR 67): 1545 µs
+for an announcement of 100k symbols, 1534 before.
+
 ### UDP recovery
 
 With `recovery`, the UdpPublisher copies each message into its table of latest values, as a TcpPublisher with

@@ -366,7 +366,7 @@ fn gaps_late_and_wrong_datagrams() {
     };
     let one = UdpSocket::bind("127.0.0.1:0").unwrap();
     send(&one, &|out| {
-        wire::append_hello(out, 7, "one", 0);
+        wire::append_hello(out, 7, "one", 0, None);
         wire::append_name(out, 0, "Quotes", QuoteV2Msg::INFO);
         quote(out, 1, 1);
     });
@@ -386,7 +386,7 @@ fn gaps_late_and_wrong_datagrams() {
     // Another publisher, with its own numbers: from 1 again
     let two = UdpSocket::bind("127.0.0.1:0").unwrap();
     send(&two, &|out| {
-        wire::append_hello(out, 8, "two", 0);
+        wire::append_hello(out, 8, "two", 0, None);
         wire::append_name(out, 3, "Quotes", QuoteV2Msg::INFO);
         wire::append_message(out, 1, 3, 1, bytemuck::bytes_of(&QuoteV2Msg { seq: 100, bid: 1, ask: 0 }), 0);
     });
@@ -425,7 +425,7 @@ fn a_symbol_index_keeps_its_symbol_for_the_session() {
     let one = UdpSocket::bind("127.0.0.1:0").unwrap();
     let send = |session: u64, sequence: u64, name: &str| {
         let mut out = Vec::new();
-        wire::append_hello(&mut out, session, "one", 0);
+        wire::append_hello(&mut out, session, "one", 0, None);
         wire::append_name(&mut out, 0, "Quotes", QuoteV2Msg::INFO);
         let symbol = MainSymbol::new(name).unwrap();
         wire::append_symbol(&mut out, 0, MainSymbol::INFO, bytemuck::bytes_of(&symbol), 0);
@@ -776,7 +776,7 @@ fn parts_by_hand() {
         frame
     };
     let mut hello = Vec::new();
-    wire::append_hello(&mut hello, 7, "test", 0);
+    wire::append_hello(&mut hello, 7, "test", 0, None);
     send(&hello);
     let mut name = Vec::new(); // the Name too may come in Parts
     wire::append_name(&mut name, 0, "Quotes", QuoteV2Msg::INFO);
@@ -1169,7 +1169,7 @@ fn a_recovery_is_tried_again_until_it_ends() {
 
     // No recovery port: nothing to connect to
     fake.send(|out| {
-        wire::append_hello(out, 7, "one", 0);
+        wire::append_hello(out, 7, "one", 0, None);
         wire::append_name(out, 0, "Quotes", QuoteV2Msg::INFO);
         quote_of(out, 1, 1, 0);
         quote_of(out, 4, 4, 0); // 2 and 3 lost
@@ -1179,21 +1179,21 @@ fn a_recovery_is_tried_again_until_it_ends() {
     assert_eq!(recoveries(&mut b), (0, 0));
 
     // The next Hello gives the port: the recovery starts. Closed at once, it is tried again 1 s later.
-    fake.send(|out| wire::append_hello(out, 7, "one", port));
+    fake.send(|out| wire::append_hello(out, 7, "one", port, None));
     let (first, at) = fake.accept();
     drop(first);
     // A new session of the publisher: wrong
     let (mut second, second_at) = fake.accept();
     assert!(second_at - at >= Duration::from_secs(1), "tried again after {:?}", second_at - at);
     let mut frames = Vec::new();
-    wire::append_hello(&mut frames, 9, "one", port);
+    wire::append_hello(&mut frames, 9, "one", port, None);
     second.write_all(&frames).unwrap();
     assert_eq!(second.read(&mut [0; 8]).unwrap(), 0, "closed by the subscriber");
     // Bytes 3 s after the start keep it going; nothing for 5 s after them gives it up
     let (mut third, third_at) = fake.accept();
     assert!(third_at - second_at >= Duration::from_secs(1));
     let mut frames = Vec::new();
-    wire::append_hello(&mut frames, 7, "one", port);
+    wire::append_hello(&mut frames, 7, "one", port, None);
     third.write_all(&frames).unwrap();
     std::thread::sleep(Duration::from_secs(3));
     let mut frames = Vec::new();
@@ -1211,7 +1211,7 @@ fn a_recovery_is_tried_again_until_it_ends() {
     fake.send(|out| quote_of(out, 5, 2, 0));
     wait_for("the live quote", || counts(&mut b).0 == 3);
     let mut frames = Vec::new();
-    wire::append_hello(&mut frames, 7, "one", port);
+    wire::append_hello(&mut frames, 7, "one", port, None);
     wire::append_name(&mut frames, 0, "Quotes", QuoteV2Msg::INFO);
     for (sequence, symbol) in [(6, 1), (2, 2), (3, 3), (4, 4)] {
         quote_of(&mut frames, sequence, symbol, wire::CONFLATED);
@@ -1261,19 +1261,19 @@ fn a_snapshot_at_each_session() {
 
     // Session 7 has no recovery: no snapshot, also once a Hello gives a port
     fake.send(|out| {
-        wire::append_hello(out, 7, "one", 0);
+        wire::append_hello(out, 7, "one", 0, None);
         wire::append_name(out, 0, "Quotes", QuoteV2Msg::INFO);
         quote_of(out, 1, 1, 0);
     });
     wait_for("the quote", || counts(&mut b).0 == 1);
     assert_eq!(quiet(&mut b), (0, 0, 0));
-    fake.send(|out| wire::append_hello(out, 7, "one", port));
+    fake.send(|out| wire::append_hello(out, 7, "one", port, None));
     assert_eq!(quiet(&mut b), (0, 0, 0));
 
     // Session 8: its snapshot, closed at once, then tried again 1 s later. Live quote 4 comes first: the older quote
     // 1 of the same symbol isn't published.
     fake.send(|out| {
-        wire::append_hello(out, 8, "one", port);
+        wire::append_hello(out, 8, "one", port, None);
         wire::append_name(out, 0, "Quotes", QuoteV2Msg::INFO);
         quote_of(out, 4, 0, 0);
     });
@@ -1282,7 +1282,7 @@ fn a_snapshot_at_each_session() {
     let (mut second, second_at) = fake.accept();
     assert!(second_at - at >= Duration::from_secs(1), "tried again after {:?}", second_at - at);
     let mut frames = Vec::new();
-    wire::append_hello(&mut frames, 8, "one", port);
+    wire::append_hello(&mut frames, 8, "one", port, None);
     wire::append_name(&mut frames, 0, "Quotes", QuoteV2Msg::INFO);
     quote_of(&mut frames, 1, 0, wire::CONFLATED);
     quote_of(&mut frames, 2, 2, wire::CONFLATED);
@@ -1293,17 +1293,17 @@ fn a_snapshot_at_each_session() {
     assert_eq!(seqs(&mut b), [1, 4, 2, 3]);
     // Its next Hellos: no snapshot again. A gap: no recovery without `recover`.
     fake.send(|out| {
-        wire::append_hello(out, 8, "one", port);
+        wire::append_hello(out, 8, "one", port, None);
         quote_of(out, 6, 1, 0); // 5 lost
     });
     wait_for("the quote", || counts(&mut b).0 == 5);
     assert_eq!(quiet(&mut b), (1, 0, 2));
 
     // Session 9: another snapshot, of nothing
-    fake.send(|out| wire::append_hello(out, 9, "one", port));
+    fake.send(|out| wire::append_hello(out, 9, "one", port, None));
     let (mut third, _) = fake.accept();
     let mut frames = Vec::new();
-    wire::append_hello(&mut frames, 9, "one", port);
+    wire::append_hello(&mut frames, 9, "one", port, None);
     wire::append_heartbeat(&mut frames, 0, wire::CONFLATED);
     third.write_all(&frames).unwrap();
     wait_for("the second snapshot", || snapshots(&mut b) == (2, 0, 2));

@@ -21,7 +21,7 @@ use crate::params::{
     address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
 };
 use crate::sockets::write_some;
-use crate::stream::{Changes, Feed, Latest, PART, Snapshot, Stream};
+use crate::stream::{Changes, Feed, Hello, Latest, PART, Snapshot, Stream};
 use crate::{tls, wire};
 
 /// How often new and closed connections are checked
@@ -283,6 +283,12 @@ impl TcpPublisher {
         self.snapshots.get()
     }
 
+    /// What its Hello frames say in this session
+    fn hello(&self, session: u64) -> Hello<'_> {
+        let table = self.symbols.as_deref().map(SymbolStore::info);
+        Hello { session, publisher: &self.name, recovery_port: 0, table }
+    }
+
     /// For the benches: encodes the snapshot into a stream of its own, on the node's thread, in parts of `part` bytes
     /// (`usize::MAX`: at once), each cleared before the next. Returns its bytes, and the nanoseconds of each part. None
     /// before the start, or without `snapshot` or `conflate`.
@@ -291,7 +297,7 @@ impl TcpPublisher {
         let mut running = self.running.borrow_mut();
         let Running { feed, latest, .. } = running.as_mut()?;
         let latest = latest.as_ref()?;
-        let mut stream = Stream::new(feed.messages.len(), 0, &self.name, 0);
+        let mut stream = Stream::new(feed.messages.len(), self.hello(0));
         stream.out.clear();
         let mut snapshot = Snapshot::new(feed.sequence);
         let mut names = feed.names(self.symbols.as_deref());
@@ -474,7 +480,7 @@ impl TcpPublisher {
             running.clients.push(Client {
                 stream,
                 peer,
-                frames: Stream::new(running.feed.messages.len(), running.session, &self.name, 0),
+                frames: Stream::new(running.feed.messages.len(), self.hello(running.session)),
                 sent: 0,
                 tls,
                 accepted: Instant::now(),

@@ -335,7 +335,7 @@ fn symbols_that_are_refused() {
     let mut b = engine(1, &config, |_| {});
     fake.accept();
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_hello(&mut out, 7, "fake", 0, None);
     wire::append_name(&mut out, 0, "Trades", TradeMsg::INFO);
     trade(&mut out, 1, 0); // before its Symbol frame
     symbol_frame(&mut out, 0, 0);
@@ -371,7 +371,7 @@ fn symbols_that_are_refused() {
 
     // Another session: its indexes start again
     out.clear();
-    wire::append_hello(&mut out, 8, "fake", 0);
+    wire::append_hello(&mut out, 8, "fake", 0, None);
     wire::append_name(&mut out, 0, "Trades", TradeMsg::INFO);
     trade(&mut out, 1, 0); // index 0 of the last session
     symbol_frame(&mut out, 0, 2);
@@ -440,7 +440,7 @@ fn symbol_frames_fill_what_they_say() {
     fake.accept();
     let main = MainSymbol::INFO.size;
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 7, "fake", 0);
+    wire::append_hello(&mut out, 7, "fake", 0, None);
     wire::append_name(&mut out, 0, "Trades", TradeMsg::INFO);
     symbol_frame_filled(&mut out, 0, 1, main); // S1, its name only
     symbol_frame_filled(&mut out, 1, 2, 0); // S2, whole, as older publishers send it

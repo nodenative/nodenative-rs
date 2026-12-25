@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use nodenative_config::Value;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
-use nodenative_core::{MsgSymbols, PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore};
+use nodenative_core::{
+    MsgSymbols, PublishError, RawRecord, RecordId, RecordInfo, SymbolId, SymbolLevel, SymbolStore,
+};
 use nodenative_engine::{NamedPublisher, Node, NodeContext, NodeResult};
 use tracing::{error, info, warn};
 
@@ -77,6 +79,8 @@ pub(crate) struct Source {
     symbol_key: Vec<u64>,
     /// A symbol was refused: said once
     refused_symbol: bool,
+    /// From its Hello, with our table: the levels of the type of its table. `None` from an older publisher.
+    levels: Option<Levels>,
     /// Runs of latest values received, which a Heartbeat with the flag CONFLATED ends
     pub(crate) latest_runs: u64,
     /// The latest values are up to this message
@@ -95,6 +99,15 @@ pub(crate) struct Source {
     last: Vec<Vec<u64>>,
     /// The frame that comes in Part frames
     part: Assembly,
+}
+
+/// What our table reads of the symbols of a publisher, from the levels of the type of its table
+#[derive(Clone, Copy, Debug)]
+struct Levels {
+    /// Of the publisher's table
+    type_id: u64,
+    /// The bytes of its symbols that our table reads ([`RecordInfo::common_prefix`]), 0 for none
+    prefix: u32,
 }
 
 /// A frame larger than a datagram, put together from its Part frames
@@ -206,6 +219,11 @@ impl Decoder {
                         "{} {}: publisher {}, session {:016x}",
                         self.kind, self.name, source.publisher, hello.session
                     );
+                    if let Some(table) = &self.symbols
+                        && hello.levels().len() != 0
+                    {
+                        self.read_levels(table.info(), source, &hello);
+                    }
                 }
             }
             wire::Kind::Name => {
@@ -254,11 +272,13 @@ impl Decoder {
                     // Within a session an index keeps its symbol: a UDP announcement sends the Symbol frames
                     // again, and only an index without a symbol yet needs the lookup by identity. One received
                     // partly filled is filled when it comes with more.
-                    let (local, filled) = (source.symbols[index as usize], view.filled());
+                    let local = source.symbols[index as usize];
                     if !local.is_defined() {
-                        let local = self.add_symbol(table, source, &view);
+                        let prefix = prefix_of(table.info(), source, &view.symbol);
+                        let filled = view.filled().min(prefix);
+                        let local = self.add_symbol(table, source, &view, prefix);
                         source.symbols[index as usize] = local;
-                        if local.is_defined() && filled < view.symbol.fixed_size {
+                        if local.is_defined() && filled < prefix {
                             source.partly.insert(index, filled);
                         }
                     } else if !source.partly.is_empty() {
@@ -344,18 +364,47 @@ impl Decoder {
         result
     }
 
-    /// The ID in our table of a symbol of the publisher, added if it is not there; `UNDEFINED` for one of another type,
-    /// a wrong record, or a full table
-    fn add_symbol(&self, table: &SymbolStore, source: &mut Source, view: &wire::SymbolView<'_>) -> SymbolId {
+    /// The levels of the type of the publisher's table, from its Hello: what our table reads of its symbols, for the
+    /// whole session. Nothing: an error, said here, and the messages with symbols are dropped.
+    #[cold]
+    fn read_levels(&self, ours: &RecordInfo, source: &mut Source, hello: &wire::HelloView<'_>) {
+        let levels: Vec<SymbolLevel> = hello.levels().collect();
+        let identity = levels[hello.identity as usize].type_id; // the Hello checked it
+        let prefix = ours.common_prefix(&levels, Some(identity));
+        source.levels = Some(Levels { type_id: levels[0].type_id.0, prefix });
+        if prefix == 0 {
+            source.refused_symbol = true; // said once, here
+            error!(
+                "{} {}: the symbols of publisher {} have no type in common with table {}, or another identity: its \
+                 messages with symbols are dropped",
+                self.kind, self.name, source.publisher, ours.name
+            );
+        }
+    }
+
+    /// The ID in our table of a symbol of the publisher, added if it is not there; `UNDEFINED` for one that our table
+    /// doesn't read (`prefix` 0), a wrong record, or a full table
+    fn add_symbol(
+        &self,
+        table: &SymbolStore,
+        source: &mut Source,
+        view: &wire::SymbolView<'_>,
+        prefix: u32,
+    ) -> SymbolId {
         let info = table.info();
         let header = &view.symbol;
-        let refused = if header.type_id != info.id.0 {
-            format!("of another type, version {}, not {info}", header.version)
-        } else if !info.check_received(header.fixed_size, view.record) {
-            "a record whose arrays go past its end".into()
+        // The arrays come with the struct of the type that declares them, or of one derived from it
+        let valid = if info.has_descriptors(prefix) {
+            info.check_received(header.fixed_size, view.record)
         } else {
-            match table.intern_received(header.fixed_size, view.filled(), view.record, &mut source.symbol_key)
-            {
+            view.record.len() >= header.fixed_size as usize
+        };
+        let refused = if prefix == 0 {
+            format!("of another type, version {}, that a table {info} doesn't read", header.version)
+        } else if !valid {
+            "a record shorter than its struct, or whose arrays go past its end".into()
+        } else {
+            match table.intern_received(prefix, view.filled(), view.record, &mut source.symbol_key) {
                 Ok(id) => return id,
                 Err(full) => full.to_string(),
             }
@@ -381,12 +430,13 @@ impl Decoder {
         local: SymbolId,
     ) {
         let index = view.symbol.index;
-        let filled = view.filled();
         let Some(&before) = source.partly.get(&index) else { return };
-        if filled <= before || self.add_symbol(table, source, view) != local {
+        let prefix = prefix_of(table.info(), source, &view.symbol);
+        let filled = view.filled().min(prefix);
+        if filled <= before || self.add_symbol(table, source, view, prefix) != local {
             return;
         }
-        if filled < view.symbol.fixed_size {
+        if filled < prefix {
             source.partly.insert(index, filled);
         } else {
             source.partly.remove(&index);
@@ -500,6 +550,23 @@ impl Source {
     }
 }
 
+/// The bytes of a symbol of the publisher that our table reads: those of the most detailed type both have, 0 for none
+fn prefix_of(ours: &RecordInfo, source: &Source, symbol: &wire::Symbol) -> u32 {
+    match source.levels {
+        // The record has no more, whatever the Hello said
+        Some(levels) if levels.type_id == symbol.type_id => levels.prefix.min(symbol.fixed_size),
+        // An older publisher, without levels in its Hello: its type, if it is ours or one of our parents
+        _ => {
+            let level = SymbolLevel {
+                type_id: RecordId(symbol.type_id),
+                version: symbol.version,
+                size: symbol.fixed_size,
+            };
+            ours.common_prefix(&[level], None)
+        }
+    }
+}
+
 /// `messages Books, Quotes; symbols main`
 impl fmt::Display for Decoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -537,7 +604,7 @@ mod tests {
 
     fn hello(session: u64, publisher: &str) -> Vec<u8> {
         let mut out = Vec::new();
-        wire::append_hello(&mut out, session, publisher, 0);
+        wire::append_hello(&mut out, session, publisher, 0, None);
         out
     }
 

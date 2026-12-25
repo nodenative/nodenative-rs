@@ -79,7 +79,7 @@ impl Node for RecorderNode {
 fn announcement(n: u64) -> Vec<Vec<u8>> {
     let mut frames = Vec::new();
     let mut datagrams = Vec::new();
-    wire::append_hello(&mut frames, 7, "bench", 0);
+    wire::append_hello(&mut frames, 7, "bench", 0, None);
     wire::append_name(&mut frames, 0, "Ping", PingMsg::INFO);
     for index in 0..SYMBOLS {
         let mut symbol = Vec::new();
