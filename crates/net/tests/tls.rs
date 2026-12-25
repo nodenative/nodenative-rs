@@ -346,7 +346,7 @@ fn column(config: &str, line: usize, text: &str) -> usize {
 fn config_errors() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Paths without the folder of the certificates, where the config is
-    let folder = format!("{}/", certificates().display());
+    let folder = format!("{}{}", certificates().display(), std::path::MAIN_SEPARATOR);
     let error = |config: &str| engine(config).expect_err("an error").replace(&folder, "");
     let at = |config: &str, text: &str| {
         let line = config.lines().position(|line| line.contains("TcpPublisher")).unwrap() + 1;

@@ -5,6 +5,70 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
+/// The errors of the system that the nodes tell apart: `errno`, or the code of Windows Sockets
+#[cfg(unix)]
+pub(crate) mod error {
+    /// A connection that goes on without waiting
+    pub(crate) const IN_PROGRESS: i32 = libc::EINPROGRESS;
+    /// No room in the buffers of the system: the datagram is lost
+    pub(crate) const NO_BUFFERS: i32 = libc::ENOBUFS;
+    /// A datagram larger than the socket sends
+    pub(crate) const TOO_LARGE: i32 = libc::EMSGSIZE;
+}
+
+/// The errors of the system that the nodes tell apart: `errno`, or the code of Windows Sockets
+#[cfg(windows)]
+pub(crate) mod error {
+    use windows_sys::Win32::Networking::WinSock;
+
+    /// A connection that goes on without waiting
+    pub(crate) const IN_PROGRESS: i32 = WinSock::WSAEINPROGRESS;
+    /// No room in the buffers of the system: the datagram is lost
+    pub(crate) const NO_BUFFERS: i32 = WinSock::WSAENOBUFS;
+    /// A datagram larger than the socket sends
+    pub(crate) const TOO_LARGE: i32 = WinSock::WSAEMSGSIZE;
+}
+
+/// A UDP socket of the family of `address`. On Windows, a datagram that a closed port refused (ICMP) would fail the
+/// next receive with `WSAECONNRESET`: turned off, as the C++ nodenative and quinn do. Elsewhere such an error reaches
+/// only a connected socket.
+fn udp_socket(address: SocketAddr) -> io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(windows)]
+    no_reset_reports(&socket).map_err(at("SIO_UDP_CONNRESET"))?;
+    Ok(socket)
+}
+
+/// Turns off the reports of an ICMP "port unreachable" to the receives of `socket` (`SIO_UDP_CONNRESET`)
+#[cfg(windows)]
+fn no_reset_reports(socket: &Socket) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+
+    use windows_sys::Win32::Networking::WinSock::{SIO_UDP_CONNRESET, SOCKET_ERROR, WSAIoctl};
+
+    let report: u32 = 0; // a BOOL: FALSE
+    let mut returned = 0;
+    // SAFETY: `socket` stays open through the call; the input is the 4 bytes of `report`, which outlive it; no output
+    // buffer, no overlapped I/O
+    let status = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            (&raw const report).cast(),
+            4,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    if status == SOCKET_ERROR {
+        return Err(io::Error::last_os_error()); // WSAGetLastError is GetLastError
+    }
+    Ok(())
+}
+
 /// A socket that sends to `destination`, a multicast group or one address: connected to it, so that a send names no
 /// address. For a group: `ttl` hops, through `interface` (an IPv4 address), and the host's own subscribers receive it.
 pub(crate) fn udp_sender(
@@ -13,7 +77,7 @@ pub(crate) fn udp_sender(
     ttl: u8,
     send_buffer: Option<usize>,
 ) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::for_address(destination), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = udp_socket(destination)?;
     if let Some(size) = send_buffer {
         // macOS: also the largest datagram, 9216 bytes by default
         socket.set_send_buffer_size(size).map_err(at("SO_SNDBUF"))?;
@@ -46,7 +110,7 @@ pub(crate) fn quic_socket(
     send_buffer: Option<usize>,
     receive_buffer: Option<usize>,
 ) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = udp_socket(address)?;
     if let Some(size) = send_buffer {
         socket.set_send_buffer_size(size).map_err(at("SO_SNDBUF"))?;
     }
@@ -65,11 +129,14 @@ pub(crate) fn udp_receiver(
     interface: Option<Ipv4Addr>,
     receive_buffer: Option<usize>,
 ) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = udp_socket(address)?;
     let multicast = address.ip().is_multicast();
-    socket.set_reuse_address(true)?;
+    // Several receivers of a group on a host. Not for an address of the host: Linux and Windows would let a second
+    // subscriber take its port, and only one would get the datagrams.
     if multicast {
-        socket.set_reuse_port(true)?; // several receivers of a group on a host
+        socket.set_reuse_address(true)?;
+        #[cfg(unix)]
+        socket.set_reuse_port(true)?;
     }
     if let Some(size) = receive_buffer {
         socket.set_recv_buffer_size(size).map_err(at("SO_RCVBUF"))?;
@@ -104,7 +171,7 @@ pub(crate) fn tcp_connect(address: SocketAddr) -> io::Result<Socket> {
     socket.set_tcp_nodelay(true)?;
     match socket.connect(&address.into()) {
         Ok(()) => Ok(socket),
-        Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::EINPROGRESS) => {
+        Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(error::IN_PROGRESS) => {
             Ok(socket)
         }
         Err(e) => Err(e),
@@ -145,4 +212,35 @@ pub(crate) fn write_some(mut socket: impl Write, out: &[u8], sent: &mut usize) -
 /// An error that says what failed: `join the group: No such device`
 fn at(what: &str) -> impl FnOnce(io::Error) -> io::Error + '_ {
     move |e| io::Error::new(e.kind(), format!("{what}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// A packet to a port where nobody listens brings back an ICMP error. The next packet that comes is received:
+    /// Windows gives the error to the next receive instead (`WSAECONNRESET`), unless the socket says not to.
+    #[test]
+    fn a_quic_socket_receives_after_an_icmp_error() {
+        let socket = quic_socket("127.0.0.1:0".parse().unwrap(), None, None).unwrap();
+        let nobody = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed at once
+        socket.send_to(b"lost", nobody).unwrap();
+        std::thread::sleep(Duration::from_millis(50)); // the ICMP error comes back
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.send_to(b"next", socket.local_addr().unwrap()).unwrap();
+        let mut packet = [0; 16];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let size = loop {
+            match socket.recv_from(&mut packet) {
+                Ok((size, _)) => break size,
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::yield_now()
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        assert_eq!(&packet[..size], b"next");
+    }
 }

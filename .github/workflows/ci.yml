@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -32,7 +32,8 @@ jobs:
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
       - name: Tests and doctests
-        run: cargo test --workspace --locked
+        # Every test that fails, not only those of the first program
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Without the runner feature
         run: cargo check -p nodenative --no-default-features --locked
       - name: Benchmarks build

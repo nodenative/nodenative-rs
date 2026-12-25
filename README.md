@@ -78,9 +78,9 @@ cargo doc --no-deps --open   # the API
 
 `rust-toolchain.toml` pins the version of Rust. The oldest that works is 1.95.
 
-[CI](.github/workflows/ci.yml) runs on every pull request and every push to `main`: the tests on Linux and macOS, the
-build without the `runner` feature and of the benchmarks, `cargo fmt`, clippy and the docs without warnings,
-ThreadSanitizer on the channel and the engine, and Miri on the core and the channel.
+[CI](.github/workflows/ci.yml) runs on every pull request and every push to `main`: the tests on Linux, macOS and
+Windows, the build without the `runner` feature and of the benchmarks, `cargo fmt`, clippy and the docs without
+warnings, ThreadSanitizer on the channel and the engine, and Miri on the core and the channel.
 
 | Crate | Content |
 |---|---|

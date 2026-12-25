@@ -95,6 +95,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |
 | MsgPrinter | done |
 | Pinning threads to cores | done: Linux and Windows, macOS can't pin |
+| Windows: the tests in CI, the sockets of the network nodes as on Linux and macOS | done |
 | TcpPublisher and TcpSubscriber, the frames of the C++ version, symbols between processes, TLS, conflation, the snapshot at connect | done |
 | UdpPublisher and UdpSubscriber: multicast or one address, announcements, gaps, frames larger than a datagram in Parts | done |
 | UDP recovery and snapshot: the latest values after a gap, and at each session of a publisher | done |

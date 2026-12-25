@@ -267,7 +267,7 @@ fn format_errors() {
         dir,
         "  - { name: v, csv: ref/none.csv }",
         ("ref", 0),
-        &format!("table v: can't read {}: No such file or directory (os error 2)", path("ref/none.csv")),
+        &format!("table v: can't read {}: {}", path("ref/none.csv"), std::io::Error::from_raw_os_error(2)),
     );
     check(dir, "  - { name: v, csv: [1] }", ("[", 0), "invalid type: sequence, expected a string");
     check(

@@ -238,7 +238,7 @@ fn config_errors() {
     );
     check(
         &format!(", root: {root}, maxSize: 0"),
-        "'/",
+        &root,
         &format!("the files of {} are larger than maxSize, 0 bytes", ui.display()),
     );
     check(

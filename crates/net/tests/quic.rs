@@ -459,7 +459,10 @@ fn acknowledgements_in_batches() {
 #[test]
 fn large_messages_in_parts() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut a, mut b) = pair("levels: 16384", 16384, (SERVER, ""), (CLIENT, ""));
+    // Buffers that hold a book: once the congestion window is open, it goes at once. Windows lost datagrams of it with
+    // the buffers of the system.
+    let buffers = (", sendBuffer: 1048576", ", receiveBuffer: 1048576");
+    let (mut a, mut b) = pair("levels: 16384", 16384, (SERVER, buffers.0), (CLIENT, buffers.1));
     wait_connected(&mut a, &mut b);
     // 10 quotes and a book of 128 KB at a time: what waits for the congestion window stays below 1 MiB
     for round in 1..=10 {
@@ -480,9 +483,10 @@ fn large_messages_in_parts() {
 #[test]
 fn a_backlog_is_dropped_and_shown_at_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // A symbol for each quote: their Symbol frames are dropped with them
-    let out = (SERVER, ", heartbeat: 10s, announce: 1h");
-    let (mut a, mut b) = pair("symbols: 32000", 1, out, (CLIENT, ""));
+    // A symbol for each quote: their Symbol frames are dropped with them. Buffers that hold the announcement that
+    // follows: a Symbol frame it loses goes again in 1 h only, and Windows lost some with the system's buffers.
+    let out = (SERVER, ", heartbeat: 10s, announce: 1h, sendBuffer: 1048576");
+    let (mut a, mut b) = pair("symbols: 32000", 1, out, (CLIENT, ", receiveBuffer: 1048576"));
     wait_connected(&mut a, &mut b);
     send_up_to(&mut a, 1, 1);
     wait_for("the quote", || counts(&mut b).0 == 1);
@@ -506,7 +510,9 @@ fn a_backlog_is_dropped_and_shown_at_once() {
     assert!(gaps > 0);
     assert!(subscriber(&mut b, |node| node.connected()), "the connection stays");
     // A symbol of the round before the last, which waited when what waited was dropped: its Symbol frame went again
-    std::thread::sleep(Duration::from_millis(500)); // the announcement goes as the congestion window lets it
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    let name = MainSymbol::new(&format!("S{}", sent - 1500)).unwrap();
+    wait_for("its Symbol frame", || table.find(&name).is_some()); // as the congestion window lets it
     let (before, ..) = counts(&mut b);
     SYMBOL.store(sent - 1500, Ordering::Release);
     send_up_to(&mut a, sent + 5, sent + 5);
@@ -647,7 +653,7 @@ fn column(config: &str, line: usize, text: &str) -> usize {
 fn config_errors() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Paths without the folder of the certificates, where the config is
-    let folder = format!("{}/", certificates().display());
+    let folder = format!("{}{}", certificates().display(), std::path::MAIN_SEPARATOR);
     let error = |config: &str| try_engine(config).expect_err("an error").replace(&folder, "");
     let node = |node_type: &str, name: &str, params: &str| {
         format!(
