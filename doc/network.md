@@ -406,6 +406,11 @@ frames wait for the congestion window; otherwise every millisecond. Each datagra
 `latency`, the stage `send` ends once the connections sent the packets of the turn, encrypted. A round trip through
 a relay costs about 12 µs more than over plain UDP, in Rust as in C++ ([benchmarks](benchmarks.md#udp-over-quic)).
 
+Tests send messages from a Rust engine through a C++ engine and back over QUIC (`crates/net/tests/cpp.rs`): with client
+certificates, refused when an authority that nobody trusts signed them, and with the latest values. A snapshot goes
+from Rust to C++ and from C++ to Rust. Two networks that lose packets make each subscriber recover from the other
+version's publisher.
+
 ## Latency
 
 `latency` measures a stage of each node: `send` of the publishers, from the publish of a message to its write into
@@ -422,8 +427,8 @@ only. A UdpSubscriber reads at most 64 datagrams in a turn, one call each, befor
 ## Wire
 
 `nodenative_net::wire` has the frames, the same bytes as `include/native/engine/Wire.hpp` of the C++ nodenative: a test
-compares them with the bytes that the C++ code writes, and another one sends messages from a Rust engine through a C++
-engine and back (`crates/net/tests/cpp.rs`).
+compares them with the bytes that the C++ code writes, and others send messages from a Rust engine through a C++ engine
+and back, over TCP, TLS, UDP and QUIC (`crates/net/tests/cpp.rs`).
 
 | Frame | Content |
 |---|---|
