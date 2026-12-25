@@ -22,7 +22,7 @@ use crate::params::{
 };
 use crate::quic::{self, Change, Link, Server};
 use crate::sockets::{error, quic_socket, udp_sender, write_some};
-use crate::stream::{Feed, Latest, PART, Snapshot, Stream};
+use crate::stream::{Feed, Hello, Latest, PART, Snapshot, Stream};
 use crate::{tls, wire};
 
 /// How often the announcement and the heartbeat are checked
@@ -216,8 +216,8 @@ enum Flushed {
 
 impl<To> Recovery<To> {
     /// The latest values up to message `sequence`, after a Hello
-    fn new(to: To, names: usize, session: u64, publisher: &str, recovery_port: u16, sequence: u64) -> Self {
-        let frames = Stream::new(names, session, publisher, recovery_port);
+    fn new(to: To, names: usize, hello: Hello<'_>, sequence: u64) -> Self {
+        let frames = Stream::new(names, hello);
         Self { to, frames, sent: 0, snapshot: Snapshot::new(sequence), encoded: false }
     }
 
@@ -340,9 +340,7 @@ impl Node for UdpPublisher {
                 if listener.is_some() {
                     latest = Some(Latest::new(feed.messages.len()));
                 }
-                let recovery_port = self.recovery_port.get();
-                let stream =
-                    Stream::with_announcements(feed.messages.len(), session, &self.name, recovery_port);
+                let stream = Stream::with_announcements(feed.messages.len(), self.hello(session));
                 Sending::Udp(Udp {
                     socket,
                     stream,
@@ -480,6 +478,12 @@ impl UdpPublisher {
         self.refused_clients.get()
     }
 
+    /// What its Hello frames say in this session
+    fn hello(&self, session: u64) -> Hello<'_> {
+        let table = self.symbols.as_deref().map(SymbolStore::info);
+        Hello { session, publisher: &self.name, recovery_port: self.recovery_port.get(), table }
+    }
+
     /// The listener of `recovery`, whose port goes in the Hello
     fn listen(&self, address: SocketAddr) -> std::io::Result<TcpListener> {
         let listener = TcpListener::bind(address).map_err(|e| {
@@ -527,7 +531,7 @@ impl UdpPublisher {
             *next_check = now + CHECK;
             if !udp.stream.announcing() && now.duration_since(*last_announce) >= self.announce {
                 let mut names = feed.names(symbols);
-                udp.stream.announce(*session, &self.name, self.recovery_port.get(), &mut names);
+                udp.stream.announce(self.hello(*session), &mut names);
                 *last_announce = now;
             }
             accepted = self.accept(udp, feed, *session);
@@ -574,7 +578,6 @@ impl UdpPublisher {
             }
         });
         self.sent.set(self.sent.get() + taken as u64);
-        let recovery_port = self.recovery_port.get();
         let (mut given, mut lost, mut waiting, mut recovering) = (0, 0, false, false);
         for (link, subscriber) in server.ready() {
             let stream = &mut subscriber.stream;
@@ -587,7 +590,7 @@ impl UdpPublisher {
                 if sent.lost != 0 {
                     // What waited is lost, with the Names and Symbols in it: they go again
                     lost += sent.lost;
-                    stream.announce(*session, &self.name, recovery_port, &mut feed.names(symbols));
+                    stream.announce(self.hello(*session), &mut feed.names(symbols));
                 }
                 waiting |= !stream.out.is_empty();
             }
@@ -608,7 +611,7 @@ impl UdpPublisher {
             now,
             given != 0 || received || recovering,
             || Subscriber {
-                stream: Stream::with_announcements(names, *session, &self.name, recovery_port),
+                stream: Stream::with_announcements(names, self.hello(*session)),
                 recoveries: Vec::new(),
             },
             |address, change| self.change(address, change),
@@ -620,7 +623,7 @@ impl UdpPublisher {
             let idle = self.heartbeat_due.replace(false) || now.duration_since(*last_send) >= self.heartbeat;
             for (_, Subscriber { stream, .. }) in server.ready() {
                 if announce && !stream.announcing() {
-                    stream.announce(*session, &self.name, recovery_port, &mut feed.names(symbols));
+                    stream.announce(self.hello(*session), &mut feed.names(symbols));
                 }
                 if idle {
                     wire::append_heartbeat(&mut stream.out, feed.sequence, 0); // also keeps the connection open
@@ -657,8 +660,7 @@ impl UdpPublisher {
                 continue;
             }
             let names = feed.messages.len();
-            let port = self.recovery_port.get();
-            subscriber.recoveries.push(Recovery::new(id, names, session, &self.name, port, feed.sequence));
+            subscriber.recoveries.push(Recovery::new(id, names, self.hello(session), feed.sequence));
         }
         let Some(latest) = latest else { return false };
         let symbols = self.symbols.as_deref();
@@ -736,9 +738,9 @@ impl UdpPublisher {
                 warn!("udp publisher {}: recovery of subscriber {peer} failed: {e}", self.name);
                 continue;
             }
-            let (names, port) = (feed.messages.len(), self.recovery_port.get());
             let to = Peer { stream, address: peer };
-            udp.recoveries.push(Recovery::new(to, names, session, &self.name, port, feed.sequence));
+            let names = feed.messages.len();
+            udp.recoveries.push(Recovery::new(to, names, self.hello(session), feed.sequence));
         }
     }
 

@@ -93,6 +93,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Versions in a process: no subscriber newer than a publisher of its thread, `upgrade()` sets new fields | done |
 | `SymbolIdOf<T>`: a field that names a symbol, its text with the engine's tables | done |
 | The changes of a symbol table (`SymbolChanges`), the SymbolPublisher node | done |
+| Symbols over the network between tables of different levels of one hierarchy (the levels in the Hello) | done |
 | SymbolIdOf over the network | next |
 | Threads of the nodes, Disruptor, ThrottleDisruptor and ConflatedDisruptor nodes between them | done |
 | LVC nodes | done, without shared memory |

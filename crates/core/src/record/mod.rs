@@ -9,7 +9,7 @@ mod raw;
 pub use fields::{Field, FieldType, Fields, TextForm};
 pub(crate) use flex::init_dims;
 pub use flex::{ArrayFull, ArrayHeader, ArrayIter, ArrayKey, ArrayMut, ArrayRef, Flex};
-pub use info::{ArrayInfo, Dim, MAX_ARRAYS, RecordId, RecordInfo, Upgrade};
+pub use info::{ArrayInfo, Dim, MAX_ARRAYS, MAX_SYMBOL_LEVELS, RecordId, RecordInfo, SymbolLevel, Upgrade};
 pub use raw::{RawRecord, Record};
 
 #[cfg(not(target_endian = "little"))]

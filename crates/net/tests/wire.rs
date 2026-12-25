@@ -2,13 +2,14 @@
 
 use std::mem::offset_of;
 
-use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo};
+use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo, SymbolLevel};
 use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, PART_OVERHEAD, Part, WireError};
 
 /// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d; the Snapshot at d9aa34a, the
-/// filled Symbol and the Part at c1edcd9
+/// filled Symbol and the Part at c1edcd9, the Hello with levels at da435d7
 const CPP: &str = "
 hello 300000000100000000000000000000004e4e57570100040008070605040302012a230000000000006665656400000000
+hello-levels 600000000100000000000000000000004e4e57570100040008070605040302012a230300020000006665656400000000165ca6b0664c742901000000600000000771e6d57dddcc7c0200000058000000c80398cea262591f0100000040000000
 name 4000000002000000000000000000000003000000020000008392b372f45de1f128000000020000000800000005000700426f6f6b736d642e426f6f6b00000000
 symbol 480000000300000000000000000000000c000000000000008392b372f45de1f102000000280000001400000000000000070000000000000008000000000000000900000000000000
 symbol-filled 480000000300000000000000000000000c000000000000008392b372f45de1f102000000280000001400000010000000070000000000000008000000000000000900000000000000
@@ -50,6 +51,20 @@ fn book() -> RecordInfo {
     }
 }
 
+const MAIN: RecordId = RecordId::of("main");
+/// The levels of frames.cpp: an option, a stock in version 2, the name, which tells the symbols apart
+static NAME_LEVEL: RecordInfo = RecordInfo { identity: Some(MAIN), ..RecordInfo::of::<[u64; 8]>("main", 1) };
+static STOCK_LEVEL: RecordInfo = RecordInfo {
+    parent: Some(&NAME_LEVEL),
+    identity: Some(MAIN),
+    ..RecordInfo::of::<[u64; 11]>("h.Stock", 2)
+};
+static OPTION_LEVEL: RecordInfo = RecordInfo {
+    parent: Some(&STOCK_LEVEL),
+    identity: Some(MAIN),
+    ..RecordInfo::of::<[u64; 12]>("h.Option", 1)
+};
+
 /// The words 7, 8, 9
 fn record() -> Vec<u8> {
     [7u64, 8, 9].iter().flat_map(|word| word.to_le_bytes()).collect()
@@ -59,8 +74,11 @@ fn record() -> Vec<u8> {
 fn the_same_bytes_as_cpp() {
     let info = book();
     let mut out = Vec::new();
-    wire::append_hello(&mut out, 0x0102_0304_0506_0708, "feed", 9002);
+    wire::append_hello(&mut out, 0x0102_0304_0506_0708, "feed", 9002, None);
     assert_eq!(out, cpp("hello"));
+    out.clear();
+    wire::append_hello(&mut out, 0x0102_0304_0506_0708, "feed", 9002, Some(&OPTION_LEVEL));
+    assert_eq!(out, cpp("hello-levels"));
     out.clear();
     wire::append_name(&mut out, 3, "Books", &info);
     assert_eq!(out, cpp("name"));
@@ -91,6 +109,7 @@ fn the_same_bytes_as_cpp() {
 fn reads_what_cpp_writes() {
     let data: Vec<u8> = [
         "hello",
+        "hello-levels",
         "name",
         "symbol",
         "symbol-filled",
@@ -110,6 +129,11 @@ fn reads_what_cpp_writes() {
     assert_eq!(frame.kind, Kind::Hello);
     let hello = frame.hello().unwrap();
     assert_eq!((hello.session, hello.recovery_port, hello.publisher), (0x0102_0304_0506_0708, 9002, "feed"));
+    assert_eq!(hello.levels().len(), 0, "a publisher without table");
+    let hello = next().hello().unwrap();
+    assert_eq!((hello.session, hello.recovery_port, hello.publisher), (0x0102_0304_0506_0708, 9002, "feed"));
+    assert_eq!(hello.levels().collect::<Vec<_>>(), OPTION_LEVEL.symbol_levels());
+    assert_eq!(hello.identity, 2);
 
     let name = next().name().unwrap();
     assert_eq!((name.text, name.type_name), ("Books", "md.Book"));
@@ -147,6 +171,58 @@ fn reads_what_cpp_writes() {
     assert_eq!(part.bytes, &cpp("message")[16..32]);
     assert_eq!(offset, data.len());
     assert!(wire::read_frame(&data, &mut offset).unwrap().is_none(), "nothing more");
+}
+
+/// The fields of a Hello frame read from a copy of `frame` aligned to 8: the publisher, the levels and the identity
+fn read_hello(frame: &[u8]) -> Result<(String, Vec<SymbolLevel>, u32), WireError> {
+    let mut words = vec![0u64; frame.len() / 8];
+    bytemuck::cast_slice_mut::<u64, u8>(&mut words).copy_from_slice(frame);
+    let frame = wire::read_frame(bytemuck::cast_slice(&words), &mut 0)?.unwrap();
+    let hello = frame.hello()?;
+    Ok((hello.publisher.into(), hello.levels().collect(), hello.identity))
+}
+
+/// The Hello has the levels of the type of the publisher's table, after its name, aligned to 8
+#[test]
+fn hello_levels() {
+    let mut out = vec![0xff; 4096];
+    out.clear(); // the capacity stays, full of 0xff
+    wire::append_hello(&mut out, 42, "abc", 7, Some(&OPTION_LEVEL));
+    assert_eq!(out.len(), 16 + 24 + 8 + 3 * 16);
+    assert_eq!(out[16 + 24 + 3..16 + 24 + 8], [0; 5], "padding before the levels");
+    let levels = OPTION_LEVEL.symbol_levels();
+    assert_eq!(read_hello(&out), Ok(("abc".into(), levels.clone(), 2)));
+    assert_eq!(levels[1], SymbolLevel { type_id: RecordId::of("h.Stock"), version: 2, size: 88 });
+
+    // Not valid: the identity past the levels, too many levels, levels past the end of the frame
+    let set = |out: &mut Vec<u8>, at: usize, value: &[u8]| {
+        out[16 + at..16 + at + value.len()].copy_from_slice(value)
+    };
+    set(&mut out, offset_of!(wire::Hello, identity), &3u32.to_le_bytes());
+    let error = |out: &[u8]| read_hello(out).unwrap_err().0;
+    assert_eq!(
+        error(&out),
+        "Hello frame with 3 symbol levels, identity 3: at most 16, and the identity one of them"
+    );
+    set(&mut out, offset_of!(wire::Hello, identity), &0u32.to_le_bytes());
+    set(&mut out, offset_of!(wire::Hello, levels), &17u16.to_le_bytes());
+    assert_eq!(
+        error(&out),
+        "Hello frame with 17 symbol levels, identity 0: at most 16, and the identity one of them"
+    );
+    set(&mut out, offset_of!(wire::Hello, levels), &4u16.to_le_bytes());
+    assert_eq!(error(&out), "Hello frame of 96 bytes, it needs 112");
+
+    // A publisher without table, or an older one: none
+    out.clear();
+    wire::append_hello(&mut out, 42, "abc", 7, None);
+    assert_eq!(out.len(), 16 + 24 + 8);
+    assert_eq!(read_hello(&out), Ok(("abc".into(), Vec::new(), 0)));
+    // A name of a multiple of 8: no padding
+    out.clear();
+    wire::append_hello(&mut out, 42, "abcdefgh", 7, Some(&STOCK_LEVEL));
+    assert_eq!(out.len(), 16 + 24 + 8 + 2 * 16);
+    assert_eq!(read_hello(&out), Ok(("abcdefgh".into(), STOCK_LEVEL.symbol_levels(), 1)));
 }
 
 /// A publisher's `filled` past its struct counts as all of it

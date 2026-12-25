@@ -33,6 +33,7 @@ windows-sys = { workspace = true, features = ["Win32_Networking_WinSock", "Win32
 nodenative = { path = "../nodenative" }
 # Certificates for the tests, made when they run
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

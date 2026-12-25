@@ -907,6 +907,7 @@ dependencies = [
  "serde",
  "socket2",
  "tracing",
+ "tracing-subscriber",
  "windows-sys 0.61.2",
 ]
 

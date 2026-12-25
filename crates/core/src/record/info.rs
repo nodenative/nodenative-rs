@@ -8,6 +8,8 @@ use crate::symbol::SymbolKey;
 
 /// The most arrays a record can have
 pub const MAX_ARRAYS: usize = 8;
+/// The most levels of a symbol type that another process reads
+pub const MAX_SYMBOL_LEVELS: usize = 16;
 
 /// The ID of a record type: the 64-bit FNV-1a hash of its name, never 0. The same in every process, and in the C++
 /// nodenative, so it can be sent with the data. The registry refuses two names with the same ID.
@@ -58,6 +60,21 @@ impl ArrayInfo {
         Self { name, elem_size: size_of::<E>() as u32, fields }
     }
 }
+
+/// A level of a symbol type: the type, then its parent (its first field), up to the root
+/// ([`symbol_levels`](RecordInfo::symbol_levels)). Each is the start of the struct before it. Another process gives
+/// those of its table (network: in the Hello), so that a table of another level of the hierarchy reads its symbols.
+/// As `SymbolLevel` of the C++ nodenative, and its bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct SymbolLevel {
+    pub type_id: RecordId,
+    pub version: u32,
+    /// Of its struct
+    pub size: u32,
+}
+
+const _: () = assert!(size_of::<SymbolLevel>() == 16);
 
 /// The `upgrade()` of a message type, `#[message(..., upgrade)]`: sets the fields of a record converted from an older
 /// version that the older version doesn't have. Its arguments are the bytes of the record, in the layout of the type
@@ -250,10 +267,9 @@ impl RecordInfo {
     /// [`convert_from`](Self::convert_from) can read it. As `validRecord` of the C++ nodenative.
     pub fn check_received(&self, from_size: u32, record: &[u8]) -> bool {
         let from_size = u64::from(from_size);
-        let descriptors = u64::from(self.dims_offset) + (self.arrays.len() * size_of::<Dim>()) as u64;
         if !record.as_ptr().cast::<u64>().is_aligned()
             || (record.len() as u64) < from_size
-            || (!self.arrays.is_empty() && from_size < descriptors)
+            || (!self.arrays.is_empty() && from_size < self.descriptors_end())
         {
             return false;
         }
@@ -309,9 +325,56 @@ impl RecordInfo {
             && self.arrays == other.arrays
     }
 
+    /// Whether the first `size` bytes of a record hold the descriptors of its arrays: those of the type that declares
+    /// them, or of a type derived from it. A parent's struct has none; a type without arrays neither.
+    pub fn has_descriptors(&self, size: u32) -> bool {
+        !self.arrays.is_empty() && u64::from(size) >= self.descriptors_end()
+    }
+
+    /// Where the descriptors of the arrays end in the struct
+    fn descriptors_end(&self) -> u64 {
+        u64::from(self.dims_offset) + (self.arrays.len() * size_of::<Dim>()) as u64
+    }
+
     /// The level of a symbol, itself or one of its parents, with this type
     pub fn level(&self, id: RecordId) -> Option<&RecordInfo> {
-        std::iter::successors(Some(self), |info| info.parent).find(|info| info.id == id)
+        self.levels().find(|info| info.id == id)
+    }
+
+    /// Itself, then its parent, up to the root
+    fn levels(&self) -> impl Iterator<Item = &RecordInfo> {
+        std::iter::successors(Some(self), |info| info.parent)
+    }
+
+    /// The levels of a symbol type, from itself to the root, as another process reads them
+    pub fn symbol_levels(&self) -> Vec<SymbolLevel> {
+        self.levels()
+            .map(|info| SymbolLevel { type_id: info.id, version: info.version, size: info.size })
+            .collect()
+    }
+
+    /// The index in [`symbol_levels`](Self::symbol_levels) of the type whose `Hash` and `Eq` tell the symbols apart
+    /// ([`identity`](Self::identity))
+    pub fn identity_level(&self) -> u32 {
+        self.levels().take_while(|level| Some(level.id) != self.identity).count() as u32
+    }
+
+    /// The bytes at the start of a symbol of another process's table, of the levels `theirs`, that a table of this type
+    /// reads: the struct of the most detailed type both have, in the smaller of their two versions. `identity`: the
+    /// type that tells their symbols apart, `None` when unknown (that of the common type here). 0 when they have no
+    /// type in common, or tell symbols apart with another type than this one: a table would merge symbols that the
+    /// other keeps apart, or keep apart those it merges. As `commonPrefix` of the C++ nodenative.
+    pub fn common_prefix(&self, theirs: &[SymbolLevel], identity: Option<RecordId>) -> u32 {
+        let Some((level, same)) = theirs.iter().find_map(|level| Some((level, self.level(level.type_id)?)))
+        else {
+            return 0;
+        };
+        // The most detailed type both have. Its identity is ours unless our type has its own, below it.
+        if same.identity != self.identity || identity.is_some_and(|identity| Some(identity) != self.identity)
+        {
+            return 0;
+        }
+        level.size.min(same.size)
     }
 
     /// Why two layouts can't be versions of one type: one ID with two names, different arrays or parents, a newer

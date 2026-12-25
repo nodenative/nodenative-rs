@@ -209,6 +209,51 @@ finds it in its own table by its identity: `SymbolStore::intern_received`, which
 are not filled, and a later key fills them. A symbol goes with the bytes that its table filled, and goes again once a
 node filled more ([Network](network.md#symbols)).
 
+The other process's table can be of another level of the hierarchy: an option table there, a stock table here, or
+the other way round. Every level and every version is a start of the struct, so the table reads the start that both
+have: the struct of the most detailed type of both hierarchies, in the smaller of the two versions
+(`RecordInfo::common_prefix`).
+
+| The other's table | This table | Filled here |
+|---|---|---|
+| `OptionSym` | `StockSym` | the stock's fields; the strike is dropped |
+| `StockSym` | `OptionSym` | the stock's fields; the strike is 0 until a `get_index()` here fills it |
+| `OptionSym` | `FutureSym` | the name: siblings have their parent in common |
+
+```rust
+use nodenative::{MainSymbol, Record, symbol};
+
+#[symbol("equity.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u32,
+    lot_size: u32,
+}
+
+#[symbol("equity.Option", version = 1)]
+struct OptionSym {
+    #[parent]
+    h: StockSym,
+    strike: i64,
+}
+
+// What a process with a table of options sends: the levels of its type, and the one that tells symbols apart
+let levels = OptionSym::INFO.symbol_levels();
+let identity = levels[OptionSym::INFO.identity_level() as usize].type_id;
+assert_eq!(identity, MainSymbol::INFO.id);
+// A table of stocks reads the stock's struct of each option
+assert_eq!(StockSym::INFO.common_prefix(&levels, Some(identity)), size_of::<StockSym>() as u32);
+```
+
+- Only what the other table filled comes, and what it fills later follows ([Network](network.md#symbols)).
+- The arrays come with the struct of the type that declares them, or of a type derived from it: a parent's struct has
+  no descriptors.
+- Both tables tell symbols apart with the same type: a table of `TickerSym`, whose identity has the exchange too,
+  doesn't read a table of `MainSymbol`, nor the other way round. It would merge symbols that the other keeps apart.
+- A publisher gives the levels of its table in its Hello. From an older one, the type of each symbol alone: read if
+  it is the type of this table or one of its parents.
+
 Code that has only the bytes of a symbol finds its identity in `RecordInfo::key`, a `SymbolKey` that `#[symbol]` makes:
 the `Hash` and `Eq` of the identity, as functions of the bytes. Its hash is the one of `SymbolTable`, so a symbol added
 from bytes is found by `get_index()` and `find()`, and the other way around.
@@ -236,4 +281,5 @@ Any thread can use a table, and it is allocated once.
 | A fill writes the fields of a level in place: `at(id)` gives a reference to fields that may change, read them once `filled(id)` is true | A fill writes a new version of the symbol: a reference keeps the values it had, a later `at(id)` has the new ones | Rust allows no reference to bytes that another thread writes. A version costs a slot, once per symbol and level filled after its add; `get()` loads a pointer more |
 | The SymbolPublisher's message has empty arrays: the thread that adds a symbol fills them after the symbol has its ID | It has the symbol's arrays | A symbol, arrays included, is complete before its ID is visible (`get_index_with`) |
 | `SymbolChanges::poll(std::span<SymbolChange> out)` fills `out` | `poll(max, \|change\| ...)` calls a closure, as the readers of rings do | No buffer to keep: the closure publishes |
+| ShmSubscriber and an LVC with `from` read the levels of a table in shared memory too | The network nodes only | Shared memory comes later |
 | A key with other values for filled fields keeps the first ones without a word ([nodenative#65](https://github.com/nodenative/nodenative/issues/65)) | It keeps them, and logs a warning, once per symbol and level | Two nodes that disagree on a symbol learn it |

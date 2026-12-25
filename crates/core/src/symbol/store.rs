@@ -539,14 +539,18 @@ impl SymbolStore {
         }
     }
 
-    /// The ID of a symbol of the type of the table that comes from another process, added if there is none.
-    /// [`check_received`](RecordInfo::check_received) of [`info`](Self::info) accepted `record`: a struct of
-    /// `from_size` bytes, maybe of another version, then its arrays. The first `filled` bytes of the struct are set
-    /// (`from_size` for all of them): they fill the symbol, as a key of [`get_index`](super::SymbolTable::get_index)
-    /// does, and the identity counts as set. Fields the table's version doesn't have are dropped, those `record`
-    /// doesn't have or didn't set are 0 and not filled. The arrays of a new symbol are copied up to the capacities of
-    /// the table; a symbol that is there keeps its own.
+    /// The ID of a symbol that comes from another process, added if there is none. It may be of another version, or of
+    /// another level of the hierarchy: its first `from_size` bytes are those of the table's type (all of its struct for
+    /// the same type, else [`common_prefix`](RecordInfo::common_prefix)), and its first `filled` bytes are set. They
+    /// fill the symbol, as a key of [`get_index`](super::SymbolTable::get_index) does, and the identity counts as set.
+    /// Fields the table's version doesn't have are dropped, those `record` doesn't have or didn't set are 0 and not
+    /// filled. When the `from_size` bytes hold the descriptors of the arrays ([`has_descriptors`]), the arrays of a new
+    /// symbol are copied up to the capacities of the table, and [`check_received`](RecordInfo::check_received) of
+    /// [`info`](Self::info) accepted `record`; a symbol that is there keeps its own. Otherwise `record` has at least
+    /// `from_size` bytes.
     /// `key` is a buffer for the struct in the table's version. As `internRecord` of the C++ nodenative.
+    ///
+    /// [`has_descriptors`]: RecordInfo::has_descriptors
     pub fn intern_received(
         &self,
         from_size: u32,
@@ -565,14 +569,18 @@ impl SymbolStore {
         let hash = self.key.hash(key);
         // The fields that the record has and set: the others are not filled
         let filled = (filled as usize).max(self.identity_size as usize).min(copied);
+        // The arrays come with the struct of the type that declares them, or of one derived from it
+        let arrays = info.has_descriptors(from_size);
         self.intern(
             &key[..filled],
             hash,
             |raw| self.key.equal(raw.bytes(), key),
             |slot, len| {
-                // SAFETY: intern() gives the only access to the len bytes of the slot
-                let slot = unsafe { std::slice::from_raw_parts_mut(slot, len) };
-                copy_arrays(info, record, slot);
+                if arrays {
+                    // SAFETY: intern() gives the only access to the len bytes of the slot
+                    let slot = unsafe { std::slice::from_raw_parts_mut(slot, len) };
+                    copy_arrays(info, record, slot);
+                }
             },
         )
     }

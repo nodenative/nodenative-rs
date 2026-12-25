@@ -8,7 +8,7 @@
 //!
 //! | Frame | Content |
 //! |---|---|
-//! | Hello | the session (random, new at each start of the publisher) and the publisher's name: first on a connection; UDP: with each announcement |
+//! | Hello | the session (random, new at each start of the publisher), the publisher's name, and the levels of the type of its symbol table: first on a connection; UDP: with each announcement |
 //! | Name | a message name and its type: the publisher's number for it, the type ID and version, the sizes |
 //! | Symbol | a symbol of the publisher's table: its index there, its record, and the bytes of its struct that the table filled (0: all); sent again when more is filled |
 //! | Message | the number of its name, the index of its symbol, the record with its arrays compacted |
@@ -23,7 +23,7 @@
 use std::fmt;
 
 use bytemuck::{Pod, Zeroable};
-use nodenative_core::{MAX_ARRAYS, RecordInfo};
+use nodenative_core::{MAX_ARRAYS, MAX_SYMBOL_LEVELS, RecordInfo, SymbolLevel};
 
 #[cfg(not(target_endian = "little"))]
 compile_error!("the frames are little endian, as the records in memory");
@@ -89,8 +89,10 @@ pub struct Hello {
     pub session: u64,
     /// UDP: the TCP port that sends the latest values after a gap, 0 for none
     pub recovery_port: u16,
-    pub _pad0: u16,
-    pub _pad1: u32,
+    /// [`SymbolLevel`]s of the publisher's table, which follow the name, aligned to 8; 0 for none (older publishers)
+    pub levels: u16,
+    /// Which of the levels tells the symbols apart
+    pub identity: u32,
 }
 
 #[repr(C)]
@@ -204,17 +206,30 @@ fn length(text: &str) -> u16 {
     u16::try_from(text.len()).expect("the nodes check that names are below 64 KiB")
 }
 
-pub fn append_hello(out: &mut Vec<u8>, session: u64, publisher: &str, recovery_port: u16) {
+/// `table`: the type of the publisher's symbol table, whose levels ([`RecordInfo::symbol_levels`]) follow the name, so
+/// that a subscriber whose table is of another level reads its symbols
+pub fn append_hello(
+    out: &mut Vec<u8>,
+    session: u64,
+    publisher: &str,
+    recovery_port: u16,
+    table: Option<&RecordInfo>,
+) {
+    let levels = table.map(RecordInfo::symbol_levels).unwrap_or_default();
     let hello = Hello {
         magic: MAGIC,
         protocol: PROTOCOL,
         name_length: length(publisher),
         session,
         recovery_port,
-        _pad0: 0,
-        _pad1: 0,
+        levels: u16::try_from(levels.len()).expect("a symbol type has far fewer levels"),
+        identity: table.map_or(0, RecordInfo::identity_level),
     };
-    append(out, Kind::Hello, 0, 0, &[bytemuck::bytes_of(&hello), publisher.as_bytes()]);
+    // The levels after the name, aligned to 8
+    let padding = if levels.is_empty() { 0 } else { publisher.len().next_multiple_of(8) - publisher.len() };
+    let parts =
+        [bytemuck::bytes_of(&hello), publisher.as_bytes(), &[0; 8][..padding], bytemuck::cast_slice(&levels)];
+    append(out, Kind::Hello, 0, 0, &parts);
 }
 
 pub fn append_name(out: &mut Vec<u8>, name_id: u32, name: &str, info: &RecordInfo) {
@@ -323,6 +338,19 @@ pub struct HelloView<'a> {
     pub session: u64,
     pub recovery_port: u16,
     pub publisher: &'a str,
+    /// Which of the [`levels`](Self::levels) tells the symbols apart
+    pub identity: u32,
+    /// The bytes of the levels
+    levels: &'a [u8],
+}
+
+impl<'a> HelloView<'a> {
+    /// The levels of the type of the publisher's symbol table, from the type to the root
+    /// ([`RecordInfo::symbol_levels`]); none from a publisher without table, or an older one
+    pub fn levels(&self) -> impl ExactSizeIterator<Item = SymbolLevel> + 'a {
+        let (levels, _) = self.levels.as_chunks::<{ size_of::<SymbolLevel>() }>();
+        levels.iter().map(|level| bytemuck::pod_read_unaligned(level))
+    }
 }
 
 /// A Name frame
@@ -394,7 +422,26 @@ impl<'a> Frame<'a> {
             )));
         }
         let publisher = Self::text(name, "publisher name")?;
-        Ok(HelloView { session: hello.session, recovery_port: hello.recovery_port, publisher })
+        let (count, identity) = (usize::from(hello.levels), hello.identity);
+        let mut levels: &[u8] = &[];
+        if count != 0 {
+            if count > MAX_SYMBOL_LEVELS || identity as usize >= count {
+                return Err(WireError(format!(
+                    "Hello frame with {count} symbol levels, identity {identity}: at most {MAX_SYMBOL_LEVELS}, and \
+                     the identity one of them"
+                )));
+            }
+            let at = name.len().next_multiple_of(8);
+            let size = at + count * size_of::<SymbolLevel>();
+            levels = &self.take(rest, size, size_of::<Hello>(), "Hello")?[at..];
+        }
+        Ok(HelloView {
+            session: hello.session,
+            recovery_port: hello.recovery_port,
+            publisher,
+            identity,
+            levels,
+        })
     }
 
     pub fn name(&self) -> Result<NameView<'a>, WireError> {

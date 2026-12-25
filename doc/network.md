@@ -293,11 +293,16 @@ all. With `symbols` on both sides, the symbols go with the messages, and each pr
   the UdpPublisher also puts it in its next announcement. The subscriber fills the rest in its own table, once.
 - A symbol sent whole costs the publisher nothing more per message; one sent partly filled costs a hash lookup and a load
   of its filled bytes, until it is sent whole. Older publishers send 0 there, which means all of it.
+- The subscriber's table can be of another level of the hierarchy than the publisher's: it reads the start of the
+  struct that both types have ([symbols](symbols.md#symbols-from-other-processes)), from the levels of the publisher's
+  type in its Hello. Tables that tell symbols apart with other types don't read each other's symbols: the subscriber
+  logs an error at the Hello, and drops the messages with symbols. A known symbol costs nothing more
+  ([benchmarks](benchmarks.md#symbols-of-another-level)).
 
-What it refuses, and then drops the messages about that symbol: a symbol of another type, a record whose arrays go past
-its end, or one that doesn't fit in a full table. The first refusal of a connection is logged as an error. A message
-whose Symbol frame didn't come is dropped too. Without `symbols` on the TcpSubscriber, the IDs of the publisher are
-published as they are; without on the TcpPublisher, the IDs go as they are.
+What it refuses, and then drops the messages about that symbol: a symbol of a type that its table doesn't read, a record
+shorter than its struct or whose arrays go past its end, or one that doesn't fit in a full table. The first refusal of a
+connection is logged as an error. A message whose Symbol frame didn't come is dropped too. Without `symbols` on the
+TcpSubscriber, the IDs of the publisher are published as they are; without on the TcpPublisher, the IDs go as they are.
 
 The identity of a symbol type comes from its Rust type, its `Hash` and `Eq`. For records whose type the code doesn't
 know, `#[symbol]` keeps them in `RecordInfo::key`, as functions of the bytes (`SymbolKey`): the same hash as
@@ -439,7 +444,7 @@ and back, over TCP, TLS, UDP and QUIC (`crates/net/tests/cpp.rs`).
 
 | Frame | Content |
 |---|---|
-| Hello | the session (random, new at each start), the publisher's name, and the port of its UDP `recovery` (0 for none): first on a connection, and in each UDP announcement |
+| Hello | the session (random, new at each start), the publisher's name, the port of its UDP `recovery` (0 for none), and the levels of the type of its symbol table: first on a connection, and in each UDP announcement |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
 | Symbol | a symbol: the publisher's index, its type, version and record, and the bytes of its struct that are filled (0: all), before the first message about it, and again when more is filled |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
