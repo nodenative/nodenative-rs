@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use nodenative_channel as channel;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
@@ -24,6 +25,7 @@ use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
+use crate::thread::{Idle, Readers, Sleeper};
 
 /// What all threads of an engine see
 pub(crate) struct Shared {
@@ -291,10 +293,13 @@ pub(crate) struct Local {
     pub receiving: bool,
     /// Calls the pollers of the nodes
     pub publishing: bool,
+    /// Of this thread: the publishers of the rings it reads wake it
+    pub sleeper: Arc<Sleeper>,
 }
 
 impl Local {
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+    /// On its thread, whose sleeper is `sleeper`
+    pub(crate) fn new(shared: Arc<Shared>, sleeper: Arc<Sleeper>) -> Self {
         Self {
             shared,
             messages: BTreeMap::new(),
@@ -306,6 +311,7 @@ impl Local {
             latencies: Vec::new(),
             receiving: false,
             publishing: false,
+            sleeper,
         }
     }
 
@@ -399,7 +405,8 @@ impl Local {
 
     /// Forwards messages that nodes of this thread publish into a ring: `messages` has the name, the kind
     /// and the gate of each.
-    /// `timed`: the frames start with the `cpu_ticks` of the publish.
+    /// `timed`: the frames start with the `cpu_ticks` of the publish. `readers`: the threads that read the ring and
+    /// sleep, which each message wakes.
     pub(crate) fn add_output(
         &mut self,
         disruptor: &str,
@@ -407,6 +414,7 @@ impl Local {
         messages: Vec<Output>,
         report: Option<Arc<FullReport>>,
         timed: bool,
+        readers: Readers,
     ) -> Result<(), EngineError> {
         const TICKS: usize = size_of::<u64>();
         let symbol_at = if timed { TICKS } else { 0 };
@@ -414,7 +422,8 @@ impl Local {
         let publisher = Rc::new(RefCell::new(publisher));
         for Output { name, kind, gate } in messages {
             let message = &self.messages[&name];
-            let (info, publisher, report) = (message.info(), publisher.clone(), report.clone());
+            let (info, publisher, report, readers) =
+                (message.info(), publisher.clone(), report.clone(), readers.clone());
             message.subscribe_forward(Some(disruptor), move |symbol, record| {
                 let record = record.bytes();
                 if let Some((gate, thread)) = &gate
@@ -438,6 +447,7 @@ impl Local {
                 claim[symbol_at..record_at].copy_from_slice(bytemuck::bytes_of(&symbol));
                 info.compact(record, &mut claim[record_at..]);
                 claim.commit();
+                readers.wake();
             })?;
         }
         Ok(())
@@ -588,6 +598,14 @@ impl Local {
             any |= poll();
         }
         any
+    }
+
+    /// How long the thread may sleep: until a publisher wakes it, or 50 µs at a time when its nodes poll, since nothing
+    /// wakes it for a socket
+    pub(crate) fn sleep_timeout(&self) -> Option<Duration> {
+        let polls = (self.receiving && !self.input_pollers.is_empty())
+            || (self.publishing && !self.pollers.is_empty());
+        polls.then_some(Idle::SLEEP)
     }
 
     /// One turn of the loop of a thread. Returns whether there was something to do.

@@ -15,6 +15,7 @@ use crate::error::EngineError;
 use crate::local::Output;
 use crate::lvc::{ReaderSlot, Started};
 use crate::ring::{RingMessage, RingStart};
+use crate::thread::Readers;
 
 /// The nodes on one side of a message name, by thread
 type Side = BTreeMap<usize, Vec<String>>;
@@ -275,6 +276,7 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
     };
     info!("{}", engine.disruptors[at]);
     let batch = engine.disruptors[at].batch();
+    let readers = Readers::new(to.iter().filter_map(|&thread| engine.sleeper(thread)));
     for (&thread, publisher) in from.iter().zip(handles.publishers) {
         let mut messages = Vec::new();
         for (kind, (graph, senders)) in carried.iter().zip(&publishing).enumerate() {
@@ -283,7 +285,10 @@ fn connect(engine: &mut Engine, at: usize, graphs: &[Graph]) -> Result<(), Engin
             messages.push(Output { name: graph.name.clone(), kind: kind as u32, gate });
         }
         let (name, report) = (engine.disruptors[at].name().to_string(), handles.report.clone());
-        engine.call(thread, move |local| local.add_output(&name, publisher, messages, report, false))??;
+        let readers = readers.clone();
+        engine.call(thread, move |local| {
+            local.add_output(&name, publisher, messages, report, false, readers)
+        })??;
     }
     for (&thread, subscriber) in to.iter().zip(handles.subscribers) {
         let here = |graph: &&Graph| graph.through.get(&thread) == Some(&at);
@@ -354,7 +359,8 @@ fn connect_conflated(
             ring.push(publisher);
             let sent = names.clone().filter(|(_, graph)| senders(graph, at).any(|known| known == from));
             for (index, _) in sent {
-                let target = conflated::Target { queued: queued.clone(), ring: ring.len() - 1 };
+                let reader = Readers::new(engine.sleeper(thread));
+                let target = conflated::Target { queued: queued.clone(), ring: ring.len() - 1, reader };
                 targets.entry((index, from)).or_default().push(target);
             }
         }
@@ -432,7 +438,10 @@ fn feed_rings(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> 
             let messages = messages.collect();
             let node = slot.node.clone();
             let timed = slot.timed;
-            engine.call(at, move |local| local.add_output(&node, publisher, messages, None, timed))??;
+            let readers = Readers::new(engine.sleeper(thread));
+            engine.call(at, move |local| {
+                local.add_output(&node, publisher, messages, None, timed, readers)
+            })??;
         }
         let messages: Vec<RingMessage> = carried
             .iter()

@@ -1276,10 +1276,67 @@ both languages.
 **A thread that sleeps when idle: two designs.** The C++ reader runs a libuv loop: when its ring is empty, it waits in
 the kernel, and the publisher wakes it up, about 13 µs a message here. A Rust thread with `wait: sleep` spins first,
 and sleeps only after a millisecond without messages: one message at a time never leaves it that long, so it answers as
-fast as `spin`. Its cost is elsewhere: a message after a pause waits up to 50 µs, see [threads](threads.md#waiting). In
-the throughput, the sleeping C++ reader is the fastest, in every round. Probably it takes the messages in large
-batches when it wakes up, while a spinning reader takes the cache line of each slot as the publisher writes it: not
-measured.
+fast as `spin`. Its cost is elsewhere: a message after a pause wakes it, see
+[A thread that sleeps](#a-thread-that-sleeps). In the throughput, the sleeping C++ reader is the fastest, in every
+round. Probably it takes the messages in large batches when it wakes up, while a spinning reader takes the cache line
+of each slot as the publisher writes it: not measured.
+
+### A thread that sleeps
+
+Until 2026-12-25, a thread with `wait: sleep` slept 50 µs at a time after 1000 turns without work. Since then it sleeps
+until a publisher wakes it, as in C++, after a millisecond without work ([threads](threads.md#waiting)). The engine
+bench got cases with a pause between the messages, 100 µs and 3 ms, and the CPU of the process for a second while the
+reader has nothing to do. `engine.sh 5`, C++ and Rust before and after in turns, 100000 messages (3333 for 3 ms apart,
+as long as the others), 2026-12-25 23:56 to 00:06, at a load of 2.4 to 2.9:
+[results](../bench/results/2026-12-25-i9-9980HK-engine-wake.tsv),
+[log](../bench/results/2026-12-25-i9-9980HK-engine-wake.log). Both Rust builds with `-align-all-functions=6`; C++ is
+nodenative `da435d7`.
+
+| Latency, ns, median of 5 rounds | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| `sleep`, one at a time, before | 232 | 277 | 835 |
+| `sleep`, one at a time, after | 149 | 177 | 259 |
+| C++ `libuv`, one at a time | 528 | 602 | 20202 |
+| `sleep`, 100 µs apart, before | 354 | 33239 | 80000 |
+| `sleep`, 100 µs apart, after | 342 | 33947 | 78396 |
+| C++ `libuv`, 100 µs apart (a wake each) | 4078 | 50558 | 79410 |
+| `sleep`, 3 ms apart, before | 42001 | 90081 | 140356 |
+| `sleep`, 3 ms apart, after (a wake each) | 37319 | 68363 | 99308 |
+
+| A reader thread that has nothing to do, for a second | CPU of a core | user | system |
+|---|---:|---:|---:|
+| `spin` | 99.6% | 998 ms | 0.6 ms |
+| `yield` | 95.6% | 730 ms | 234 ms |
+| `sleep`, before | 5.3% | 15.9 ms | 37.0 ms |
+| `sleep`, after | 0.1% | 0.8 ms | 0.2 ms |
+
+| Throughput into a reader that sleeps when idle, ns/message | median | fastest round |
+|---|---:|---:|
+| Disruptor, `sleep`, before | 39.7 | 37.8 |
+| Disruptor, `sleep`, after | 46.5 | 42.9 |
+| C++ `libuv` | 27.9 | |
+
+- **A thread that sleeps uses almost no CPU now: 0.1% of a core.** Before, it woke every 50 µs to look: 5% of a core,
+  mostly in the system.
+- **The wake costs what it costs in C++.** In a scratch build that sleeps after 20 µs instead of 1 ms, so that it
+  sleeps between messages 100 µs apart too, a message took 4.2 µs at p50, against 3.9 to 5.7 µs for C++ in the same
+  runs ([diagnostic](../bench/results/2026-12-25-i9-9980HK-engine-wake-diagnostic.txt), 10000 messages, load 4 to 6:
+  indicative).
+- **3 ms apart, the core sleeps too.** A message took 37 µs at p50 after, 42 before: most of it is the wake of a core
+  that had nothing to do for 3 ms. C++ takes as long: 38.8 µs at p50, in a scratch build of its bench with a case 3 ms
+  apart (the same diagnostic). The tail is shorter than before: 68 against 90 µs at p99.
+- **100 µs apart, Rust doesn't sleep.** It sleeps after a millisecond: a message took 342 ns, against 4.1 µs for C++,
+  which sleeps at once (`spin: 0`). Its thread used a core meanwhile.
+- **One at a time, 149 ns instead of 232.** It reads the clock in each turn without work, to know when the millisecond
+  is over: the turns that spin before the backoff yields get longer, so the thread looks for work more often in the
+  first microseconds. `yield` with a clock read in each turn too took 135 to 150 ns instead of 218 to 222, in 3 rounds
+  in turns ([results](../bench/results/2026-12-26-i9-9980HK-engine-wake-yield-clock.txt)): the spins of the backoff, not
+  the clock, cost the latency of `yield`. Not changed here.
+- **The publisher pays a fence.** After each message, a fence then a load of the flag of each reader that sleeps when
+  idle: about 5 ns a message in the fastest rounds, the price of a wake that is never lost. LLVM compiles the fence to
+  `lock or` on the stack, the cheaper of the two full barriers of x86 (no `mfence` in the binary). A reader that spins
+  or yields costs its publishers nothing: it isn't in the list. The ConflatedDisruptor varies too much between rounds
+  (58 to 95 ns before, 75 to 93 after) to see it.
 
 ### ThrottleDisruptor
 

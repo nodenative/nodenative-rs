@@ -75,9 +75,10 @@ collects at once, e.g. in a test.
 
 The monitor asks each histogram, and the thread of each node hands it over in its next turn: it switches to a second
 histogram that the monitor cleared. A thread with a stage to measure therefore turns all the time, and waits as its
-`wait` says (`spin`, `yield`, `sleep`). The monitor waits for the answers up to half the interval, at most 200 ms. A
-stage that doesn't answer in time is reported at the next interval, with the measures of both: none is lost. The
-engine's own thread answers when the program calls `Engine::poll`, or when its node measures again.
+`wait` says (`spin`, `yield`, `sleep`); the monitor wakes it when it sleeps. The monitor waits for the answers up to
+half the interval, at most 200 ms. A stage that doesn't answer in time is reported at the next interval, with the
+measures of both: none is lost. The engine's own thread answers when the program calls `Engine::poll`, or when its node
+measures again.
 
 ## The clock
 

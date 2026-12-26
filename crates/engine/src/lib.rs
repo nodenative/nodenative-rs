@@ -49,7 +49,7 @@ pub use ring::{NodeRing, RingMessage, RingStart};
 pub use runner::{Args, load_config, run, run_with};
 pub use symbol_publisher::SymbolPublisher;
 pub use tables::{TableReader, TableSource, table_from_config};
-pub use thread::Wait;
+pub use thread::{Sleeps, Wait};
 
 /// For the code the macros generate
 #[doc(hidden)]
