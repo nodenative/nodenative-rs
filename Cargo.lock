@@ -775,6 +775,7 @@ name = "nodenative"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "libc",
  "nodenative-channel",
  "nodenative-config",
  "nodenative-core",

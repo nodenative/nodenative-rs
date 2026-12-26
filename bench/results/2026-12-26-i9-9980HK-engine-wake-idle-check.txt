@@ -1,0 +1,5 @@
+# CASE="reader thread sleep" cargo bench -p nodenative --bench engine -- 1000, 2026-12-26 00:21, a plain build (not
+# aligned): a check of the idle table after the change of its CPU time to Duration (a lint on Linux). Idle table only.
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+Disruptor, reader thread sleep                      0.1      0.8      0.2     1000

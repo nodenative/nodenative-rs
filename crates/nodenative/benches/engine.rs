@@ -1,8 +1,11 @@
 //! Latency of publishing a message in the engine: to a subscriber on the same thread (a dispatcher), and to a node on
 //! another thread through a Disruptor node, whose thread spins, yields or sleeps when it has nothing to do, through a
-//! ThrottleDisruptor that lets them all pass (Rust only), and through a ConflatedDisruptor. Then the throughput through
-//! them. The mirror of `samples/engine_benchmark.cpp` of the C++ version, with the same message, cases and output:
-//! `bench/engine.sh` runs both.
+//! ThrottleDisruptor that lets them all pass (Rust only), and through a ConflatedDisruptor. The next message is
+//! published as soon as the last one is handled, or 100 µs or 3 ms later: a thread that sleeps when it has nothing to
+//! do does it after 1 ms, then each message wakes it. Then the throughput through them, and the CPU that the reader's
+//! thread uses while it has nothing to do (Unix). The mirror of `samples/engine_benchmark.cpp` of the C++ version, with
+//! the same message, cases and output: `bench/engine.sh` runs both. C++ has no case 3 ms apart (its thread sleeps at
+//! once, 100 µs apart) and no idle table.
 //!
 //! usage: `cargo bench -p nodenative --bench engine [-- MESSAGES [PUBLISHER_CPU READER_CPU]]`. The CPUs pin the threads
 //! (Linux only). The machine must be idle: check uptime.
@@ -11,7 +14,7 @@
 use std::hint::black_box;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::{
@@ -116,6 +119,19 @@ struct Run {
     /// The `wait` of the reader's thread; `None`: the same thread
     wait: Option<&'static str>,
     bus: Bus,
+    /// Nanoseconds between the receipt of a message and the next publish: a thread that sleeps when it has nothing to
+    /// do sleeps after 1 ms
+    pause: i64,
+}
+
+impl Run {
+    const fn new(name: &'static str, wait: Option<&'static str>, bus: Bus) -> Self {
+        Self { name, wait, bus, pause: 0 }
+    }
+
+    const fn apart(name: &'static str, wait: &'static str, pause: i64) -> Self {
+        Self { name, wait: Some(wait), bus: Bus::Disruptor, pause }
+    }
 }
 
 fn config(run: &Run, reader_cpu: Option<usize>) -> String {
@@ -158,14 +174,19 @@ fn percentile(sorted: &[i64], p: f64) -> i64 {
     sorted[(sorted.len() - 1).min((sorted.len() as f64 * p) as usize)]
 }
 
-/// One message at a time: the next one once the reader got the last, so that none waits in a queue
+/// One message at a time: the next one once the reader got the last, so that none waits in a queue. With a pause
+/// longer than the 100 µs of C++, fewer messages: they take as long as there.
 fn latency(run: &Run, count: u64, reader_cpu: Option<usize>) {
+    const PAUSE: i64 = 100_000;
+    let count = if run.pause > PAUSE { (count * PAUSE as u64 / run.pause as u64).max(1) } else { count };
     let warmup = count / 10;
     let record = Arc::new(Record::new((warmup + count) as usize));
     let (mut engine, feed) = start(run, &record, reader_cpu);
     for seq in 0..warmup + count {
         feed.publish(seq, now());
         record.wait_for(seq);
+        let until = now() + run.pause;
+        while run.pause > 0 && now() < until {}
     }
     drop(feed);
     engine.stop().unwrap();
@@ -214,6 +235,46 @@ fn throughput(run: &Run, count: u64, reader_cpu: Option<usize>) {
     );
 }
 
+/// The CPU time of this process, user and system, in microseconds
+#[cfg(unix)]
+fn cpu_time() -> (i64, i64) {
+    // SAFETY: an rusage is plain data, for which zeroes are valid
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: getrusage() writes the struct it is given, which lives until it returns
+    let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    assert_eq!(status, 0, "getrusage: {}", std::io::Error::last_os_error());
+    // Casts to other types on every system: tv_usec is an i32 on macOS, an i64 on Linux
+    let micros = |time: libc::timeval| {
+        Duration::new(time.tv_sec as u64, time.tv_usec as u32 * 1000).as_micros() as i64
+    };
+    (micros(usage.ru_utime), micros(usage.ru_stime))
+}
+
+/// The CPU that the process uses for a second after a message, while the reader's thread has nothing to do: this
+/// thread sleeps meanwhile
+#[cfg(unix)]
+fn idle(run: &Run, reader_cpu: Option<usize>) {
+    let record = Arc::new(Record::new(1));
+    let (mut engine, feed) = start(run, &record, reader_cpu);
+    feed.publish(0, now());
+    record.wait_for(0);
+    let (start, (user, system)) = (now(), cpu_time());
+    std::thread::sleep(Duration::from_secs(1));
+    let (end, (user_end, system_end)) = (now(), cpu_time());
+    drop(feed);
+    engine.stop().unwrap();
+    let (user, system) = ((user_end - user) as f64 / 1e3, (system_end - system) as f64 / 1e3);
+    let wall = (end - start) as f64 / 1e6;
+    println!(
+        "{:<46} {:>8.1} {:>8.1} {:>8.1} {:>8.0}",
+        run.name,
+        100.0 * (user + system) / wall,
+        user,
+        system,
+        wall
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).filter(|arg| !arg.starts_with('-')).collect();
     let count = args.first().map_or(Some(100_000), |arg| arg.parse().ok().filter(|&count| count > 0));
@@ -240,13 +301,16 @@ fn main() {
     let clock_cost = (now() - clock_start) as f64 / 1e6;
 
     let runs = [
-        Run { name: "same thread (a dispatcher)", wait: None, bus: Bus::Disruptor },
-        Run { name: "Disruptor, reader thread spin", wait: Some("spin"), bus: Bus::Disruptor },
-        Run { name: "Disruptor, reader thread yield", wait: Some("yield"), bus: Bus::Disruptor },
-        Run { name: "Disruptor, reader thread sleep", wait: Some("sleep"), bus: Bus::Disruptor },
-        Run { name: "ThrottleDisruptor 1ns, reader thread spin", wait: Some("spin"), bus: Bus::Throttle },
-        Run { name: "ConflatedDisruptor, reader thread spin", wait: Some("spin"), bus: Bus::Conflated },
-        Run { name: "ConflatedDisruptor, reader thread sleep", wait: Some("sleep"), bus: Bus::Conflated },
+        Run::new("same thread (a dispatcher)", None, Bus::Disruptor),
+        Run::new("Disruptor, reader thread spin", Some("spin"), Bus::Disruptor),
+        Run::new("Disruptor, reader thread yield", Some("yield"), Bus::Disruptor),
+        Run::new("Disruptor, reader thread sleep", Some("sleep"), Bus::Disruptor),
+        Run::new("ThrottleDisruptor 1ns, reader thread spin", Some("spin"), Bus::Throttle),
+        Run::new("ConflatedDisruptor, reader thread spin", Some("spin"), Bus::Conflated),
+        Run::new("ConflatedDisruptor, reader thread sleep", Some("sleep"), Bus::Conflated),
+        Run::apart("Disruptor, reader thread spin, 100 us apart", "spin", 100_000),
+        Run::apart("Disruptor, reader thread sleep, 100 us apart", "sleep", 100_000),
+        Run::apart("Disruptor, reader thread sleep, 3 ms apart", "sleep", 3_000_000),
     ];
     let chosen = |run: &&Run| std::env::var("CASE").map_or(true, |case| run.name.contains(&case));
     println!(
@@ -258,7 +322,20 @@ fn main() {
     }
     println!("\nThroughput, messages published as fast as possible, {} messages", count * 10);
     println!("{:<46} {:>8} {:>8} {:>8} {:>9}", "", "ns/pub", "ns/msg", "M msg/s", "handled");
-    for run in runs.iter().filter(chosen) {
+    // The same as without a pause
+    for run in runs.iter().filter(chosen).filter(|run| run.pause == 0) {
         throughput(run, count * 10, reader_cpu);
+    }
+    #[cfg(unix)]
+    {
+        println!(
+            "\nIdle, the CPU of the process for a second after a message, while the reader has nothing to do"
+        );
+        println!("{:<46} {:>8} {:>8} {:>8} {:>8}", "", "% core", "user ms", "sys ms", "ms");
+        let disruptor =
+            |run: &&Run| run.wait.is_some() && run.pause == 0 && matches!(run.bus, Bus::Disruptor);
+        for run in runs.iter().filter(chosen).filter(disruptor) {
+            idle(run, reader_cpu);
+        }
     }
 }

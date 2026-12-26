@@ -1,0 +1,69 @@
+# smoke run, 10000 messages, 2026-12-25 23:44, load before: 4.91 6.13 4.26
+# Rust after (thread-wake), RUSTFLAGS -align-all-functions=6
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           46       48       59       60
+Disruptor, reader thread spin                       149      206      236     1711
+Disruptor, reader thread yield                      274      328      342     6096
+Disruptor, reader thread sleep                      172      204      235     2781
+ThrottleDisruptor 1ns, reader thread spin           155      171      231    14359
+ConflatedDisruptor, reader thread spin              190      221      836    17098
+ConflatedDisruptor, reader thread sleep             213      419    17256    30542
+Disruptor, reader thread spin, 100 us apart         159     1755    25251   282550
+Disruptor, reader thread sleep, 100 us apart        396    54316    80418   143629
+Disruptor, reader thread sleep, 3 ms apart        37729    80644    95726    95726
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.4      6.4    156.4    100.0%
+Disruptor, reader thread spin                      38.7     38.7     25.8    100.0%
+Disruptor, reader thread yield                     30.1     30.1     33.2    100.0%
+Disruptor, reader thread sleep                     47.8     47.8     20.9    100.0%
+ThrottleDisruptor 1ns, reader thread spin          37.3     37.3     26.8    100.0%
+ConflatedDisruptor, reader thread spin            106.7    106.7      9.4     98.5%
+ConflatedDisruptor, reader thread sleep            67.3     67.3     14.9     97.9%
+
+# Rust before (main 283b09b + this bench)
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       60       62      159
+Disruptor, reader thread spin                       135      205      232     3274
+Disruptor, reader thread yield                      252      333      348    14531
+Disruptor, reader thread sleep                      227      291      302    14160
+ThrottleDisruptor 1ns, reader thread spin           137      184      192     1754
+ConflatedDisruptor, reader thread spin              216      238      243      268
+ConflatedDisruptor, reader thread sleep             277      295      304      311
+Disruptor, reader thread spin, 100 us apart         157     1534    23181    43213
+Disruptor, reader thread sleep, 100 us apart        352    54594    89641   326000
+Disruptor, reader thread sleep, 3 ms apart        37370   102174   127676   127676
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.7      7.7    129.5    100.0%
+Disruptor, reader thread spin                      29.9     29.9     33.4    100.0%
+Disruptor, reader thread yield                     39.1     39.1     25.6    100.0%
+Disruptor, reader thread sleep                     52.3     52.3     19.1    100.0%
+ThrottleDisruptor 1ns, reader thread spin          39.7     39.7     25.2    100.0%
+ConflatedDisruptor, reader thread spin             59.5     59.5     16.8     97.4%
+ConflatedDisruptor, reader thread sleep            67.4     67.4     14.8     98.2%
+
+# C++ engine_benchmark, nodenative da435d7
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       40       54
+Disruptor, reader thread busy                       174      233      256    14208
+Disruptor, reader thread libuv                      525      595    22735    32299
+ConflatedDisruptor, reader thread busy              237      354    17739    27661
+ConflatedDisruptor, reader thread libuv             572      598     2000    64201
+Disruptor, reader thread busy, 100 us apart         173     1299    17410    46190
+Disruptor, reader thread libuv, 100 us apart       3944    49186    76072   163790
+Disruptor, libuv, spin 50 us, 100 us apart         4110    65066    92433   332394
+Disruptor, libuv, spin 200 us, 100 us apart         222     1656    22777    69957
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.5      5.5    182.5    100.0%
+Disruptor, reader thread busy                      40.2     40.2     24.9    100.0%
+Disruptor, reader thread libuv                     30.3     30.3     33.0    100.0%
+ConflatedDisruptor, reader thread busy            107.4    107.4      9.3     98.9%
+# load after: 4.33 5.94 4.23

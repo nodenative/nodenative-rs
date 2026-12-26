@@ -23,6 +23,7 @@ nodenative-http = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytemuck.workspace = true
+libc.workspace = true
 serde.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
 tracing.workspace = true

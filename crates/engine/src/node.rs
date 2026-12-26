@@ -457,7 +457,8 @@ impl<N: Node> NodeContext<'_, N> {
         }
         let (recorder, collector) = latency_reporter(options.buckets.unwrap_or(latency.config.buckets))?;
         let (node, stage) = (self.info.name.clone(), stage.to_string());
-        latency.stages.push(LatencyEntry { node, stage, options, collector });
+        let thread = self.local.sleeper.clone();
+        latency.stages.push(LatencyEntry { node, stage, options, collector, thread });
         let recorder = Rc::new(recorder);
         let service = recorder.clone();
         self.bindings.push(Box::new(move |_, local| {

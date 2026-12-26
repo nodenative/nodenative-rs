@@ -1,0 +1,47 @@
+# diagnostic: is the 3 ms latency the wake, or the pause? 10000 messages, 2026-12-25 23:47, load before: 4.67 6.46 4.86
+# Rust after, with AWAKE = 20 us instead of 1 ms (a scratch build): the thread sleeps 100 us apart too
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread spin, 100 us apart         183     6742    40998    91576
+Disruptor, reader thread sleep, 100 us apart       4238    64434   120884   471002
+Disruptor, reader thread sleep, 3 ms apart        34754    89621   132390   132390
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+# Rust after (1 ms)
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread spin, 100 us apart         193     8319    39874    95992
+Disruptor, reader thread sleep, 100 us apart        385    54721    92606   230809
+Disruptor, reader thread sleep, 3 ms apart        33354    84733 32651739 32651739
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+# Rust before
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread spin, 100 us apart         222    15094    47701   251916
+Disruptor, reader thread sleep, 100 us apart        398    36597    93809  4390744
+Disruptor, reader thread sleep, 3 ms apart        42839    87589   120375   120375
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+# C++ engine_benchmark da435d7 with one more case, 3 ms apart (a scratch build)
+Latency of one message, from before publish() to its handler, 10000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy                       149      207      802    21272
+Disruptor, reader thread libuv                      535     5534    23640    62079
+Disruptor, reader thread busy, 100 us apart         175      694    18009    47878
+Disruptor, reader thread libuv, 100 us apart       5681    51247    78727   256687
+Disruptor, libuv, spin 50 us, 100 us apart         8210    57709    86561   107300
+Disruptor, libuv, spin 200 us, 100 us apart         692    15433    51267   101852
+Disruptor, reader thread libuv, 3 ms apart        38791    73044   106532  1368888
+
+Throughput, messages published as fast as possible, 100000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+Disruptor, reader thread busy                      34.9     34.9     28.6    100.0%
+Disruptor, reader thread libuv                     28.5     28.6     35.0    100.0%
+# load after: 3.91 6.04 4.79
