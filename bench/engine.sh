@@ -1,7 +1,8 @@
 #!/bin/bash
 # Compares the engines of the Rust and the C++ nodenative: the latency of one message and the throughput, to a node
-# on the same thread and through a Disruptor node to another thread. crates/nodenative/benches/engine.rs is the mirror
-# of samples/engine_benchmark.cpp: the same message, cases and tables.
+# on the same thread and through a Disruptor node to another thread, and the CPU of an idle reader (Rust only).
+# crates/nodenative/benches/engine.rs is the mirror of samples/engine_benchmark.cpp: the same message, cases and
+# tables.
 #
 #   bench/engine.sh [ROUNDS] [RESULTS.tsv]
 #
@@ -31,12 +32,13 @@ if [ -z "${FORCE:-}" ] && awk "BEGIN { exit !($load > 3) }"; then
   exit 1
 fi
 
-# The rows of a table: program, round, table (latency or throughput), case, and its four values
+# The rows of a table: program, round, table (latency, throughput or idle), case, and its four values
 rows() {
   awk -v program="$1" -v round="$2" '
     /^Latency/ { table = "latency"; next }
     /^Throughput/ { table = "throughput"; next }
-    NF < 5 || $1 == "p50" || $1 == "ns/pub" { next }
+    /^Idle/ { table = "idle"; next }
+    NF < 5 || $1 == "p50" || $1 == "ns/pub" || $1 == "%" { next }
     {
       name = $0
       sub(/ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ *$/, "", name)
@@ -72,10 +74,11 @@ awk -F'\t' '
     for (v = 1; v <= 4; v++) value[key, v, n[key]] = $(4 + v)
   }
   END {
-    for (pass = 1; pass <= 2; pass++) {
-      table = pass == 1 ? "latency" : "throughput"
+    for (pass = 1; pass <= 3; pass++) {
+      table = pass == 1 ? "latency" : pass == 2 ? "throughput" : "idle"
       if (pass == 1) split("p50 p99 p99.9 max", head, " ")
-      else split("ns/pub ns/msg M_msg/s handled%", head, " ")
+      else if (pass == 2) split("ns/pub ns/msg M_msg/s handled%", head, " ")
+      else split("%core user_ms sys_ms ms", head, " ")
       printf "\n%-10s %-11s %-40s %9s %9s %9s %9s\n", table, "", "median of the rounds", head[1], head[2], head[3],
         head[4]
       for (k = 1; k <= keys; k++) {
