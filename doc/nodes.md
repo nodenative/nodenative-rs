@@ -125,10 +125,11 @@ A poller must not block: the messages of the other nodes of its thread wait mean
 had anything to do is in [Threads](threads.md#waiting): one that sleeps runs the pollers every `interval`, and wakes
 sooner for the sockets that its nodes watch, and for their wakers.
 
-A node that knows when it has work says so with `poll_due`: its sockets and wakers bring the rest of its work, and
-`due` gives the time of its next timer, `None` without one. A thread that sleeps then runs the poller at that time,
-not every `interval`: an idle node costs nothing until its timer. The thread asks `due` each time before it sleeps,
-after the poller ran, so a timer that the poller handled must have moved on, or the thread doesn't sleep.
+A node that knows when it has work says so with `poll_due`: its sockets, wakers and [ring](#rings-of-nodes) bring the
+rest of its work, and `due` gives the time of its next timer, `None` without one. A thread that sleeps then runs the
+poller at that time, not every `interval`: an idle node costs nothing until its timer. The thread asks `due` each time
+before it sleeps, after the poller ran, so a timer that the poller handled must have moved on, or the thread doesn't
+sleep.
 
 ```rust,ignore
 ctx.poll_due(Self::step, Self::next_timer);
@@ -139,7 +140,11 @@ fn next_timer(&self) -> Option<Instant> {
 ```
 
 The [network nodes](network.md) do this: their heartbeats, announcements, timeouts, the next attempts to connect and
-the timers of QUIC wake the thread, at their time.
+the timers of QUIC wake the thread, at their time. So do the MsgPrinter, whose ring wakes it, the
+[LatencyMonitor](latency.md#the-monitor), whose rounds are its timer, and the HTTP plugins MsgPublisher and
+MsgSubscriber, which the requests and the ring wake ([http](http.md#writing-a-plugin)). The
+[SymbolPublisher](symbols.md#changes-of-a-table-symbolpublisher) polls every `interval`: nothing wakes it for the
+changes of its table.
 
 ```rust,ignore
 let watcher = ctx.watcher();                                   // on the thread of the node
@@ -165,7 +170,8 @@ nothing; `engine.sleeps(thread).watched` counts the sockets in the poller.
 A node that takes messages of any type off the hot path, such as the [TcpPublisher](network.md), asks for a ring of its
 own with `ctx.ring(messages, capacity, symbols)`: `messages` are names or regular expressions between slashes, as for a
 Disruptor. At the start, each thread that publishes one of these names gets a publisher of the ring, which writes the
-message into it before the other subscribers of the thread get it. The node takes the reading end with
+message into it before the other subscribers of the thread get it, and wakes the node's thread if it sleeps. The node
+takes the reading end with
 `ring.take()` in `pre_start_receive`, and reads it in a `poll_input` poller, which runs from `start_receive` on: other
 nodes may publish in their `start_publish`, and a ring that nobody reads would make them wait.
 

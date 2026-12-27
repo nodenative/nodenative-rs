@@ -27,20 +27,29 @@ struct TimedParams {
     publish: bool,
     #[serde(default)]
     stage: Option<String>,
+    /// Each turn of its thread takes this long, in ms: it answers the monitor that late
+    #[serde(default)]
+    busy: u64,
 }
 
 fn yes() -> bool {
     true
 }
 
-/// Measures the stage `work` (or the one of its params), as its params say
+/// Measures the stage `work` (or the one of its params), as its params say; polls `busy` ms each turn
 struct TimedNode {
     latency: Rc<LatencyRecorder>,
 }
 
 impl Node for TimedNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        let TimedParams { log, publish, stage } = ctx.params()?;
+        let TimedParams { log, publish, stage, busy } = ctx.params()?;
+        if busy > 0 {
+            ctx.poll(move |_| {
+                std::thread::sleep(Duration::from_millis(busy));
+                false
+            });
+        }
         let stage = stage.unwrap_or_else(|| "work".into());
         let latency = ctx.latency(&stage, LatencyOptions { log, publish, buckets: None })?;
         if stage == "twice" {
@@ -300,6 +309,50 @@ nodes:
         }
         assert_eq!(collect(&mut engine), (round, 0), "round {round}: the thread answered");
     }
+    engine.stop().unwrap();
+}
+
+/// The monitor wakes its thread for its rounds, and to look for the answers: not every interval of the thread
+#[test]
+fn the_monitor_wakes_its_thread_for_its_rounds() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let config = |rounds: &str, interval: &str| {
+        format!(
+            "
+threads: [{{ name: work, wait: sleep }}, {{ name: latency, interval: {interval} }}]
+latency: {{ interval: {rounds} }}
+nodes:
+  - {{ type: Timed, name: timed, thread: work, params: {{ busy: 5, publish: true }} }}
+  - {{ type: Sink, thread: latency }}
+"
+        )
+    };
+    // A round a second, on a thread whose interval is 10 s: it publishes when the answer comes, 5 ms after the
+    // question, not at the next round. The test reads SINK: a call to the monitor would wake its thread.
+    SINK.lock().unwrap().clear();
+    let mut engine = configured(&config("1s", "10s")).unwrap();
+    engine.start().unwrap();
+    let start = Instant::now();
+    record(&mut engine, "timed", &[1000]);
+    while SINK.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_millis(1500), "no round in 1.5 s");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    engine.stop().unwrap();
+
+    // No round for an hour: the thread sleeps, also with an interval of 1 ms
+    let mut engine = configured(&config("1h", "1ms")).unwrap();
+    engine.start().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.sleeps("latency").unwrap().asleep {
+        assert!(Instant::now() < deadline, "the thread sleeps");
+        std::thread::yield_now();
+    }
+    // The commands of the start rouse it: its next sleep returns at once
+    std::thread::sleep(Duration::from_millis(20));
+    let before = engine.sleeps("latency").unwrap().slept;
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(engine.sleeps("latency").unwrap().slept, before);
     engine.stop().unwrap();
 }
 

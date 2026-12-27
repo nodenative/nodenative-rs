@@ -223,6 +223,40 @@ nodes:
     engine.stop().unwrap();
 }
 
+/// Until `thread` sleeps, then the times it slept in `time`
+fn slept(engine: &Engine, thread: &str, time: Duration) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.sleeps(thread).unwrap().asleep {
+        assert!(Instant::now() < deadline, "{thread} never slept");
+        std::thread::yield_now();
+    }
+    // A command roused it, at the start or from with_node: its next sleep returns at once
+    std::thread::sleep(Duration::from_millis(20));
+    let before = engine.sleeps(thread).unwrap().slept;
+    std::thread::sleep(time);
+    engine.sleeps(thread).unwrap().slept - before
+}
+
+/// The publishers of the ring wake the thread of the printer: idle, it doesn't wake every interval
+#[test]
+fn an_idle_printer_does_not_wake_its_thread() {
+    let _log = log();
+    let mut engine = started(
+        "
+symbols: [{ type: main, capacity: 8 }]
+threads: [{ name: printer, interval: 1ms }]
+nodes:
+  - { type: Feed, name: feed, thread: feed }
+  - { type: MsgPrinter, name: printer, thread: printer, params: { messages: [Orders] } }
+",
+    );
+    assert_eq!(slept(&engine, "printer", Duration::from_millis(200)), 0);
+    engine.with_node("feed", |feed: &FeedNode| feed.order(SymbolId(1), 1)).unwrap();
+    wait_printed(&mut engine, 1);
+    assert_eq!(slept(&engine, "printer", Duration::from_millis(200)), 0);
+    engine.stop().unwrap();
+}
+
 /// What is still in the ring at the stop is printed
 #[test]
 fn the_rest_at_the_stop() {

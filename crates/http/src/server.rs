@@ -185,8 +185,11 @@ impl HttpServer {
             })?),
         };
         let shared = Shared { mounts, challenges, idle_timeout, response_timeout, max_body_size };
-        if !pollers.is_empty() {
-            ctx.poll(Self::poll_plugins);
+        if pollers.iter().any(|poller| poller.due.is_none()) {
+            ctx.poll(|server| server.poll_plugins(false));
+        }
+        if pollers.iter().any(|poller| poller.due.is_some()) {
+            ctx.poll_due(|server| server.poll_plugins(true), Self::next_due);
         }
         Ok(Self {
             listeners,
@@ -271,13 +274,23 @@ impl HttpServer {
         Ok(())
     }
 
-    /// What the plugins do on the node's thread
-    fn poll_plugins(&self) -> bool {
+    /// What the plugins do on the node's thread: those that say when they have work (`due`), or the others
+    fn poll_plugins(&self, due: bool) -> bool {
         let mut any = false;
-        for poll in self.pollers.borrow().iter() {
-            any |= poll();
+        for poller in self.pollers.borrow().iter().filter(|poller| poller.due.is_some() == due) {
+            any |= (poller.poll)();
         }
         any
+    }
+
+    /// What every plugin does on the node's thread
+    fn poll_all(&self) -> bool {
+        self.poll_plugins(true) | self.poll_plugins(false)
+    }
+
+    /// The earliest timer of the plugins that say when they have work
+    fn next_due(&self) -> Option<std::time::Instant> {
+        self.pollers.borrow().iter().filter_map(|poller| poller.due.as_ref()?()).min()
     }
 
     /// Stops accepting, lets the requests that run end (for [`STOP_GRACE`] at most), and stops the threads. The
@@ -292,7 +305,7 @@ impl HttpServer {
             if std::time::Instant::now() >= deadline {
                 break;
             }
-            self.poll_plugins();
+            self.poll_all();
         }
         // Doesn't wait, so it can't panic on a thread of another runtime
         runtime.shutdown_background();
@@ -307,7 +320,7 @@ impl Node for HttpServer {
 
     /// The plugins poll once before it listens: they take what the start gave them, e.g. a ring
     fn start_publish(&self) -> NodeResult {
-        self.poll_plugins();
+        self.poll_all();
         self.listen()
     }
 

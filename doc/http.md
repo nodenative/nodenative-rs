@@ -139,7 +139,8 @@ array of them. Missing fields are 0. Every message is read before any is publish
 A symbol is the name of a `MainSymbol` (`BRK%20B` for `BRK B`) in a table that `MainSymbol` tells apart, else its ID.
 
 The messages are published on the node's thread, as a node publishes: the threads of the server send it the requests,
-and it publishes them in the order they came, a batch in each turn of its loop. The nodes of the other threads get
+and it publishes them in the order they came, a batch in each turn of its loop. A request wakes the thread if it
+sleeps; an idle MsgPublisher doesn't wake it. The nodes of the other threads get
 them through a `Disruptor` node. On the engine's thread (no `thread`), the requests wait for `Engine::run` or
 `Engine::poll`. When the server closes, it publishes the requests that wait.
 
@@ -482,7 +483,18 @@ publishers. They name the [symbols of their messages](nodes.md#symbols-of-a-mess
 
 The routes run on the threads of the server, the node and its publishers on the node's thread. A plugin that publishes
 gives `ctx.poll()` a function that takes the work the routes send it, e.g. through a channel, and does it on the node's
-thread. The node calls it in each turn of the thread, and while it closes, for the requests that wait for it.
+thread. The node calls it in each turn of the thread, and while it closes, for the requests that wait for it. A thread
+that sleeps calls it every `interval`: a plugin that knows when it has work gives `ctx.poll_due(poll, due)` instead,
+and its routes wake the thread when they sent the work, with a waker of the node (`ctx.node().waker()`). A thread that
+sleeps then calls `poll` when it is woken, by the waker or by the ring of the node, and at the time that `due` gives
+(`None`: no timer), as for [nodes](nodes.md#pollers). MsgPublisher and MsgSubscriber do.
+
+```rust,ignore
+let waker = ctx.node().waker();                    // Send: for the routes
+ctx.poll_due(move || jobs.publish_all(), || None); // no timer: the routes wake the thread
+// in a route, after it sent the job:
+waker.wake();
+```
 
 A route gets the `Request`, with its whole body, and returns one of:
 
@@ -619,7 +631,7 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | `UriTemplateFormat::AddGlobalFormat()` | `UriFormats`, and `HttpPlugins::add_format()` | No global state |
 | `.` of a simple template matches a byte | It matches a character | Paths are UTF-8; the same as the regular expression |
 | The keys of a plugin in `NN_REGISTER_HTTP_PLUGIN` | `ctx.params()` with `deny_unknown_fields` | serde checks them, and their types |
-| `init()`, `onRegisterMsg()` and `close(thread)` of a plugin | `ctx.poll()`, `ctx.node()` in `new` | A plugin gets its publishers and readers when it is created, and works on the node's thread through its poller |
+| `init()`, `onRegisterMsg()` and `close(thread)` of a plugin | `ctx.poll()` or `ctx.poll_due()`, `ctx.node()` in `new` | A plugin gets its publishers and readers when it is created, and works on the node's thread through its poller |
 | MsgPublisher needs a `thread` | On the engine's thread too | The node's poller publishes, on any thread: `Engine::run` polls the engine's thread |
 | MsgPublisher publishes on the server's first thread | On the node's thread, which is not one of the server | The server's threads are tokio's |
 | MsgPublisher needs `capacities` for a message with arrays | They may come from the config, or from other publishers | As the `messages` of a TcpSubscriber |
@@ -637,7 +649,7 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | StaticFile serves a file whose name is not UTF-8 | An error at start | Paths are UTF-8 |
 | MsgSubscriber reads a `disruptor`: a Disruptor, ThrottleDisruptor or ConflatedDisruptor node | A ring of the server's node, of its `messages` and `capacity`, as MsgPrinter | A node gets a ring of its own; its clients get no conflation yet |
 | MsgSubscriber's `messages` filters those of the disruptor, all without it | Required | It says what the ring carries |
-| MsgSubscriber reads the disruptor every `poll` | No `poll`: the node's thread reads the ring in each turn | The loop of the node's thread is the engine's, not libuv's |
+| MsgSubscriber reads the disruptor every `poll` | No `poll`: the node's thread reads the ring in each turn, and the ring wakes it | The loop of the node's thread is the engine's, not libuv's |
 | MsgPublisher and MsgSubscriber on one server, through a ConflatedDisruptor | On two servers, on two threads | A thread may not publish into a ring it reads, and the plugin has no conflation yet |
 | Each thread of the server keeps a history, and writes to its clients | One history, which the task of each client reads | tokio moves the tasks between its threads |
 | A client that reads nothing is disconnected once `maxClientBuffer` bytes wait for it | Once the plugin no longer keeps the messages it hasn't got | What waits for it is the plugin's history, not a buffer of its own |

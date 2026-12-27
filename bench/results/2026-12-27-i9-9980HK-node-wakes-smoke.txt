@@ -1,0 +1,25 @@
+# The new cases, after, not aligned: idle CASE=http, then round_trip CASE=post (Rust only), at 21:45
+# load { 2.46 4.69 5.68 } before
+case	round	publisher wakes/s	subscriber wakes/s	cpu ms/s
+http	1	0	0	0.0
+http	2	0	0	0.0
+http	3	0	0	0.0
+server	case	round	fastest	median	p99
+rust	post	1	84.3	146.8	328.8
+rust	post	2	82.9	144.5	346.6
+rust	post	3	84.3	145.3	361.6
+rust	post	4	84.5	141.8	312.5
+rust	post	5	83.7	142.4	344.0
+# load { 2.46 4.51 5.57 } after
+# round_trip CASE=post with the C++ server (nodenative da435d7), at 21:47
+server	case	round	fastest	median	p99
+rust	post	1	86.7	145.3	314.6
+cpp	post	1	67.6	108.1	225.5
+rust	post	2	86.8	144.7	356.8
+cpp	post	2	61.3	109.1	249.5
+rust	post	3	84.3	141.8	338.7
+cpp	post	3	66.5	108.2	235.1
+rust	post	4	86.3	139.3	321.5
+cpp	post	4	65.7	109.2	256.2
+rust	post	5	76.5	133.4	322.4
+cpp	post	5	65.1	106.7	235.1

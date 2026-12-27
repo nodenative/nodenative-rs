@@ -112,7 +112,8 @@ impl HttpPlugin for MsgSubscriber {
             seq: Cell::new(0),
             batch: RefCell::default(),
         };
-        ctx.poll(move || reading.poll());
+        // The publishers of the ring wake the thread: no timer
+        ctx.poll_due(move || reading.poll(), || None);
         Ok(Self { hub, symbols, heartbeat })
     }
 
