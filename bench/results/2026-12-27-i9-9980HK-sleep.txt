@@ -1,0 +1,29 @@
+# crates/engine/benches/sleep.rs, `cargo bench -p nodenative-engine --bench sleep`, 3 runs, a plain release build.
+# Load 21 to 23 in the first (other programs), then as below: indicative. The probe of the same cases, a scratch
+# program, gave the same at load 6: 50 us took 78 to 84 us parked at p50, 65 to 72 in the poller; 1 ms 1540 and 1297.
+
+## 16:51, load 22.73 before, 20.99 after
+How long a sleep takes, 2000 of each (µs)
+                      p10      p50      p90      p99
+parked, 50 us          78       78       79      103
+poller, 50 us          65       65       66       91
+parked, 1000 us      1092     1510     1521     1551
+poller, 1000 us      1096     1259     1268     1305
+
+## 16:52, load 19.47 before
+How long a sleep takes, 2000 of each (µs)
+                      p10      p50      p90      p99
+parked, 50 us          77       78       79      101
+poller, 50 us          65       66       67       96
+parked, 1000 us      1110     1509     1519     1553
+poller, 1000 us      1087     1259     1266     1303
+
+## 16:52, load 17.99 before
+How long a sleep takes, 2000 of each (µs)
+                      p10      p50      p90      p99
+parked, 50 us          77       78       79       95
+poller, 50 us          65       65       66       88
+parked, 1000 us      1099     1509     1517     1560
+poller, 1000 us      1055     1258     1266     1299
+
+## end, load 16.63

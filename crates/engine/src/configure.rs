@@ -11,6 +11,7 @@ use tracing::warn;
 
 use crate::engine::Engine;
 use crate::error::EngineError;
+use crate::latency::ConfigDuration;
 use crate::node::NodeInfo;
 use crate::thread::Wait;
 use crate::{disruptor, latency, lvc};
@@ -46,6 +47,7 @@ struct ThreadEntry {
     #[serde(default)]
     wait: Wait,
     cpu: Option<usize>,
+    interval: Option<ConfigDuration>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +173,12 @@ pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), Engin
         engine.set_wait(&entry.name, entry.wait);
         if let Some(cpu) = entry.cpu {
             engine.set_cpu(&entry.name, cpu);
+        }
+        if let Some(ConfigDuration(interval)) = entry.interval {
+            if interval.is_zero() {
+                return Err(value.get("interval").unwrap_or(value).error("interval: more than 0").into());
+            }
+            engine.set_interval(&entry.name, interval);
         }
         threads.push((entry.name, value));
     }

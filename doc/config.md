@@ -22,6 +22,7 @@ messages:                            # optional: nodes add the names they publis
   - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 }, symbols: equity.Stock }
 threads:                             # optional
   - { name: books, wait: spin }      # spin, yield or sleep (the default), see threads.md
+  - { name: io, interval: 1ms }      # sleep: how often the pollers run while it sleeps (default 50us)
 nodes:
   - name: book-${arg:instance}       # optional: the type
     type: OrderBookNode

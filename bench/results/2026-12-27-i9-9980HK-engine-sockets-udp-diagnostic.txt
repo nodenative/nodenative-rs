@@ -1,0 +1,65 @@
+# Why a watched socket is slower than a polled one, 3 ms apart: a scratch build of the engine bench of thread-sockets
+# (-align-all-functions=6) with three more UDP cases, not committed: a reader that spins, 3 ms apart; a reader that
+# sleeps, 100 us apart (it stays awake for a millisecond after a message, so it doesn't sleep). `CASE=UDP engine 30000`
+# (1000 messages a case 3 ms apart), 3 rounds, 16:09 to 16:10, load 4.1 to 4.8: indicative.
+# A datagram to an awake reader takes 9 us. 3 ms apart, a reader that spins takes 47 us: the loopback of the system
+# costs most of it after a pause, whatever the reader does.
+
+## round 1, 16:09:38, load { 4.83 9.16 12.49 }
+Latency of one message, from before publish() to its handler, 30000 messages (ns; a clock read: 47)
+                                                    p50      p99    p99.9      max
+UDP polled, reader thread sleep, 3 ms apart       36035   130115   169454   169454
+UDP watched, reader thread sleep, 3 ms apart      56818   110747   186051   186051
+UDP polled, reader thread spin, 3 ms apart        48280    70803   108810   108810
+UDP watched, reader thread sleep, 100 us apart     9060    39883    79132   214993
+UDP polled, reader thread sleep, 100 us apart      8857    45861    93554   349972
+
+Throughput, messages published as fast as possible, 300000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+UDP polled, reader thread sleep, 3 ms apart         7.0     25.7     43.9     1000
+UDP watched, reader thread sleep, 3 ms apart        0.1      0.5      0.5     1006
+UDP polled, reader thread spin, 3 ms apart         99.8    422.8    581.2     1006
+UDP watched, reader thread sleep, 100 us apart      0.1      0.5      0.5     1009
+UDP polled, reader thread sleep, 100 us apart       7.1     26.0     45.6     1006
+## round 2, 16:10:01, load { 4.34 8.70 12.23 }
+Latency of one message, from before publish() to its handler, 30000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+UDP polled, reader thread sleep, 3 ms apart       41847   136337   234245   234245
+UDP watched, reader thread sleep, 3 ms apart      58065   109363   167031   167031
+UDP polled, reader thread spin, 3 ms apart        46744    82792   334142   334142
+UDP watched, reader thread sleep, 100 us apart     9133    38370    82101   356552
+UDP polled, reader thread sleep, 100 us apart      9001    40241    88195   379704
+
+Throughput, messages published as fast as possible, 300000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+UDP polled, reader thread sleep, 3 ms apart         6.8     24.9     43.2     1004
+UDP watched, reader thread sleep, 3 ms apart        0.1      0.5      0.5     1002
+UDP polled, reader thread spin, 3 ms apart         99.9    424.1    578.1     1003
+UDP watched, reader thread sleep, 100 us apart      0.1      0.5      0.5     1003
+UDP polled, reader thread sleep, 100 us apart       6.8     25.0     43.2     1004
+## round 3, 16:10:23, load { 4.06 8.36 12.02 }
+Latency of one message, from before publish() to its handler, 30000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+UDP polled, reader thread sleep, 3 ms apart       34960   128297   178276   178276
+UDP watched, reader thread sleep, 3 ms apart      59779   124662   168440   168440
+UDP polled, reader thread spin, 3 ms apart        47667    70757    85567    85567
+UDP watched, reader thread sleep, 100 us apart     9083    46194    88428   254751
+UDP polled, reader thread sleep, 100 us apart      9363    38250    87486   352684
+
+Throughput, messages published as fast as possible, 300000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+UDP polled, reader thread sleep, 3 ms apart         6.7     24.9     42.3     1000
+UDP watched, reader thread sleep, 3 ms apart        0.1      0.5      0.5     1002
+UDP polled, reader thread spin, 3 ms apart         99.9    426.3    580.1     1007
+UDP watched, reader thread sleep, 100 us apart      0.1      0.4      0.5     1006
+UDP polled, reader thread sleep, 100 us apart       6.9     25.4     43.9     1010
+## end 16:10:46, load { 4.54 8.13 11.83 }

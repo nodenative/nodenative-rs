@@ -71,7 +71,7 @@ pub struct LatencyOptions {
 }
 
 /// A duration of the config, for an `Option`
-struct ConfigDuration(Duration);
+pub(crate) struct ConfigDuration(pub Duration);
 
 impl<'de> Deserialize<'de> for ConfigDuration {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -303,7 +303,7 @@ impl LatencyMonitor {
             stage.pending = true;
             // The request first: the thread that wakes answers in its next turn
             stage.entry.collector.request();
-            stage.entry.thread.unpark();
+            stage.entry.thread.rouse();
         }
     }
 
