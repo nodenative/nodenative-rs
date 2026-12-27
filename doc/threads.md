@@ -206,9 +206,30 @@ A thread runs its turns in a loop: it takes the messages of its rings, then call
 |---|---|
 | `spin` | looks again at once: the lowest latency. Needs a core that nothing else uses. |
 | `yield` | the same, and after a few rounds lets other threads run between two looks. Always uses a core. |
-| `sleep` | the default: the same, and after about a millisecond without anything, sleeps 50 µs at a time. A message that comes then waits that long, and the thread uses little of a core. |
+| `sleep` | the default: the same, and after a millisecond without work, sleeps until a message comes. The thread uses little of a core. |
 
-A thread without rings and without pollers sleeps until the engine sends it something: a phase, a stop.
+A thread that sleeps wakes when:
+
+- a message comes into a ring it reads: its publisher wakes it;
+- the engine sends it something: a phase, a `with_node`, the stop;
+- the [latency monitor](latency.md#the-monitor) asks for the latencies of its nodes;
+- 50 µs passed, if its nodes poll (`ctx.poll`, `ctx.poll_input`): nothing wakes it for a socket;
+- 10 ms passed, on the engine's own thread in [`run()`](config.md#the-main): it calls `stop`.
+
+The publisher of a ring wakes the threads that read it and sleep when idle, after each message, as in C++: a fence,
+then a load of a flag of each such thread, and a call to the system only for a thread that sleeps. The thread sets its
+flag, then looks for work once more before it sleeps: either it sees the message, or the publisher sees the flag. The
+readers that spin or yield cost the publishers nothing more. An application that calls `engine.poll()` in its own loop
+never sleeps in the engine: `wait: spin` or `yield` for `engine` saves the fence to the publishers of its rings.
+
+The wake takes about 4 µs on macOS, as in C++. After 3 ms without work, the core itself sleeps, and a message takes
+about 37 µs to reach the thread, in both languages. One that comes in the millisecond after the last work costs no
+wake. A thread that sleeps uses 0.1% of a core: until 2026-12-25 it woke every 50 µs to look, 5% of a core
+([benchmarks](benchmarks.md#a-thread-that-sleeps)).
+
+`engine.sleeps(thread)` says how often a thread slept, how often a publisher woke it, and whether it sleeps now.
+
+A thread without rings and without pollers waits for the engine to send it something.
 
 ## Cores
 
@@ -251,6 +272,8 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | A ConflatedDisruptor has a queue of keys for each subscriber node | One ring of keys for each thread | A message crosses once, as in a Disruptor node |
 | Its log: `...; subscribers strategy, risk` | `...; from io; to r; rings of 512 keys` | The threads, as for the other Disruptor nodes |
 | `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait, cpu }]` | There is no event loop yet |
+| `io: libuv` sleeps as soon as it has nothing to do, or after `spin` | `wait: sleep` sleeps after a millisecond without work | No `spin` option yet |
+| `EngineThread::wakeups()` | `Engine::sleeps(thread)`: the sleeps, the wakes, and whether it sleeps now | For tests and monitoring |
 | `cpu` for the threads of the nodes | Also for `engine`, the engine's own thread | Its nodes may spin too |
 
 Not there yet: Disruptor and ConflatedDisruptor nodes in shared memory (`shm: true` is a configuration error).

@@ -1,0 +1,45 @@
+# Does a clock read in each idle turn explain the faster latency of sleep? CASE='reader thread', 100000 messages, latency only, 3 rounds in turns, 2026-12-26 00:09, load 2.91 2.94 3.70
+# yieldclock: the after build with a clock read (black_box(Instant::now())) in each idle turn of yield too, a scratch build
+## round 1, after-a64
+Disruptor, reader thread spin                       114      181      194    30226
+Disruptor, reader thread yield                      222      265      289    73490
+Disruptor, reader thread sleep                      152      180      190    59426
+ThrottleDisruptor 1ns, reader thread spin           125      173      211    63692
+ConflatedDisruptor, reader thread spin              210      257      316    34709
+ConflatedDisruptor, reader thread sleep             201      224      415   117262
+## round 1, yieldclock
+Disruptor, reader thread spin                       154      231    14310    36574
+Disruptor, reader thread yield                      150      198    21231    71617
+Disruptor, reader thread sleep                      161      207    20480    99659
+ThrottleDisruptor 1ns, reader thread spin           137      179      207    52450
+ConflatedDisruptor, reader thread spin              195      235      298    92625
+ConflatedDisruptor, reader thread sleep             205      246      316    93180
+## round 2, after-a64
+Disruptor, reader thread spin                       124      154      172    23946
+Disruptor, reader thread yield                      219      261     1135    28766
+Disruptor, reader thread sleep                      146      174      527    27336
+ThrottleDisruptor 1ns, reader thread spin           117      182      200    27520
+ConflatedDisruptor, reader thread spin              172      228      300    23958
+ConflatedDisruptor, reader thread sleep             195      213      242    27476
+## round 2, yieldclock
+Disruptor, reader thread spin                       120      165      205    27730
+Disruptor, reader thread yield                      135      164      301    29992
+Disruptor, reader thread sleep                      150      178     1552    30738
+ThrottleDisruptor 1ns, reader thread spin           121      163      231    23668
+ConflatedDisruptor, reader thread spin              185      300    20172    64307
+ConflatedDisruptor, reader thread sleep             210      360    20265    37099
+## round 3, after-a64
+Disruptor, reader thread spin                       131      168      224    63436
+Disruptor, reader thread yield                      218      271      320    76158
+Disruptor, reader thread sleep                      151      178      193    61747
+ThrottleDisruptor 1ns, reader thread spin           121      178      207    27089
+ConflatedDisruptor, reader thread spin              174      241      256    30874
+ConflatedDisruptor, reader thread sleep             194      215      425    34668
+## round 3, yieldclock
+Disruptor, reader thread spin                       132      195      223    25662
+Disruptor, reader thread yield                      143      172      337    74487
+Disruptor, reader thread sleep                      156      258    22187    59715
+ThrottleDisruptor 1ns, reader thread spin           135      227    20965    41102
+ConflatedDisruptor, reader thread spin              208      304    18964    35793
+ConflatedDisruptor, reader thread sleep             219      423    17472    53012
+# load after: 3.09 3.15 3.63

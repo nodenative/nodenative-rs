@@ -112,6 +112,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | UDP recovery and snapshot: the latest values after a gap, and at each session of a publisher | done |
 | QUIC of the UDP nodes: a connection for each subscriber, the messages in DATAGRAM frames | done |
 | QUIC recovery and snapshot: the latest values on a stream of the connection | done |
+| Threads that sleep until a message wakes them, as `io: libuv` | done |
 | Threads that wait for sockets | next |
 | HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done |
 | The plugin StaticFile of the HTTP server | done |
