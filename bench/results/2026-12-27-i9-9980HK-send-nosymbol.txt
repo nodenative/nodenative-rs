@@ -1,0 +1,11 @@
+load before: 17:45  up 10 days, 20:14, 2 users, load averages: 22.32 19.01 13.27
+case	median	p99	mean	above 65 µs
+udp: 200000 messages, one every 10 µs	3665	20922	4142	53
+udp-recovery: 200000 messages, one every 10 µs	3701	21329	4183	65
+tcp: 200000 messages, one every 10 µs	3570	22330	4164	59
+tcp-conflate: 200000 messages, one every 10 µs	3405	19084	3803	61
+case	ns per message
+tcp-burst: 5000000 messages of 1000 symbols	43.79
+tcp-burst-conflate: 5000000 messages of 1000 symbols	53.25
+tcp-burst-symbols: 5000000 messages of 1000 symbols	45.12
+load after: 17:45  up 10 days, 20:14, 2 users, load averages: 19.58 18.53 13.17
