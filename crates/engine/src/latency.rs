@@ -21,6 +21,8 @@ use crate::thread::Sleeper;
 pub(crate) const TYPE: &str = "LatencyMonitor";
 /// Its name
 pub(crate) const NAME: &str = "latency";
+/// While the monitor waits for the answers of the threads, it looks for them this often: nothing wakes it for them
+const ANSWERS: Duration = Duration::from_millis(1);
 
 /// The `latency` section of the config: how often the monitor collects, on which thread, the name of its messages, and
 /// the buckets of the nodes that don't give theirs
@@ -239,7 +241,7 @@ impl Node for LatencyMonitor {
         if !ticks_invariant() {
             warn!("the counter of this CPU is not invariant: latencies between two cores may be wrong");
         }
-        ctx.poll(Self::step);
+        ctx.poll_due(Self::step, Self::next_step);
         Ok(Self {
             interval: config.interval,
             wait: (config.interval / 2).min(Duration::from_millis(200)),
@@ -296,6 +298,14 @@ impl LatencyMonitor {
         let waiting = self.answers(now);
         self.deadline.set((waiting && now < deadline).then_some(deadline));
         false // never busy: the thread waits as it would
+    }
+
+    /// When the step has work: the next round, or a look for the answers while it waits for them
+    fn next_step(&self) -> Option<Instant> {
+        Some(match self.deadline.get() {
+            Some(_) => Instant::now() + ANSWERS,
+            None => self.next.get(),
+        })
     }
 
     fn ask(&self) {

@@ -1,7 +1,8 @@
 //! How often the threads of idle network nodes wake, and the CPU time of the process: a publisher and a subscriber
 //! connected over TCP, UDP or QUIC, each on a thread that sleeps when it has nothing to do (`wait: sleep`, the default
-//! interval of 50 µs), and no message for 2 s. The heartbeats go every second, as by default. The case `none` has no
-//! engine: the CPU time of the process alone. `CASE=udp` runs one.
+//! interval of 50 µs), and no message for 2 s. The heartbeats go every second, as by default. The case `http` has an
+//! HttpServer with a MsgPublisher, and one with a MsgSubscriber of its messages, each on such a thread. The case
+//! `none` has no engine: the CPU time of the process alone. `CASE=udp` runs one.
 //!
 //! Prints, for each case and round: the wakes of the publisher's thread and of the subscriber's in a second, and the
 //! CPU time of the process (user and system) in a second, in milliseconds: on Unix, `-` elsewhere.
@@ -31,7 +32,7 @@ impl Node for SourceNode {
     }
 }
 
-const CASES: [&str; 4] = ["none", "tcp", "udp", "quic"];
+const CASES: [&str; 5] = ["none", "tcp", "udp", "quic", "http"];
 const ROUNDS: usize = 3;
 /// Idle for that long, once connected
 const IDLE: Duration = Duration::from_secs(2);
@@ -41,6 +42,7 @@ fn engine(config: &str) -> Engine {
     registry.add_message::<TickMsg>().unwrap();
     registry.add_node::<SourceNode>("Source").unwrap();
     add_nodes(&mut registry).unwrap();
+    nodenative::http::add_nodes(&mut registry).unwrap();
     let mut engine = Engine::new(registry);
     engine.configure(&parse_yaml(config, "idle.yaml").unwrap()).unwrap();
     engine.start().unwrap();
@@ -79,8 +81,51 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// The engines of a case, and its two threads: the publisher's, in the first engine, and the subscriber's, in the last
+struct Nodes {
+    engines: Vec<Engine>,
+}
+
+impl Nodes {
+    /// The times each thread slept so far
+    fn slept(&self) -> (u64, u64) {
+        let (first, last) = (&self.engines[0], &self.engines[self.engines.len() - 1]);
+        (first.sleeps("out").unwrap().slept, last.sleeps("in").unwrap().slept)
+    }
+
+    fn stop(mut self) {
+        for engine in self.engines.iter_mut().rev() {
+            engine.stop().unwrap();
+        }
+    }
+}
+
 /// A publisher and a subscriber of the case, connected
-fn connected(case: &str) -> (Engine, Engine) {
+fn connected(case: &str) -> Nodes {
+    if case == "http" {
+        let server = |plugin: &str| {
+            format!(
+                "type: HttpServer, params: {{ listeners: [{{ http: '127.0.0.1:0' }}], plugins: [{plugin}] }}"
+            )
+        };
+        let publisher = server("{ type: MsgPublisher, path: /publish, messages: { Ticks: bench.Tick } }");
+        let subscriber = server("{ type: MsgSubscriber, path: /stream, messages: [Ticks] }");
+        let engine = engine(&format!(
+            "
+threads: [{{ name: out }}, {{ name: in }}]
+nodes:
+  - {{ name: out, thread: out, {publisher} }}
+  - {{ name: in, thread: in, {subscriber} }}
+"
+        ));
+        return Nodes { engines: vec![engine] };
+    }
+    let (a, b) = connected_pair(case);
+    Nodes { engines: vec![a, b] }
+}
+
+/// A network publisher and subscriber, connected
+fn connected_pair(case: &str) -> (Engine, Engine) {
     let ticks = "messages: { Ticks: bench.Tick }";
     match case {
         "tcp" => {
@@ -151,17 +196,13 @@ fn main() {
     println!("case\tround\tpublisher wakes/s\tsubscriber wakes/s\tcpu ms/s");
     for case in CASES.into_iter().filter(|case| only.as_deref().is_none_or(|only| only == *case)) {
         for round in 1..=ROUNDS {
-            let mut engines = (case != "none").then(|| connected(case));
+            let nodes = (case != "none").then(|| connected(case));
             std::thread::sleep(Duration::from_millis(100)); // the threads fall asleep
-            let wakes = |engines: &Option<(Engine, Engine)>| {
-                engines
-                    .as_ref()
-                    .map_or((0, 0), |(a, b)| (a.sleeps("out").unwrap().slept, b.sleeps("in").unwrap().slept))
-            };
+            let wakes = |nodes: &Option<Nodes>| nodes.as_ref().map_or((0, 0), Nodes::slept);
             let (start, cpu) = (Instant::now(), cpu_time());
-            let before = wakes(&engines);
+            let before = wakes(&nodes);
             std::thread::sleep(IDLE);
-            let after = wakes(&engines);
+            let after = wakes(&nodes);
             let seconds = start.elapsed().as_secs_f64();
             let cpu = cpu_time().zip(cpu).map(|(now, then)| now - then);
             let cpu =
@@ -172,9 +213,8 @@ fn main() {
                 per_second(after.0 - before.0),
                 per_second(after.1 - before.1)
             );
-            if let Some((a, b)) = &mut engines {
-                b.stop().unwrap();
-                a.stop().unwrap();
+            if let Some(nodes) = nodes {
+                nodes.stop();
             }
         }
     }

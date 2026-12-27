@@ -216,7 +216,8 @@ A thread that sleeps wakes when:
 - a socket that a node of the thread watches is ready ([nodes](nodes.md#pollers));
 - another thread wakes it with the waker of a node (`ctx.waker()`);
 - the next timer of a node is due, which the node gives with `ctx.poll_due` ([nodes](nodes.md#pollers)): the
-  [network nodes](network.md) do, for their heartbeats, timeouts and the timers of QUIC;
+  [network nodes](network.md) do, for their heartbeats, timeouts and the timers of QUIC, and the latency monitor for
+  its rounds;
 - `interval` passed, if nodes poll without saying when (`ctx.poll`, `ctx.poll_input`). 50 µs by default,
   `threads: [{ name: io, interval: 1ms }]` for another;
 - 10 ms passed, on the engine's own thread in [`run()`](config.md#the-main): it calls `stop`.
@@ -239,7 +240,11 @@ keeps its sockets out of the poller.
 The wake takes about 4 µs on macOS, as in C++. After 3 ms without work, the core itself sleeps, and a message takes
 about 37 µs to reach the thread, in both languages. One that comes in the millisecond after the last work costs no
 wake. A thread that sleeps uses 0.1% of a core: until 2026-12-25 it woke every 50 µs to look, 5% of a core
-([benchmarks](benchmarks.md#a-thread-that-sleeps)).
+([benchmarks](benchmarks.md#a-thread-that-sleeps)). On a machine that has nothing else to do, the cores sleep deeper
+when no thread wakes every few microseconds: a POST to a MsgPublisher 3 ms after the last one took 290 µs at p50
+instead of 200 when its thread stopped looking every 50 µs, and 160 µs next to a process that wakes every 50 µs
+([benchmarks](benchmarks.md#a-post-through-a-thread-that-sleeps)). A thread that must answer fast after a pause spins
+or yields.
 
 `engine.sleeps(thread)` says how often a thread slept, how often a publisher woke it, whether it sleeps now, and how
 many sockets are in its poller.

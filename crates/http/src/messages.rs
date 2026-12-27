@@ -13,7 +13,7 @@ use http::StatusCode;
 use nodenative_config::Kind;
 use nodenative_core::text::{JsonRecords, to_json, write_json_string};
 use nodenative_core::{MsgSymbols, PublishError, RawRecord, RecordInfo, SymbolId, SymbolStore, SymbolTables};
-use nodenative_engine::{NamedPublisher, NodeResult, RawLvcReader};
+use nodenative_engine::{NamedPublisher, NodeResult, RawLvcReader, ThreadWaker};
 use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 
@@ -65,6 +65,8 @@ pub struct MsgPublisher {
     names: BTreeMap<String, usize>,
     symbols: Option<Arc<SymbolStore>>,
     jobs: mpsc::Sender<Job>,
+    /// Wakes the node's thread for a job
+    waker: ThreadWaker,
 }
 
 impl fmt::Debug for MsgPublisher {
@@ -99,8 +101,9 @@ impl HttpPlugin for MsgPublisher {
             started: OnceCell::new(),
             buffer: RefCell::default(),
         };
-        ctx.poll(move || publishing.poll());
-        Ok(Self { names, symbols, jobs })
+        // The routes wake the thread when they send a job: no timer
+        ctx.poll_due(move || publishing.poll(), || None);
+        Ok(Self { names, symbols, jobs, waker: ctx.node().waker() })
     }
 
     fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
@@ -172,6 +175,7 @@ impl MsgPublisher {
         let (answer, answered) = oneshot::channel();
         // The node's thread drops the receiver once the server closed: the answer then tells it
         let _ = self.jobs.send(Job { name, symbol, body, answer });
+        self.waker.wake();
         Ok(answered)
     }
 

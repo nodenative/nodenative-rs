@@ -491,6 +491,38 @@ fn on_the_engine_thread() {
     engine.stop().unwrap();
 }
 
+/// On threads that sleep: a POST wakes the thread of the MsgPublisher, whose interval is 10 s, and the message the
+/// thread of the MsgSubscriber, through its ring. Idle, the threads don't wake, also with an interval of 1 ms.
+#[test]
+fn a_request_and_a_message_wake_threads_that_sleep() {
+    let _serial = serial();
+    let mut engine = Engine::new(registry());
+    let threads = "threads: [{ name: publisher, interval: 10s }, { name: web, interval: 1ms }]";
+    let config = format!("{threads}\n{}", config("messages: [Quotes]"));
+    engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    let web = engine.with_node("web", |server: &HttpServer| server.addresses()[0]).unwrap();
+    let publisher = engine.with_node("publisher", |server: &HttpServer| server.addresses()[0]).unwrap();
+    let slept = |engine: &Engine| ["publisher", "web"].map(|thread| engine.sleeps(thread).unwrap().slept);
+    let start = Instant::now();
+    while !["publisher", "web"].iter().all(|thread| engine.sleeps(thread).unwrap().asleep) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the threads never slept");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The commands of the start rouse them: their next sleep returns at once
+    std::thread::sleep(Duration::from_millis(20));
+    let before = slept(&engine);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(slept(&engine), before, "idle");
+
+    let start = Instant::now();
+    publish(publisher, "/Quotes", r#"{"price": 1}"#);
+    let body = get(web, "/stream/poll?after=0&timeout=5").body;
+    assert!(body.starts_with("{\"seq\":1,\"events\":[{\"seq\":1,"), "{body}");
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    engine.stop().unwrap();
+}
+
 /// The messages of a WebSocket's client are ignored, up to 4096 bytes; a stream keeps its connection busy. The idle
 /// timeout is 500 ms: a connection without a request for 100 ms was closed on a slow CI runner before its first one.
 #[test]

@@ -238,7 +238,44 @@ impl HttpPlugin for BadRoute {
     }
 }
 
-nodenative::http::register_http_plugin!(Hello, Trace, Answer, Auth, Faulty, BadRoute);
+/// Polls on the node's thread: with `poll` when `plain`, else with `poll_due`, and a timer when it has `every`
+struct Polling;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PollingParams {
+    #[serde(default)]
+    plain: bool,
+    every: Option<u64>,
+}
+
+impl HttpPlugin for Polling {
+    fn new(ctx: &mut PluginContext<'_, '_>) -> NodeResult<Self> {
+        let PollingParams { plain, every } = ctx.params()?;
+        if plain {
+            ctx.poll(|| false);
+            return Ok(Self);
+        }
+        let every = every.map(Duration::from_millis);
+        let next = std::rc::Rc::new(std::cell::Cell::new(Instant::now()));
+        let due = next.clone();
+        ctx.poll_due(
+            move || {
+                let Some(every) = every.filter(|_| Instant::now() >= next.get()) else { return false };
+                next.set(next.get() + every);
+                true
+            },
+            move || every.map(|_| due.get()),
+        );
+        Ok(Self)
+    }
+
+    fn routes(self: Arc<Self>, _: &mut Routes) -> NodeResult {
+        Ok(())
+    }
+}
+
+nodenative::http::register_http_plugin!(Hello, Trace, Answer, Auth, Faulty, BadRoute, Polling);
 
 #[test]
 fn hello_over_http1_and_http2() {
@@ -274,6 +311,48 @@ fn hello_over_http1_and_http2() {
         }
     });
     engine.stop().unwrap();
+}
+
+/// The times the thread of the server slept in `time`, once it sleeps: a server on the thread `web`, of this
+/// `interval`, with a Polling plugin of these params
+fn slept(interval: &str, polling: &str, time: Duration) -> u64 {
+    let mut registry = Registry::new();
+    add_nodes(&mut registry).unwrap();
+    let mut engine = Engine::new(registry);
+    let config = format!(
+        "threads: [{{ name: web, interval: {interval} }}]
+nodes:
+  - {{ type: HttpServer, name: web, thread: web, params: {{ {HTTP}, plugins: [{{ type: Polling, {polling} }}] }} }}
+"
+    );
+    engine.configure(&parse_yaml(&config, "a.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    let start = Instant::now();
+    while !engine.sleeps("web").unwrap().asleep {
+        assert!(start.elapsed() < Duration::from_secs(5), "the thread never slept");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The commands of the start rouse it: its next sleep returns at once
+    std::thread::sleep(Duration::from_millis(20));
+    let before = engine.sleeps("web").unwrap().slept;
+    std::thread::sleep(time);
+    let slept = engine.sleeps("web").unwrap().slept - before;
+    engine.stop().unwrap();
+    slept
+}
+
+/// A plugin that polls with `poll_due` wakes a thread that sleeps at the time of its timer, and not every interval;
+/// one that polls with `poll` is called every interval
+#[test]
+fn plugins_that_poll_on_a_thread_that_sleeps() {
+    // A timer every 20 ms, on a thread whose interval is 10 s: about 15 wakes
+    let slept_timer = slept("10s", "every: 20", Duration::from_millis(300));
+    assert!((5..=30).contains(&slept_timer), "{slept_timer}");
+    // No timer: nothing wakes the thread, also with an interval of 1 ms
+    assert_eq!(slept("1ms", "plain: false", Duration::from_millis(200)), 0);
+    // poll: every interval, 20 ms
+    let slept_plain = slept("20ms", "plain: true", Duration::from_millis(300));
+    assert!((5..=30).contains(&slept_plain), "{slept_plain}");
 }
 
 #[test]
@@ -720,6 +799,7 @@ fn plugins_and_formats_of_a_registry() {
             "Lvc",
             "MsgPublisher",
             "MsgSubscriber",
+            "Polling",
             "SslAuth",
             "StaticFile",
             "Symbols",
@@ -825,7 +905,7 @@ fn config_errors() {
     check(
         &format!("{HTTP}, plugins: [{{ type: Nope }}]"),
         "Nope",
-        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, Lvc, MsgPublisher, MsgSubscriber, SslAuth, StaticFile, Symbols, TokenAuth, Trace",
+        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, Lvc, MsgPublisher, MsgSubscriber, Polling, SslAuth, StaticFile, Symbols, TokenAuth, Trace",
     );
     check(
         &format!("{HTTP}, plugins: [{{ type: Hello, path: api }}]"),
