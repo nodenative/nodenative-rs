@@ -20,6 +20,7 @@ use crate::local::{Local, SymbolStores};
 use crate::lvc::{LvcReader, RawLvcReader};
 use crate::registry::Registry;
 use crate::ring::{NodeRing, RingSlot};
+use crate::thread::{ThreadWaker, Watcher};
 
 /// The result of what a node does at the start and stop. `?` works with any error.
 pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -457,7 +458,8 @@ impl<N: Node> NodeContext<'_, N> {
         }
         let (recorder, collector) = latency_reporter(options.buckets.unwrap_or(latency.config.buckets))?;
         let (node, stage) = (self.info.name.clone(), stage.to_string());
-        latency.stages.push(LatencyEntry { node, stage, options, collector });
+        let thread = self.local.sleeper.clone();
+        latency.stages.push(LatencyEntry { node, stage, options, collector, thread });
         let recorder = Rc::new(recorder);
         let service = recorder.clone();
         self.bindings.push(Box::new(move |_, local| {
@@ -518,6 +520,18 @@ impl<N: Node> NodeContext<'_, N> {
             local.pollers.push(Box::new(move || poll(&node)));
             Ok(())
         }));
+    }
+
+    /// Watches sockets for the pollers of the node: when the thread sleeps, a socket that is ready wakes it, and its
+    /// pollers run. The watcher stays on the thread of the node.
+    pub fn watcher(&self) -> Watcher {
+        Watcher::new(self.local.sleeper.clone())
+    }
+
+    /// Wakes the thread of the node from any thread: its pollers run soon. For work that another thread gives the
+    /// node, such as the tasks of another runtime.
+    pub fn waker(&self) -> ThreadWaker {
+        ThreadWaker::new(self.local.sleeper.clone())
     }
 
     /// The same, from the end of `start_receive` until the stop of the receiving side, while the thread takes the

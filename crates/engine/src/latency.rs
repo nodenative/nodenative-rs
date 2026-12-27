@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use nodenative_config::{ConfigError, Kind, Value, duration};
@@ -14,6 +15,7 @@ use serde::{Deserialize, Deserializer};
 use tracing::{info, warn};
 
 use crate::node::{Node, NodeContext, NodeResult};
+use crate::thread::Sleeper;
 
 /// The node type of the monitor, which the engine adds
 pub(crate) const TYPE: &str = "LatencyMonitor";
@@ -69,7 +71,7 @@ pub struct LatencyOptions {
 }
 
 /// A duration of the config, for an `Option`
-struct ConfigDuration(Duration);
+pub(crate) struct ConfigDuration(pub Duration);
 
 impl<'de> Deserialize<'de> for ConfigDuration {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -178,6 +180,8 @@ pub(crate) struct LatencyEntry {
     pub stage: String,
     pub options: LatencyOptions,
     pub collector: LatencyCollector,
+    /// The thread of the node, which answers in its turns: the monitor wakes it when it asks
+    pub thread: Arc<Sleeper>,
 }
 
 /// A stage, as the monitor has it
@@ -297,6 +301,9 @@ impl LatencyMonitor {
     fn ask(&self) {
         for stage in self.stages.borrow_mut().iter_mut() {
             stage.pending = true;
+            // The request first: the thread that wakes answers in its next turn
+            stage.entry.collector.request();
+            stage.entry.thread.rouse();
         }
     }
 

@@ -12,6 +12,8 @@ use nodenative_channel as channel;
 use nodenative_core::{RawPublisher, RawRecord, RecordInfo, SymbolId};
 use tracing::error;
 
+use crate::thread::Readers;
+
 /// The keys a receiving thread takes at once. A key is queued at most once, but a batch keeps its slots until it ends:
 /// a ring of `keys + BATCH` slots never fills.
 pub(crate) const BATCH: usize = 256;
@@ -45,6 +47,8 @@ pub(crate) struct Target {
     pub queued: Arc<[AtomicU8]>,
     /// The publisher of this thread in the ring of keys of the receiving thread
     pub ring: usize,
+    /// The receiving thread, if it sleeps when it has nothing to do: a queued key wakes it
+    pub reader: Readers,
 }
 
 /// A message name that a thread writes into a ConflatedDisruptor
@@ -111,6 +115,7 @@ impl Forward {
                 let Ok(mut claim) = rings[target.ring].claim(0, size_of::<u64>()) else { continue };
                 claim[..size_of::<u64>()].copy_from_slice(&key(self.index, cell).to_ne_bytes());
                 claim.commit();
+                target.reader.wake();
             }
         }
     }

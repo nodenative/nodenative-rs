@@ -121,7 +121,20 @@ fn read(&self) -> bool {
 ```
 
 A poller must not block: the messages of the other nodes of its thread wait meanwhile. What a thread does when nothing
-had anything to do is in [Threads](threads.md#waiting).
+had anything to do is in [Threads](threads.md#waiting): one that sleeps runs the pollers every `interval`, and wakes
+sooner for the sockets that its nodes watch, and for their wakers.
+
+```rust,ignore
+let watcher = ctx.watcher();                                   // on the thread of the node
+let socket = watcher.watch(socket, Interest::Read)?;          // a Watched<UdpSocket>, non-blocking
+socket.set_interest(Interest::ReadWrite)?;                    // while there is something to send
+let waker = ctx.waker();                                       // Send: for another thread
+waker.wake();                                                  // after it gave the node work
+```
+
+A `Watched` owns its socket and derefs to it; dropped, or given back by `into_inner()`, the socket is no longer
+watched. Watch for `Write` only while there is something to send: a connected socket can send most of the time, and
+wakes the thread each time.
 
 ## Rings of nodes
 

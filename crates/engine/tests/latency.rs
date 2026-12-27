@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nodenative_config::parse_yaml;
 use nodenative_core::latency::{LatencyBuckets, LatencyMsg, LatencyRecorder};
@@ -273,6 +273,34 @@ nodes:
     let sink = SINK.lock().unwrap();
     assert_eq!(sink.len(), 4);
     assert_eq!((sink[3].node_name(), sink[3].count, sink[3].min), ("both", 1, 7000));
+}
+
+/// The monitor asks, then wakes the thread: a thread that wakes before the request would find nothing to answer, and
+/// sleep again until a message comes. Windows often runs the woken thread before the one that wakes it; here it
+/// happened about once in a thousand rounds.
+#[test]
+fn a_thread_that_sleeps_answers_each_round() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut engine = configured(
+        "
+threads: [{ name: work, wait: sleep }]
+latency: { interval: 1h }
+nodes:
+  - { type: Timed, name: timed, thread: work }
+",
+    )
+    .unwrap();
+    engine.start().unwrap();
+    for round in 1..=1000 {
+        record(&mut engine, "timed", &[1000]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine.sleeps("work").unwrap().asleep {
+            assert!(Instant::now() < deadline, "round {round}: the thread sleeps");
+            std::thread::yield_now();
+        }
+        assert_eq!(collect(&mut engine), (round, 0), "round {round}: the thread answered");
+    }
+    engine.stop().unwrap();
 }
 
 /// A long node name is cut at a character in the message

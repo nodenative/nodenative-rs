@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
+use polling::Events;
+
 use nodenative_config::{Kind, Value};
 use nodenative_core::table::Table;
 use nodenative_core::{
@@ -21,8 +23,11 @@ use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
 use crate::registry::Registry;
 use crate::tables;
-use crate::thread::{Idle, Wait, Worker};
+use crate::thread::{Idle, Sleeper, Sleeps, Wait, Worker, events};
 use crate::wiring::wire;
+
+/// How long [`Engine::run`] sleeps at most: it calls `stop`, and looks for panics
+const LOOK: Duration = Duration::from_millis(10);
 
 /// The name of the engine's own thread in the config, for `thread` and `threads`
 pub(crate) const ENGINE_THREAD: &str = "engine";
@@ -63,6 +68,8 @@ pub struct Engine {
     waits: BTreeMap<String, Wait>,
     /// The CPUs to pin threads to, by name of the thread
     cpus: BTreeMap<String, usize>,
+    /// How long a thread sleeps at most when its nodes poll, by name of the thread
+    intervals: BTreeMap<String, Duration>,
     nodes: Vec<NodeEntry>,
     pub(crate) disruptors: Vec<DisruptorNode>,
     pub(crate) lvcs: Vec<LvcNode>,
@@ -72,12 +79,13 @@ impl Engine {
     pub fn new(registry: Registry) -> Self {
         let shared = Arc::new(Shared::new(registry));
         Self {
-            local: Local::new(shared.clone()),
+            local: Local::new(shared.clone(), Arc::new(Sleeper::current(ENGINE_THREAD))),
             shared,
             state: State::Created,
             workers: Vec::new(),
             waits: BTreeMap::new(),
             cpus: BTreeMap::new(),
+            intervals: BTreeMap::new(),
             nodes: Vec::new(),
             disruptors: Vec::new(),
             lvcs: Vec::new(),
@@ -107,11 +115,40 @@ impl Engine {
         self.waits.get(thread).copied().unwrap_or_default()
     }
 
+    /// The thread of a ring's reader, if it sleeps when it has nothing to do: the publishers wake it
+    pub(crate) fn sleeper(&self, thread: usize) -> Option<Arc<Sleeper>> {
+        match thread.checked_sub(1) {
+            None => (self.wait(ENGINE_THREAD) == Wait::Sleep).then(|| self.local.sleeper.clone()),
+            Some(at) => (self.workers[at].wait == Wait::Sleep).then(|| self.workers[at].sleeper.clone()),
+        }
+    }
+
+    /// How often a thread slept, how often a publisher woke it, and whether it sleeps now: a thread whose `wait` is
+    /// `sleep` sleeps after a millisecond without work. `engine` is the engine's own, which sleeps in
+    /// [`run`](Self::run). `None` for a thread without nodes. It doesn't disturb the thread.
+    pub fn sleeps(&self, thread: &str) -> Option<Sleeps> {
+        if thread == ENGINE_THREAD {
+            return Some(self.local.sleeper.sleeps());
+        }
+        self.workers.iter().find(|worker| worker.name == thread).map(|worker| worker.sleeper.sleeps())
+    }
+
     /// Pins a thread to a CPU when it starts, before the first node of the thread; `engine`, the engine's own, when
     /// [`start`](Self::start) begins: the thread that calls it stays pinned. A thread that can't be pinned (on macOS,
     /// or to a CPU that is not online) logs a warning and runs unpinned. See [`pin_thread`](crate::pin_thread).
     pub fn set_cpu(&mut self, thread: &str, cpu: usize) {
         self.cpus.insert(thread.into(), cpu);
+    }
+
+    /// How long a thread whose `wait` is `sleep` sleeps at most when its nodes poll (50 µs by default): for what their
+    /// pollers don't watch, such as timers. Publishers, watched sockets and wakers wake it sooner. Before the first
+    /// node of the thread.
+    pub fn set_interval(&mut self, thread: &str, interval: Duration) {
+        self.intervals.insert(thread.into(), interval);
+    }
+
+    fn interval(&self, thread: &str) -> Duration {
+        self.intervals.get(thread).copied().unwrap_or(Idle::INTERVAL)
     }
 
     pub(crate) fn thread_name(&self, thread: usize) -> &str {
@@ -136,7 +173,8 @@ impl Engine {
             return Ok(at + 1);
         }
         let cpu = self.cpus.get(name).copied();
-        self.workers.push(Worker::spawn(name, self.shared.clone(), self.wait(name), cpu)?);
+        let (wait, interval) = (self.wait(name), self.interval(name));
+        self.workers.push(Worker::spawn(name, self.shared.clone(), wait, cpu, interval)?);
         Ok(self.workers.len())
     }
 
@@ -162,7 +200,7 @@ impl Engine {
                 // The thread may wait until this one takes messages from a full ring
                 Err(TryRecvError::Empty) => {
                     if !self.local.receive() {
-                        std::thread::sleep(Idle::SLEEP);
+                        std::thread::sleep(Idle::INTERVAL);
                     }
                 }
             }
@@ -585,19 +623,28 @@ impl Engine {
     /// thread panicked. Call it after [`start`](Self::start), and [`stop`](Self::stop) after it.
     pub fn run(&mut self, stop: impl Fn() -> bool) -> Result<(), EngineError> {
         let mut idle = Idle::new(self.wait(ENGINE_THREAD));
+        let sleeper = self.local.sleeper.clone();
+        let mut events = events();
+        let interval = self.interval(ENGINE_THREAD);
         while !stop() {
             if let Some(thread) = self.shared.panicked.get() {
                 return Err(EngineError::Panicked(thread.clone()));
             }
             if !self.local.busy() {
-                std::thread::sleep(Duration::from_millis(10));
-            } else if self.poll() {
+                std::thread::sleep(LOOK);
+            } else if self.poll() || (idle.wait() && self.sleep(&sleeper, &mut events, interval)) {
                 idle.reset();
-            } else {
-                idle.wait();
             }
         }
         Ok(())
+    }
+
+    /// Sleeps until a publisher wakes this thread, `interval` at most if its nodes poll, `LOOK` at most. Returns
+    /// whether it found work instead.
+    fn sleep(&mut self, sleeper: &Sleeper, events: &mut Events, interval: Duration) -> bool {
+        let polls = self.local.sleep_timeout(interval);
+        let timeout = polls.map_or(LOOK, |timeout| timeout.min(LOOK));
+        sleeper.sleep(Some(timeout), polls.is_some(), events, || self.local.turn())
     }
 
     /// One turn of [`run`](Self::run), for a thread with its own loop: takes messages from other threads, a batch of

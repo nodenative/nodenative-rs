@@ -214,6 +214,24 @@ fn idle_recorder() {
     assert_eq!((stats.count, stats.min), (1, 20 * NS));
 }
 
+/// request() asks without collecting: the recording thread hands over at its next service, and collect() takes it.
+/// A request that waits for collect() is not made again.
+#[test]
+fn request() {
+    let (recorder, mut collector) = latency_reporter(LatencyBuckets::default()).unwrap();
+    recorder.record_nanos(10);
+    collector.request();
+    assert!(!collector.ready());
+    recorder.service();
+    assert!(collector.ready());
+    collector.request(); // the answer waits for collect(): no new request
+    assert!(collector.ready());
+    recorder.record_nanos(20); // in the next histogram
+    let stats = collector.collect().unwrap();
+    assert_eq!((stats.count, stats.max), (1, 10 * NS));
+    assert_eq!(collector.collect(), None, "a new request");
+}
+
 /// One thread records while another collects: every latency counts in one interval, and each interval's min, max and
 /// percentiles are in order and within the values recorded
 #[test]

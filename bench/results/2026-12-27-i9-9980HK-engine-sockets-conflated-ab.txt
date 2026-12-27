@@ -1,0 +1,241 @@
+# The ConflatedDisruptor before (thread-wake 7a00b75) and after (thread-sockets, final) in turns, 9 rounds,
+# `CASE=ConflatedDisruptor engine 100000`, both builds with -align-all-functions=6 (the binaries of
+# 2026-12-27-i9-9980HK-engine-sockets-3.tsv). 17:17, load 3.9: indicative. Run because the throughput into a reader that
+# sleeps was 123.5 ns after against 80.8 in that run, at a load up to 22. Here: 84.1 after against 100.2 at the median,
+# 74.3 and 76.1 in the fastest rounds; latency 210 against 211 ns. No change.
+
+## round 1, before, 17:17:24, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              225      294      329    41598
+ConflatedDisruptor, reader thread sleep             216      451     1696    74636
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             64.6     64.6     15.5     99.2%
+ConflatedDisruptor, reader thread sleep           100.2    100.2     10.0     97.2%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 1, final, 17:17:24, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              206      272     7551    65502
+ConflatedDisruptor, reader thread sleep             205      411      460    69236
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             60.1     60.1     16.7     99.7%
+ConflatedDisruptor, reader thread sleep            77.0     77.0     13.0     99.5%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 2, final, 17:17:25, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              192      262    16331    30885
+ConflatedDisruptor, reader thread sleep             214      287    21364    34306
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             73.7     73.7     13.6     98.9%
+ConflatedDisruptor, reader thread sleep            85.7     85.7     11.7     97.8%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 2, before, 17:17:25, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              184      243      490    65446
+ConflatedDisruptor, reader thread sleep             200      242    15736    48186
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             70.9     70.9     14.1     86.5%
+ConflatedDisruptor, reader thread sleep            83.1     83.1     12.0     98.2%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 3, before, 17:17:25, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              213      311      330    27077
+ConflatedDisruptor, reader thread sleep             198      238    16562    39047
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             72.2     72.2     13.8     98.8%
+ConflatedDisruptor, reader thread sleep           106.3    106.3      9.4     98.3%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 3, final, 17:17:26, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              216      265      290    35332
+ConflatedDisruptor, reader thread sleep             232      266      520   315054
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             62.9     62.9     15.9     99.6%
+ConflatedDisruptor, reader thread sleep            84.1     84.1     11.9     99.1%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 4, final, 17:17:26, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              183      229      503    40671
+ConflatedDisruptor, reader thread sleep             205      230      408    32446
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             74.1     74.1     13.5     98.5%
+ConflatedDisruptor, reader thread sleep            74.3     74.3     13.5     99.4%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 4, before, 17:17:26, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              176      242      327    95695
+ConflatedDisruptor, reader thread sleep             244      498      556    31914
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             89.4     89.4     11.2     97.0%
+ConflatedDisruptor, reader thread sleep            76.4     76.4     13.1     99.7%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 5, before, 17:17:27, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              180      253     1147    39203
+ConflatedDisruptor, reader thread sleep             209      260      436    71728
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             68.3     68.3     14.6     99.3%
+ConflatedDisruptor, reader thread sleep           141.2    141.2      7.1     98.0%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 5, final, 17:17:27, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              189      276      418    95462
+ConflatedDisruptor, reader thread sleep             210      239      433    33263
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             71.0     71.0     14.1     83.2%
+ConflatedDisruptor, reader thread sleep            76.0     76.0     13.2     99.8%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 6, final, 17:17:27, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              195      259    14566    58153
+ConflatedDisruptor, reader thread sleep             207      240      429    69774
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             64.1     64.1     15.6     99.0%
+ConflatedDisruptor, reader thread sleep           122.1    122.1      8.2     98.8%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 6, before, 17:17:28, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              216      275      366    32714
+ConflatedDisruptor, reader thread sleep             213      324      500    56450
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             64.3     64.3     15.6     99.7%
+ConflatedDisruptor, reader thread sleep            77.5     77.5     12.9     99.1%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 7, before, 17:17:28, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              217      301      376    41133
+ConflatedDisruptor, reader thread sleep             208      238      406    29160
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             73.5     73.5     13.6     99.1%
+ConflatedDisruptor, reader thread sleep            76.1     76.1     13.1     99.6%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 7, final, 17:17:28, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              178      234     1003    28376
+ConflatedDisruptor, reader thread sleep             205      238     2055    66076
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             92.3     92.3     10.8     98.4%
+ConflatedDisruptor, reader thread sleep            93.9     93.9     10.6     96.8%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 8, final, 17:17:29, load 3.85
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 50)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              202      314     2240    98807
+ConflatedDisruptor, reader thread sleep             256      474      886    41628
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             80.7     80.7     12.4     95.5%
+ConflatedDisruptor, reader thread sleep           101.3    101.3      9.9     93.5%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 8, before, 17:17:29, load 3.94
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 46)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              206      279      579    48603
+ConflatedDisruptor, reader thread sleep             226      314    21414   148478
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             81.0     81.0     12.3     95.8%
+ConflatedDisruptor, reader thread sleep           136.0    136.0      7.4     95.1%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 9, before, 17:17:29, load 3.94
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              259      315    20701    67518
+ConflatedDisruptor, reader thread sleep             211      308    19695    97299
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             67.6     67.6     14.8     98.8%
+ConflatedDisruptor, reader thread sleep           107.9    107.9      9.3     97.6%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## round 9, final, 17:17:30, load 3.94
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+ConflatedDisruptor, reader thread spin              216      287      346    32090
+ConflatedDisruptor, reader thread sleep             213      244      249    31391
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+ConflatedDisruptor, reader thread spin             63.0     63.0     15.9     99.2%
+ConflatedDisruptor, reader thread sleep            78.3     78.3     12.8     98.7%
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+## end 17:17:30, load 3.94

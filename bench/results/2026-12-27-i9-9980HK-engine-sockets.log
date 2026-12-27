@@ -1,0 +1,75 @@
+15:44:53 waiting, load 5.97
+15:45:23 waiting, load 5.04
+15:45:53 waiting, load 3.73
+15:46:23 waiting, load 3.30
+15:46:53 start, load 2.47
+building
+round 1 of 5, load 7.87
+round 2 of 5, load 36.45
+round 3 of 5, load 30.16
+round 4 of 5, load 12.11
+round 5 of 5, load 20.55
+
+latency                median of the rounds                           p50       p99     p99.9       max
+           rust        same thread (a dispatcher)                      46        50        63     22828
+           rust        Disruptor, reader thread spin                  136       192       272     25064
+           rust        Disruptor, reader thread yield                 264       322       771     51634
+           rust        Disruptor, reader thread sleep                 151       190      1082     44045
+           rust        ThrottleDisruptor 1ns, reader thread spin       134       210       293     38689
+           rust        ConflatedDisruptor, reader thread spin         207       286       439     53798
+           rust        ConflatedDisruptor, reader thread sleep        229       266       563     68047
+           rust        Disruptor, reader thread spin, 100 us apart       157      1465     17288  11539494
+           rust        Disruptor, reader thread sleep, 100 us apart       382     33166     74606    501765
+           rust        Disruptor, reader thread sleep, 3 ms apart     38160     68957     98759    161345
+           rust        UDP polled, reader thread sleep, 3 ms apart     38524    127141    181784    216165
+           rust        UDP watched, reader thread sleep, 3 ms apart     57141    118356    166724    178293
+           rust-before same thread (a dispatcher)                      41        52        78     35467
+           rust-before Disruptor, reader thread spin                  140       183       274     28420
+           rust-before Disruptor, reader thread yield                 231       283       305     32762
+           rust-before Disruptor, reader thread sleep                 153       184       263     31529
+           rust-before ThrottleDisruptor 1ns, reader thread spin       130       202       230     41229
+           rust-before ConflatedDisruptor, reader thread spin         194       248       274     34363
+           rust-before ConflatedDisruptor, reader thread sleep        207       251       470     40000
+           rust-before Disruptor, reader thread spin, 100 us apart       247     25664   4758890  12005578
+           rust-before Disruptor, reader thread sleep, 100 us apart       497     37423    605014  10319856
+           rust-before Disruptor, reader thread sleep, 3 ms apart     37053     65485     98661    126864
+           cpp         same thread (a dispatcher)                      38        60        80     27002
+           cpp         Disruptor, reader thread busy                  160       236       597     31765
+           cpp         Disruptor, reader thread libuv                 571       781      4930     88726
+           cpp         ConflatedDisruptor, reader thread busy         233       355      1300     23420
+           cpp         ConflatedDisruptor, reader thread libuv        663       802      9054    111617
+           cpp         Disruptor, reader thread busy, 100 us apart       186      1329     16424     83304
+           cpp         Disruptor, reader thread libuv, 100 us apart      4120     48185     76267    201378
+           cpp         Disruptor, libuv, spin 50 us, 100 us apart      4155     56700     85334    221547
+           cpp         Disruptor, libuv, spin 200 us, 100 us apart       207      1472     20201    210321
+
+throughput             median of the rounds                        ns/pub    ns/msg   M_msg/s  handled%
+           rust        same thread (a dispatcher)                     6.3       6.3     158.6       100
+           rust        Disruptor, reader thread spin                 40.5      40.5      24.7       100
+           rust        Disruptor, reader thread yield                43.6      43.6      22.9       100
+           rust        Disruptor, reader thread sleep                58.6      58.6      17.1       100
+           rust        ThrottleDisruptor 1ns, reader thread spin      49.2      49.2      20.3       100
+           rust        ConflatedDisruptor, reader thread spin        69.6      69.6      14.4      96.4
+           rust        ConflatedDisruptor, reader thread sleep       75.8      75.8      13.2      99.1
+           rust-before same thread (a dispatcher)                     6.9       6.9     144.7       100
+           rust-before Disruptor, reader thread spin                 39.3      39.3      25.5       100
+           rust-before Disruptor, reader thread yield                39.3      39.3      25.5       100
+           rust-before Disruptor, reader thread sleep                47.6      47.6        21       100
+           rust-before ThrottleDisruptor 1ns, reader thread spin      38.4      38.4        26       100
+           rust-before ConflatedDisruptor, reader thread spin        78.9      78.9      12.7      98.9
+           rust-before ConflatedDisruptor, reader thread sleep       75.3      75.3      13.3      99.1
+           cpp         same thread (a dispatcher)                     5.9       5.9     169.1       100
+           cpp         Disruptor, reader thread busy                 48.3      48.3      20.7       100
+           cpp         Disruptor, reader thread libuv                30.8      30.8      32.5       100
+           cpp         ConflatedDisruptor, reader thread busy       105.1     105.1       9.5        98
+
+idle                   median of the rounds                         %core   user_ms    sys_ms        ms
+           rust        Disruptor, reader thread spin                 99.8    1000.9         2      1005
+           rust        Disruptor, reader thread yield                95.8     728.4     234.8      1007
+           rust        Disruptor, reader thread sleep                 0.1       0.8       0.2      1004
+           rust        UDP polled, reader thread sleep, 3 ms apart       9.5      34.2      61.2      1006
+           rust        UDP watched, reader thread sleep, 3 ms apart       0.1       0.5       0.5      1006
+           rust-before Disruptor, reader thread spin                 99.9    1005.3       0.5      1007
+           rust-before Disruptor, reader thread yield                96.2       733     235.2      1007
+           rust-before Disruptor, reader thread sleep                 0.1       0.8       0.2      1005
+16:06:02 end, exit 0, load 4.55

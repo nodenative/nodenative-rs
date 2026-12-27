@@ -403,14 +403,20 @@ impl LatencyCollector {
         &self.buckets
     }
 
-    /// The latencies since the previous `collect()`, or since the start: asks the recording thread for its histogram,
-    /// and returns its stats if it handed it over (at once if it did already). Otherwise `None`: the request stays, and
-    /// a later call gets the histogram.
-    pub fn collect(&mut self) -> Option<LatencyStats> {
+    /// Asks the recording thread for its histogram, unless a request waits already: it hands it over in its next
+    /// turn, and `collect()` gets it. Ask before waking the thread, or it may wake to nothing.
+    pub fn request(&mut self) {
         if self.taken == self.requests {
             self.requests += 1;
             self.shared.requested.store(self.requests, Ordering::Release);
         }
+    }
+
+    /// The latencies since the previous `collect()`, or since the start: asks the recording thread for its histogram
+    /// (see `request()`), and returns its stats if it handed it over (at once if it did already). Otherwise `None`:
+    /// the request stays, and a later call gets the histogram.
+    pub fn collect(&mut self) -> Option<LatencyStats> {
+        self.request();
         if self.shared.answered.load(Ordering::Acquire) != self.requests {
             return None;
         }
