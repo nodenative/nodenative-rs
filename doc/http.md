@@ -444,6 +444,68 @@ of the C++ version, which reads them with OpenSSL. The subject is written as `X5
 `XN_FLAG_RFC2253`: the last attribute first, OpenSSL's short names, `\,` and the other escapes, `\C3\A9` for the bytes
 that are not ASCII, and an attribute other than the 28 usual ones as its OID, `#` and its DER.
 
+## OAuth
+
+OAuth 2.0 access tokens that are JWTs (RFC 9068), signed by their issuer, e.g. Keycloak, Entra ID, Okta, Auth0:
+`Authorization: Bearer` with a token. The server checks the signature with the public keys of the issuer (its JWK
+set), and the claims: `exp` and `nbf` (with a leeway for the clocks), `iss`, `aud`. It never asks the issuer about a
+token.
+
+```yaml
+plugins:
+  - type: OAuth
+    issuer: https://login.example.com/realms/main            # iss of the tokens
+    audience: trading-ui                                     # optional: aud must have it
+    jwks: https://login.example.com/realms/main/protocol/openid-connect/certs   # or a file: keys.json
+    rolesClaim: realm_access.roles                           # optional: the roles in the token
+  - { type: TokenAuth, tokens: apiKeys }                     # after OAuth: the other Bearer tokens
+```
+
+| Key | Default | |
+|---|---|---|
+| `issuer` | required | The `iss` of the tokens |
+| `audience` | | `aud` must have it: a text, or a list with it |
+| `jwks` | required | The keys of the issuer: a URL, `https://` or `http://`, or a file, read once |
+| `jwksCa` | the system's authorities | The authorities of the certificate of an `https` URL, a PEM file |
+| `refresh` | `1h` | How often the keys of the URL are read again |
+| `leeway` | `60s` | For the clocks: a token is good until `exp` and the leeway, and from `nbf` less the leeway |
+| `name` | `sub` | The claim that is the user's name, e.g. `email` or `preferred_username` |
+| `rolesClaim` | | The claim of the roles: a list, or a text such as the `scope`, `"read write"` |
+| `users` | | A table of users: the user must be there, and gets its roles; `rolesClaim` is not read |
+
+A claim is a member of the payload, else a path through objects with `.`: `realm_access.roles`.
+
+The algorithms are RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512 and EdDSA (Ed25519). A key is used
+only with an algorithm of its type, and with its own `alg` when it has one. `none` and HMAC (HS256), with a secret
+that the issuer and the server would share, are refused. RSA keys have 2048 to 8192 bits. The keys for encryption
+(`"use": "enc"`), of HMAC and of other types (X25519, Ed448) are skipped. A file without a key that signs is an error
+of the configuration.
+
+The server reads the keys of the URL when it starts, then when they are older than `refresh`. A token of a key that it
+doesn't know reads them again, at most every 10 s: the issuer may have a new key. Until the first keys arrive, the
+requests with a token wait; without keys they get 503, `The keys of the issuer of the tokens are not available`. A
+reading takes 10 s and 1 MiB at most. One that fails is logged, and the keys stay. The stop drops a reading that runs.
+
+The plugin remembers each token it checked until the token expires, up to 10,000, then forgets them all: the next
+requests with the token cost a lookup and no signature. A token checked before stays good when its key leaves the set.
+
+A wrong token gets 401 with `error="invalid_token"` and why (RFC 6750), e.g. `Bearer error="invalid_token",
+error_description="the token expired"`. The control characters of the reason, which the `kid` of a token may bring,
+become `?`. A request without a token, or with one that is not a JWT (three parts separated by `.`), goes on to the
+next plugins: put TokenAuth after OAuth.
+
+| `error_description` | |
+|---|---|
+| `the token expired` | `exp` and the leeway are past |
+| `the token is not valid yet` | `nbf` less the leeway is to come, or `nbf` is not a number |
+| `the token is of another issuer`, `the token is for another audience` | `iss` is not `issuer`, `aud` doesn't have `audience` |
+| `the token has no exp`, `the token has no sub` | Or of the claim of `name`; an empty name is none |
+| `unknown user` | With `users`: the name is not in the table |
+| `no key a for ES256` | No key of the set has the `kid` of the token and its algorithm |
+| `the signature of the JWT is wrong` | A key was found |
+| `the algorithm none is refused` | Or HS256, or another algorithm |
+| `not a JWT: a part is not base64url`, `the header of the JWT has no alg`, `crit is not supported`, `the payload is not a JSON object` | A JWT that is not well formed |
+
 ## Writing a plugin
 
 A plugin type implements `HttpPlugin`, and is registered with `register_http_plugin!`. Its `new` reads the entry, and its
@@ -544,6 +606,10 @@ A plugin that authenticates sets the user with `request.set_principal(Principal 
 request back, and has a `challenge()` for the 401 of the plugins with `roles`. It refuses wrong credentials with 401 at
 once, and lets a request without credentials go on: the `roles` of the next entries decide. What a plugin leaves for
 the next ones goes in `request.extensions_mut()`.
+
+A plugin that works on its own when the server starts, as OAuth reads the keys of its issuer, does it in
+`start(self: Arc<Self>)`. It runs in the server's runtime, so it may `tokio::spawn`; the tasks are dropped when the
+server stops.
 
 A route accepts a WebSocket with `WebSocket::accept`, which answers the handshake and runs the handler in a task of
 its own: on the connection on HTTP/1.1 (`Upgrade`), on the stream of the request on HTTP/2 (extended `CONNECT`, RFC
@@ -694,4 +760,12 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | The subject names each attribute that OpenSSL knows | 28 usual attributes by name, the others by OID and DER | A name that is not in the table needs no table of every OID |
 | SslAuth keeps the users of a certificate in a cache of each thread | It makes the user of each request | tokio moves the tasks between its threads, and the certificate is read once for the connection |
 | Table: `{sql, params}`, a query of DuckDB with the parameters of the request | Refused by the config | DuckDB is not in the Rust nodenative yet |
-| OAuth, KerberosAuth | None yet | They come in the next PRs |
+| OAuth: each thread of the server reads the keys and remembers the tokens it checked | One reading at a time, one cache of the plugin, behind locks | tokio moves the tasks between its threads |
+| OAuth aborts its reading of the keys in `close(thread)` | The reading is a task of the server, which the stop drops; `start()` of the plugin starts it | The runtime of the server ends with the stop |
+| OAuth: Ed448 keys | Skipped, as the types it doesn't know | aws-lc-rs has no Ed448 |
+| OAuth: RSA keys of 2048 bits at least | 2048 to 8192 bits | aws-lc-rs verifies up to 8192 |
+| OAuth: `jwksCa` with an `http://` URL is ignored | An error of the configuration | It would do nothing |
+| OAuth: the keys of the URL may have any size | 1 MiB at most | A wrong URL can't fill the memory |
+| OAuth: a `kid` or `alg` with a control character gets 500 ([nodenative#105](https://github.com/nodenative/nodenative/issues/105)) | 401, the control characters of the reason become `?` | A header can't have them |
+| `crypto::verifyJwt()`, `signJwt()`, `publicJwk()` | Inside the plugin | Nothing else needs them yet |
+| KerberosAuth | None yet | It comes in the next PR |

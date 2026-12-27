@@ -892,6 +892,7 @@ dependencies = [
  "regex",
  "regex-lite",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror",

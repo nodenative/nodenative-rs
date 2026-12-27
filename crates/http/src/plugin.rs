@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{BasicAuth, SslAuth, TokenAuth};
 use crate::messages::{Lvc, MsgPublisher};
+use crate::oauth::OAuth;
 use crate::routes::Routes;
 use crate::server::HttpServer;
 use crate::static_file::StaticFile;
@@ -74,6 +75,10 @@ pub trait HttpPlugin: Send + Sync + 'static {
     fn challenge(&self) -> Option<String> {
         None
     }
+
+    /// Called when the server starts to listen, in its runtime: the plugin may start tasks there (`tokio::spawn`),
+    /// e.g. to read what its requests need. They are dropped when the server stops. Nothing by default.
+    fn start(self: Arc<Self>) {}
 }
 
 /// A function a plugin runs on the node's thread, and when it has work next if the plugin knows
@@ -227,7 +232,7 @@ impl Default for HttpPlugins {
 
 impl HttpPlugins {
     /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`MsgSubscriber`], [`Lvc`],
-    /// [`Symbols`], [`TablePlugin`] (`Table`), [`BasicAuth`], [`TokenAuth`], [`SslAuth`]
+    /// [`Symbols`], [`TablePlugin`] (`Table`), [`BasicAuth`], [`TokenAuth`], [`SslAuth`], [`OAuth`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
         plugins
@@ -240,6 +245,7 @@ impl HttpPlugins {
             .and_then(|plugins| plugins.add_plugin::<BasicAuth>("BasicAuth"))
             .and_then(|plugins| plugins.add_plugin::<TokenAuth>("TokenAuth"))
             .and_then(|plugins| plugins.add_plugin::<SslAuth>("SslAuth"))
+            .and_then(|plugins| plugins.add_plugin::<OAuth>("OAuth"))
             .expect("names of their own");
         plugins
     }

@@ -781,6 +781,7 @@ fn plugins_and_formats_of_a_registry() {
             "Lvc",
             "MsgPublisher",
             "MsgSubscriber",
+            "OAuth",
             "SslAuth",
             "StaticFile",
             "Symbols",
@@ -800,6 +801,7 @@ fn plugins_and_formats_of_a_registry() {
             "Lvc",
             "MsgPublisher",
             "MsgSubscriber",
+            "OAuth",
             "Polling",
             "SslAuth",
             "StaticFile",
@@ -908,7 +910,7 @@ fn config_errors() {
         &format!("{HTTP}, plugins: [{{ type: Nope }}]"),
         "Nope",
         "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, Lvc, MsgPublisher, MsgSubscriber, \
-         Polling, SslAuth, StaticFile, Symbols, Table, TokenAuth, Trace",
+         OAuth, Polling, SslAuth, StaticFile, Symbols, Table, TokenAuth, Trace",
     );
     check(
         &format!("{HTTP}, plugins: [{{ type: Hello, path: api }}]"),
