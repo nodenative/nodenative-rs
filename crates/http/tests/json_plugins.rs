@@ -762,3 +762,129 @@ nodes:
     expect(get(web, "/symbols/test.Leg/symbols/L1"), 200, symbol);
     engine.stop().unwrap();
 }
+
+/// The plugin Table: the cases of `HttpServer_test.cpp`, and a cell of each type
+#[test]
+fn table_plugin() {
+    let _serial = serial();
+    let config = r#"
+tables:
+  - name: venues
+    rows:
+      - { code: XNYS, name: NYSE, country: US, lot: 100 }
+      - { code: XLON, name: "LSE \"main\"", country: GB }
+      - { code: XNAS, name: Nasdaq, country: US, lot: 1 }
+  - name: types
+    rows:
+      - { flag: true, int: -3, uint: 7, float: 0.25, at: '2025-12-20T10:00:00Z', window: 1500ms }
+      - { flag: false, int: 0, uint: 0, float: 1e300, at: '1970-01-01T00:00:00Z', window: 0s }
+      - { float: nan }
+      - { float: -inf }
+    types: { uint: uint, float: float, at: timestamp, window: duration }
+  - { name: empty, rows: [] }
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins:
+        - type: Table
+          path: /ref
+          queries:
+            venues: venues
+            byCountry: { table: venues, key: [country], columns: [code, lot] }
+            one: { table: venues, key: [country, code], columns: name }
+            types: types
+            empty: empty
+"#;
+    let mut engine = engine(config, &[]);
+    let web = address(&mut engine, 0);
+    expect(
+        get(web, "/ref/venues"),
+        200,
+        concat!(
+            r#"[{"code":"XNYS","name":"NYSE","country":"US","lot":100},"#,
+            r#"{"code":"XLON","name":"LSE \"main\"","country":"GB","lot":null},"#,
+            r#"{"code":"XNAS","name":"Nasdaq","country":"US","lot":1}]"#
+        ),
+    );
+    expect(
+        get(web, "/ref/byCountry?country=US"),
+        200,
+        r#"[{"code":"XNYS","lot":100},{"code":"XNAS","lot":1}]"#,
+    );
+    expect(get(web, "/ref/byCountry?country=FR"), 200, "[]");
+    expect(get(web, "/ref/one?code=XLON&country=GB"), 200, r#"[{"name":"LSE \"main\""}]"#);
+    expect(get(web, "/ref/one?country=G%42&code=XL%4FN"), 200, r#"[{"name":"LSE \"main\""}]"#);
+    expect(get(web, "/ref/byCountry"), 400, r#"{"error":"the query byCountry needs the parameter country"}"#);
+    expect(get(web, "/ref/one?country=GB"), 400, r#"{"error":"the query one needs the parameter code"}"#);
+    expect(get(web, "/ref/drop%20table"), 404, r#"{"error":"no query drop table here"}"#);
+    expect(
+        get(web, "/ref/types"),
+        200,
+        concat!(
+            r#"[{"flag":true,"int":-3,"uint":7,"float":0.25,"at":"2025-12-20T10:00:00Z","#,
+            r#""window":"1.5s"},"#,
+            r#"{"flag":false,"int":0,"uint":0,"float":1e+300,"at":"1970-01-01T00:00:00Z","window":"0s"},"#,
+            r#"{"flag":null,"int":null,"uint":null,"float":null,"at":null,"window":null},"#,
+            r#"{"flag":null,"int":null,"uint":null,"float":null,"at":null,"window":null}]"#
+        ),
+    );
+    expect(get(web, "/ref/empty"), 200, "[]");
+    engine.stop().unwrap();
+}
+
+#[test]
+fn errors_of_table() {
+    let _serial = serial();
+    let config = |plugin: &str| {
+        format!(
+            "tables: [{{name: t, rows: [{{a: 1}}]}}]\nnodes:\n  - type: HttpServer\n    name: web\n    params: \
+             {{listeners: [{{http: '127.0.0.1:0'}}], plugins: [{plugin}]}}"
+        )
+    };
+    let at = |plugin: &str, part: &str, message: &str| {
+        let config = config(plugin);
+        format!("node web, new: a.yaml:5:{}: {message}", column(&config, 5, part))
+    };
+    let needs = "Table needs queries: a map of names to a table, {table, key, columns} or {sql, params}";
+    let not_a_query = "a query is a table, {table, key, columns} or {sql, params}";
+    let cases = [
+        ("{type: Table}", "{type", needs),
+        ("{type: Table, queries: {}}", "{}", needs),
+        ("{type: Table, queries: [t]}", "[t]", needs),
+        ("{type: Table, queries: {a: nope}}", "nope", "no table nope: add it to tables"),
+        ("{type: Table, queries: {a: {table: t, key: [b]}}}", "b]", "the table t has no column b"),
+        ("{type: Table, queries: {a: {table: t, columns: [a, c]}}}", "c]", "the table t has no column c"),
+        (
+            "{type: Table, queries: {a: {table: t, where: x}}}",
+            "x}",
+            "unknown key where in a query of a table: table, key, columns",
+        ),
+        ("{type: Table, queries: {a: 1}}", "1}", not_a_query),
+        ("{type: Table, queries: {a: [1]}}", "[1]", not_a_query),
+        ("{type: Table, queries: {a: {key: a}}}", "{key", not_a_query),
+        (
+            "{type: Table, queries: {a: {sql: 'SELECT 1', params: [x], limit: 1}}}",
+            "1}",
+            "unknown key limit in a query of SQL: sql, params",
+        ),
+        (
+            "{type: Table, queries: {a: {sql: 'SELECT 1'}}}",
+            "'SELECT",
+            "sql is not there yet: it needs DuckDB",
+        ),
+        (
+            "{type: Table, querys: {a: t}}",
+            "{a",
+            "unknown key querys in a plugin Table: type, path, roles, queries",
+        ),
+    ];
+    for (plugin, part, message) in cases {
+        assert_eq!(error(&config(plugin)), at(plugin, part, message), "{plugin}");
+    }
+    assert_eq!(
+        error(&config("{type: Table, queries: {a: t, b: {table: t, key: a, columns: a}}}")),
+        "no error"
+    );
+}

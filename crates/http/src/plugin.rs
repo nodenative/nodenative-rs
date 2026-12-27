@@ -16,6 +16,7 @@ use crate::server::HttpServer;
 use crate::static_file::StaticFile;
 use crate::subscriber::MsgSubscriber;
 use crate::symbols::Symbols;
+use crate::table::TablePlugin;
 use crate::uri_template::{UriFormats, UriTemplateError};
 
 /// A plugin of an [`HttpServer`], created from an entry of its `plugins` by the type the entry names. It adds its
@@ -226,7 +227,7 @@ impl Default for HttpPlugins {
 
 impl HttpPlugins {
     /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`MsgSubscriber`], [`Lvc`],
-    /// [`Symbols`], [`BasicAuth`], [`TokenAuth`], [`SslAuth`]
+    /// [`Symbols`], [`TablePlugin`] (`Table`), [`BasicAuth`], [`TokenAuth`], [`SslAuth`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
         plugins
@@ -235,6 +236,7 @@ impl HttpPlugins {
             .and_then(|plugins| plugins.add_plugin::<MsgSubscriber>("MsgSubscriber"))
             .and_then(|plugins| plugins.add_plugin::<Lvc>("Lvc"))
             .and_then(|plugins| plugins.add_plugin::<Symbols>("Symbols"))
+            .and_then(|plugins| plugins.add_plugin::<TablePlugin>("Table"))
             .and_then(|plugins| plugins.add_plugin::<BasicAuth>("BasicAuth"))
             .and_then(|plugins| plugins.add_plugin::<TokenAuth>("TokenAuth"))
             .and_then(|plugins| plugins.add_plugin::<SslAuth>("SslAuth"))

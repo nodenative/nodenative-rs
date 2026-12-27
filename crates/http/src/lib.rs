@@ -3,7 +3,8 @@
 //!
 //! A program gets the node type with [`add_nodes`], or with `Registry::collect` if it names this crate
 //! (`use nodenative_http as _;`). The plugin types are nodenative's own ([`StaticFile`], [`MsgPublisher`],
-//! [`MsgSubscriber`], [`Lvc`], [`Symbols`]) and those of [`register_http_plugin!`], or those of [`add_server`].
+//! [`MsgSubscriber`], [`Lvc`], [`Symbols`], [`TablePlugin`], the authentications) and those of
+//! [`register_http_plugin!`], or those of [`add_server`].
 
 mod auth;
 mod certificate;
@@ -17,6 +18,7 @@ mod server;
 mod static_file;
 mod subscriber;
 mod symbols;
+mod table;
 mod tls;
 mod uri_template;
 mod websocket;
@@ -42,6 +44,7 @@ pub use server::HttpServer;
 pub use static_file::StaticFile;
 pub use subscriber::MsgSubscriber;
 pub use symbols::Symbols;
+pub use table::TablePlugin;
 pub use uri_template::{End, UriFormats, UriTemplate, UriTemplateError, UriValue};
 pub use websocket::{WebSocket, WebSocketClosed, WebSocketMessage, WebSocketOptions};
 
