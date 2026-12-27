@@ -1208,6 +1208,15 @@ the rounds: [2026-12-27-i9-9980HK-node-timers-ab.tsv](../bench/results/2026-12-2
   one came back: before, the threads woke every millisecond meanwhile, now they sleep until the message comes, which
   wakes them as before. Some rounds had a p99 of 6 to 7 ms, or a p50 of 3 to 6 ms, in both builds and with the C++
   relay too: the medians of the rounds leave them out.
+- **With the default interval, 50 µs, the same round trip takes twice as long as before.** The relay polls every
+  millisecond, as C++; at 50 µs, the threads of before found the message within 68 µs, without a wake, and kept the
+  cores of the laptop out of their deep sleep. A diagnostic, relay.rs with `wait: sleep` and the default interval,
+  Rust only, before (`93d6ba3`) and after, aligned, in turns, 5 rounds, 2026-12-27 22:32 to 22:42, load 2.8 to 7.0,
+  another program used two cores meanwhile: indicative
+  ([results](../bench/results/2026-12-27-i9-9980HK-node-timers-relay-default-interval.tsv)). At p50, over TCP 61 µs
+  before, 133 after; over UDP 69 and 127; over QUIC 103 and 159; after slower in 5 of 5 rounds each. Polling every
+  50 µs costs 5% of a core for each thread whose nodes poll; a thread that must answer fast after a pause spins or
+  yields.
 - **Through threads that spin, no code changed, and the difference is noise.** A thread that spins never sleeps, so it
   never asks its nodes for their timers. The first run found the after build 0.4 to 1.3 µs slower at p50, in 3 or 4 of
   5 rounds, and in 4 of the 5 it ran at the higher load. A second run of these cases alone, 7 rounds, 2026-12-27 21:21
