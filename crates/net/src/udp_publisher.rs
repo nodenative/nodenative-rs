@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use nodenative_config::{ConfigError, Kind, Value, duration};
 use nodenative_core::latency::LatencyRecorder;
 use nodenative_core::{MsgSymbols, SymbolStore};
-use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
+use nodenative_engine::{Interest, Node, NodeContext, NodeResult, NodeRing, Watched, Watcher};
 use quinn_proto::StreamId;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -112,6 +112,8 @@ fn default_capacity() -> usize {
 /// With `latency`, it measures the stage `send`: from the publish of a message to its datagram.
 pub struct UdpPublisher {
     name: String,
+    /// Of its thread: the QUIC socket, the listener of `recovery` and its subscribers wake it
+    watcher: Watcher,
     address: SocketAddr,
     interface: Option<Ipv4Addr>,
     ttl: u8,
@@ -182,7 +184,7 @@ struct Udp {
     part: Vec<u8>,
     part_id: u64,
     /// With `recovery`: the listener, and the subscribers that recover
-    listener: Option<TcpListener>,
+    listener: Option<Watched<TcpListener>>,
     recoveries: Vec<Recovery<Peer>>,
     /// Of the next part of the announcement
     next_part: Instant,
@@ -202,7 +204,8 @@ struct Recovery<To> {
 
 /// A subscriber connected to `recovery`
 struct Peer {
-    stream: TcpStream,
+    /// Watched for Write: it only sends, and waits only while the socket takes no more
+    stream: Watched<TcpStream>,
     address: SocketAddr,
 }
 
@@ -290,6 +293,7 @@ impl Node for UdpPublisher {
         ctx.poll_input(if quic.is_some() { Self::step_quic } else { Self::step });
         Ok(Self {
             name: info.name.clone(),
+            watcher: ctx.watcher(),
             address,
             interface,
             ttl,
@@ -327,6 +331,7 @@ impl Node for UdpPublisher {
         let sending = match &self.quic {
             Some(config) => {
                 let socket = quic_socket(self.address, self.send_buffer, None)
+                    .and_then(|socket| self.watcher.watch(socket, Interest::Read))
                     .map_err(|e| format!("can't listen on {}: {e}", self.address))?;
                 let server = Server::new(socket, config.clone(), MAX_CLIENTS)?;
                 self.port.set(server.local_addr()?.port());
@@ -488,13 +493,15 @@ impl UdpPublisher {
     }
 
     /// The listener of `recovery`, whose port goes in the Hello
-    fn listen(&self, address: SocketAddr) -> std::io::Result<TcpListener> {
+    fn listen(&self, address: SocketAddr) -> std::io::Result<Watched<TcpListener>> {
         let listener = TcpListener::bind(address).map_err(|e| {
             std::io::Error::new(e.kind(), format!("recovery: can't listen on {address}: {e}"))
         })?;
         listener.set_nonblocking(true)?;
         self.recovery_port.set(listener.local_addr()?.port());
-        Ok(listener)
+        self.watcher.watch(listener, Interest::Read).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("recovery: can't watch the listener on {address}: {e}"))
+        })
     }
 
     /// One turn of its thread: the messages of the ring into frames, and the frames into datagrams; with `recovery`,
@@ -529,7 +536,8 @@ impl UdpPublisher {
         let recovering = !udp.recoveries.is_empty() && self.flush_recoveries(udp, feed, latest);
         let now = Instant::now();
         let mut accepted = false;
-        if now >= *next_check {
+        // A subscriber that connects to `recovery` wakes the thread: accepted at once
+        if now >= *next_check || (!sent && udp.listener.as_ref().is_some_and(|listener| listener.ready())) {
             *next_check = now + CHECK;
             if !udp.stream.announcing() && now.duration_since(*last_announce) >= self.announce {
                 let mut names = feed.names();
@@ -738,6 +746,16 @@ impl UdpPublisher {
                 warn!("udp publisher {}: recovery of subscriber {peer} failed: {e}", self.name);
                 continue;
             }
+            let stream = match self.watcher.watch(stream, Interest::Write) {
+                Ok(stream) => stream,
+                Err(e) => {
+                    warn!(
+                        "udp publisher {}: recovery of subscriber {peer} failed: can't watch its socket: {e}",
+                        self.name
+                    );
+                    continue;
+                }
+            };
             let to = Peer { stream, address: peer };
             let names = feed.messages.len();
             udp.recoveries.push(Recovery::new(to, names, self.hello(session), feed.sequence));
@@ -751,7 +769,7 @@ impl UdpPublisher {
         let mut busy = false;
         udp.recoveries.retain_mut(|recovery| {
             let write =
-                |to: &mut Peer, data: &[u8]| write_some(&to.stream, data, &mut 0).map_err(|e| e.to_string());
+                |to: &mut Peer, data: &[u8]| write_some(&*to.stream, data, &mut 0).map_err(|e| e.to_string());
             match recovery.flush(latest, feed, write) {
                 Ok(Flushed::Idle) => true,
                 Ok(Flushed::Busy) => {

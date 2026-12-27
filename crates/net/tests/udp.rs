@@ -1244,6 +1244,72 @@ fn a_recovery_is_tried_again_until_it_ends() {
 /// With `snapshot`, a subscriber gets the latest values at the first Hello of each session of a publisher, over its
 /// recovery: once per session, tried again 1 s after a failure. Without a recovery port, there is none for the session.
 /// A gap starts no recovery without `recover`.
+/// Both threads sleep 10 s at a time: only the sockets wake them in time. The publisher's announcement wakes the
+/// subscriber, which connects to `recovery` for its snapshot: the listener wakes the publisher, which accepts and
+/// writes it; the connection wakes the subscriber. Then the datagrams. Nothing else may wake them: `with_node` does.
+#[test]
+fn the_sockets_wake_the_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let slow =
+        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
+    let mut b = engine(&slow("net", subscribing("127.0.0.1:0", 4, ", snapshot: true")));
+    let port = subscriber(&mut b, |node| node.port());
+    let params = ", recovery: '127.0.0.1:0', heartbeat: 60s, announce: 60s";
+    let mut a = engine(&slow("out", publishing(&format!("127.0.0.1:{port}"), "levels: 3", params)));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(subscriber(&mut b, |node| node.snapshots()), 1, "the snapshot of the first session");
+    assert_eq!(publisher(&mut a, |node| node.recoveries()), 1);
+    // Quiet, the threads sleep: a socket watched for what it always is would wake them all the time
+    let slept = |engine: &Engine, thread| engine.sleeps(thread).unwrap().slept;
+    let before = (slept(&a, "out"), slept(&b, "net"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(slept(&a, "out") - before.0 < 10, "the publisher sleeps: {}", slept(&a, "out") - before.0);
+    assert!(slept(&b, "net") - before.1 < 10, "the subscriber sleeps: {}", slept(&b, "net") - before.1);
+    // Two that recover, the second as the publisher falls asleep after the first, before its next check: the listener
+    // wakes it, and it accepts at once; at its next check, the listener would wake it until then
+    let recovery = publisher(&mut a, |node| node.recovery_port());
+    std::thread::sleep(Duration::from_millis(10)); // asleep again
+    let accepting = slept(&a, "out");
+    let first = TcpStream::connect(("127.0.0.1", recovery)).unwrap();
+    std::thread::sleep(Duration::from_micros(1300));
+    let second = TcpStream::connect(("127.0.0.1", recovery)).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let accepted = slept(&a, "out") - accepting;
+    assert!(accepted < 10, "the publisher accepted at once: {accepted} sleeps");
+    assert_eq!(publisher(&mut a, |node| node.recoveries()), 3);
+    drop((first, second));
+    send_up_to(&mut a, 100, 110);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(counts(&mut b), (110, 0, 0, 0), "the datagrams woke the subscriber");
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// A subscriber whose publisher holds the connection of the snapshot sleeps meanwhile: its socket wakes its thread
+/// once connected, for what comes to read
+#[test]
+fn a_subscriber_that_waits_for_its_snapshot_sleeps() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let config = subscribing("127.0.0.1:0", 4, ", snapshot: true");
+    let mut b = engine(&format!("threads: [{{ name: net, interval: 10s }}]\n{config}"));
+    let fake = FakePublisher::new(&mut b);
+    fake.send(|out| wire::append_hello(out, 8, "one", fake.port, None));
+    let (mut held, _) = fake.accept();
+    std::thread::sleep(Duration::from_millis(100));
+    let slept = |b: &Engine| b.sleeps("net").unwrap().slept;
+    let before = slept(&b);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(slept(&b) - before < 10, "the subscriber sleeps: {}", slept(&b) - before);
+    let mut frames = Vec::new();
+    wire::append_hello(&mut frames, 8, "one", fake.port, None);
+    wire::append_heartbeat(&mut frames, 0, wire::CONFLATED);
+    held.write_all(&frames).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(subscriber(&mut b, |node| node.snapshots()), 1, "the snapshot woke the subscriber");
+    b.stop().unwrap();
+}
+
 #[test]
 fn a_snapshot_at_each_session() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

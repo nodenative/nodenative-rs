@@ -6,6 +6,7 @@
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
+use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,8 @@ use quinn_proto::{
     IdleTimeout, ReadError, ServerConfig, StreamEvent, StreamId, Transmit, TransportConfig, VarInt,
     WriteError,
 };
+
+use nodenative_engine::Watched;
 
 use crate::wire;
 
@@ -84,9 +87,9 @@ pub(crate) fn client_config(tls: Arc<rustls::ClientConfig>) -> Result<ClientConf
     Ok(config)
 }
 
-/// A node's socket and its QUIC endpoint
-struct Io {
-    socket: UdpSocket,
+/// A node's socket and its QUIC endpoint. The socket wakes the node's thread: a `Watched<UdpSocket>`.
+struct Io<S> {
+    socket: S,
     endpoint: Endpoint,
     /// Of a packet received
     packet: Vec<u8>,
@@ -96,9 +99,9 @@ struct Io {
     packets_sent: u64,
 }
 
-impl Io {
+impl<S: Deref<Target = UdpSocket>> Io<S> {
     /// A socket that doesn't wait. With `server`, it accepts connections.
-    fn new(socket: UdpSocket, server: Option<Arc<ServerConfig>>) -> std::io::Result<Self> {
+    fn new(socket: S, server: Option<Arc<ServerConfig>>) -> std::io::Result<Self> {
         socket.set_nonblocking(true)?;
         Ok(Self {
             socket,
@@ -396,8 +399,8 @@ pub(crate) enum Change {
 }
 
 /// The publisher's side: it listens on its socket, and each subscriber connects to it
-pub(crate) struct Server<T> {
-    io: Io,
+pub(crate) struct Server<T, S = Watched<UdpSocket>> {
+    io: Io<S>,
     peers: Vec<Peer<T>>,
     /// At most this many connections, the handshakes included
     max_peers: usize,
@@ -405,13 +408,9 @@ pub(crate) struct Server<T> {
     next_timeout: Option<Instant>,
 }
 
-impl<T> Server<T> {
+impl<T, S: Deref<Target = UdpSocket>> Server<T, S> {
     /// Accepts at most `max_peers` connections on `socket`
-    pub(crate) fn new(
-        socket: UdpSocket,
-        config: Arc<ServerConfig>,
-        max_peers: usize,
-    ) -> std::io::Result<Self> {
+    pub(crate) fn new(socket: S, config: Arc<ServerConfig>, max_peers: usize) -> std::io::Result<Self> {
         Ok(Self { io: Io::new(socket, Some(config))?, peers: Vec::new(), max_peers, next_timeout: None })
     }
 
@@ -531,8 +530,8 @@ impl<T> Server<T> {
 }
 
 /// The subscriber's side: one connection to the publisher at a time
-pub(crate) struct Client {
-    io: Io,
+pub(crate) struct Client<S = Watched<UdpSocket>> {
+    io: Io<S>,
     config: ClientConfig,
     publisher: SocketAddr,
     server_name: String,
@@ -543,10 +542,10 @@ pub(crate) struct Client {
     last_drive: Instant,
 }
 
-impl Client {
+impl<S: Deref<Target = UdpSocket>> Client<S> {
     /// To `publisher`, whose certificate is for `server_name`, from `socket`
     pub(crate) fn new(
-        socket: UdpSocket,
+        socket: S,
         config: ClientConfig,
         publisher: SocketAddr,
         server_name: String,
@@ -691,6 +690,17 @@ impl Client {
 mod tests {
     use super::*;
 
+    /// A socket that no thread watches
+    struct Plain(UdpSocket);
+
+    impl Deref for Plain {
+        type Target = UdpSocket;
+
+        fn deref(&self) -> &UdpSocket {
+            &self.0
+        }
+    }
+
     /// Message frames of these sizes, multiples of 8
     fn frames(sizes: &[usize]) -> Vec<u8> {
         let mut empty = Vec::new();
@@ -806,7 +816,7 @@ mod tests {
     }
 
     /// A server of `max_peers` connections, and the client config that trusts its certificate
-    fn server(max_peers: usize) -> (Server<()>, ClientConfig) {
+    fn server(max_peers: usize) -> (Server<(), Plain>, ClientConfig) {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let certified = rcgen::generate_simple_self_signed(["localhost".to_string()]).unwrap();
         let chain = vec![certified.cert.der().clone()];
@@ -818,7 +828,7 @@ mod tests {
             .with_single_cert(chain.clone(), key.into())
             .unwrap();
         tls.alpn_protocols = vec![crate::tls::PROTOCOL.to_vec()];
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = Plain(UdpSocket::bind("127.0.0.1:0").unwrap());
         let server = Server::new(socket, server_config(Arc::new(tls)).unwrap(), max_peers).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(chain[0].clone()).unwrap();
@@ -837,7 +847,7 @@ mod tests {
         let (mut server, config) = server(1);
         let address = server.local_addr().unwrap();
         let client = |config: &ClientConfig| {
-            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let socket = Plain(UdpSocket::bind("127.0.0.1:0").unwrap());
             Client::new(socket, config.clone(), address, "localhost".into()).unwrap()
         };
         let (mut first, mut second) = (client(&config), client(&config));

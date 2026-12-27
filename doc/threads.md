@@ -289,7 +289,7 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | `EngineThread::wakeups()` | `Engine::sleeps(thread)`: the sleeps, the wakes, whether it sleeps now, the sockets in its poller | For tests and monitoring |
 | `watch(fd, readable, writable)`, `unwatch(fd)`; a socket closed while watched is a bug | `ctx.watcher().watch(socket, Interest::Read)` gives a `Watched<S>` that owns the socket and stops watching it when dropped | Wrong use doesn't compile |
 | `EngineThread::wake()` | `ctx.waker()`, a `ThreadWaker` for other threads | A node doesn't see its thread |
-| `interval` (1ms by default, 1ms at least): periodic pollers | `interval` (50 µs by default): every poller | The UDP nodes don't watch their sockets yet |
+| `interval` (1ms by default, 1ms at least): periodic pollers | `interval` (50 µs by default): every poller | The timers of the nodes go at the interval, QUIC's too |
 | `cpu` for the threads of the nodes | Also for `engine`, the engine's own thread | Its nodes may spin too |
 
 Not there yet: Disruptor and ConflatedDisruptor nodes in shared memory (`shm: true` is a configuration error).
