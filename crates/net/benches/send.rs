@@ -29,7 +29,8 @@ use nodenative::config::parse_yaml;
 use nodenative::latency::LatencyMsg;
 use nodenative::net::{TcpPublisher, UdpPublisher, add_nodes};
 use nodenative::{
-    Engine, LatencyMonitor, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message,
+    Engine, LatencyMonitor, MainSymbol, NoSymbol, Node, NodeContext, NodeResult, Publisher, Registry,
+    SymbolId, message,
 };
 use serde::Deserialize;
 
@@ -63,7 +64,7 @@ impl Node for FeedNode {
         Ok(Self {
             sent: Cell::new(0),
             next: Cell::new(Instant::now()),
-            ticks: ctx.publisher::<_, MainSymbol>("Ticks", &[])?,
+            ticks: ctx.publisher::<_, NoSymbol>("Ticks", &[])?,
         })
     }
 }
@@ -78,25 +79,24 @@ struct BurstNode {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BurstParams {
-    /// Its symbols are `S0`... of the table, IDs 0 to SYMBOLS - 1
+    /// Its symbols are `S0`... of the table `main`, IDs 0 to SYMBOLS - 1; else its messages name no symbol type
     table: bool,
 }
 
 impl Node for BurstNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let BurstParams { table } = ctx.params()?;
-        if table {
+        let ticks = if table {
             let table = ctx.symbol_table::<MainSymbol>()?;
             for k in 0..SYMBOLS {
                 assert_eq!(table.get_index(&MainSymbol::new(&format!("S{k}")).unwrap())?, SymbolId(k));
             }
-        }
+            ctx.publisher::<_, MainSymbol>("Ticks", &[])?
+        } else {
+            ctx.publisher::<_, NoSymbol>("Ticks", &[])?
+        };
         ctx.poll(Self::poll);
-        Ok(Self {
-            sent: Cell::new(0),
-            symbol: Cell::new(0),
-            ticks: ctx.publisher::<_, MainSymbol>("Ticks", &[])?,
-        })
+        Ok(Self { sent: Cell::new(0), symbol: Cell::new(0), ticks })
     }
 }
 
@@ -139,7 +139,7 @@ struct LatencySinkNode {
 
 impl Node for LatencySinkNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe::<_, MainSymbol>("Latency", |node: &Self, _, latency: &LatencyMsg| {
+        ctx.subscribe::<_, NoSymbol>("Latency", |node: &Self, _, latency: &LatencyMsg| {
             node.got.borrow_mut().push(*latency)
         })?;
         Ok(Self::default())

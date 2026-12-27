@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber, add_nodes};
-use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{
+    Engine, MainSymbol, NoSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message,
+};
 use serde::Deserialize;
 
 /// `StatusMsg` of the C++ samples/engine/nodes.cpp, which its engine knows: `up` is the number of the round trip
@@ -58,10 +60,11 @@ fn shared() -> &'static Shared {
     SHARED.get().expect("set before the engines")
 }
 
+/// The params of the sender and of the receiver
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SenderParams {
-    /// The symbol of the messages is in a table
+struct Params {
+    /// The symbol of the messages is in the table `main`; else the messages name no symbol type
     symbols: bool,
 }
 
@@ -74,13 +77,16 @@ struct SenderNode {
 
 impl Node for SenderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        let SenderParams { symbols } = ctx.params()?;
-        let symbol = match symbols {
-            true => ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new("VOD.L")?)?,
-            false => SymbolId(0),
+        let Params { symbols } = ctx.params()?;
+        let (symbol, publisher) = match symbols {
+            true => (
+                ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new("VOD.L")?)?,
+                ctx.publisher::<_, MainSymbol>("Ping", &[])?,
+            ),
+            false => (SymbolId(0), ctx.publisher::<_, NoSymbol>("Ping", &[])?),
         };
         ctx.poll(Self::poll);
-        Ok(Self { symbol, sent: Cell::new(0), publisher: ctx.publisher::<_, MainSymbol>("Ping", &[])? })
+        Ok(Self { symbol, sent: Cell::new(0), publisher })
     }
 }
 
@@ -107,14 +113,22 @@ struct ReceiverNode;
 
 impl Node for ReceiverNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
-        ctx.subscribe::<_, MainSymbol>("Ping", |_: &Self, _, status: &StatusMsg| {
-            let shared = shared();
-            let now = shared.epoch.elapsed().as_nanos() as u64;
-            let trip = now - shared.sent_at.load(Ordering::Relaxed);
-            shared.trips[status.up as usize - 1].store(trip, Ordering::Relaxed);
-            shared.back.store(status.up, Ordering::Release);
-        })?;
+        let Params { symbols } = ctx.params()?;
+        match symbols {
+            true => ctx.subscribe::<_, MainSymbol>("Ping", Self::on_ping)?,
+            false => ctx.subscribe::<_, NoSymbol>("Ping", Self::on_ping)?,
+        };
         Ok(Self)
+    }
+}
+
+impl ReceiverNode {
+    fn on_ping(&self, _: SymbolId, status: &StatusMsg) {
+        let shared = shared();
+        let now = shared.epoch.elapsed().as_nanos() as u64;
+        let trip = now - shared.sent_at.load(Ordering::Relaxed);
+        shared.trips[status.up as usize - 1].store(trip, Ordering::Relaxed);
+        shared.back.store(status.up, Ordering::Release);
     }
 }
 
@@ -196,14 +210,14 @@ nodes:
 }
 
 /// The receiver's engine, with its subscriber `input`
-fn receiver(table: &str, input: &str) -> Engine {
+fn receiver(table: &str, input: &str, symbols: bool) -> Engine {
     engine(&format!(
         "
 {table}
 threads: [{{ name: back, wait: spin }}]
 nodes:
   - {{ name: in, thread: back, {input} }}
-  - {{ type: Receiver, name: receiver, thread: back }}
+  - {{ type: Receiver, name: receiver, thread: back, params: {{ symbols: {symbols} }} }}
 "
     ))
 }
@@ -270,8 +284,11 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     let ping = "messages: { Ping: sample.Status }";
     let (mut sender, relay, mut receiver) = if case == "udp" {
         // Each subscriber before the publisher that sends to it: UDP doesn't wait
-        let mut receiver =
-            receiver(table, &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:0', {ping} }}"));
+        let mut receiver = receiver(
+            table,
+            &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:0', {ping} }}"),
+            symbols,
+        );
         let back = receiver.with_node("in", |node: &UdpSubscriber| node.port()).unwrap();
         let relay_in = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let config = relay_config(
@@ -312,6 +329,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let mut receiver = receiver(
             table,
             &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{listen}', {ping}, {client} }}"),
+            symbols,
         );
         wait_for("the relay", &relay, || {
             sender.with_node("out", |node: &UdpPublisher| node.clients()).unwrap() == 1
@@ -342,6 +360,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
             &format!(
                 "type: TcpSubscriber, params: {{ connect: '127.0.0.1:{listen}', reconnect: 10ms, {ping}{subscriber} }}"
             ),
+            symbols,
         );
         wait_for("the relay", &relay, || {
             sender.with_node("out", |node: &TcpPublisher| node.clients()).unwrap() == 1

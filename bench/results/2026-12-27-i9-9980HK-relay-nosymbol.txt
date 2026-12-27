@@ -1,0 +1,28 @@
+load before: 17:45  up 10 days, 20:14, 2 users, load averages: 19.58 18.53 13.17
+relay	case	round	fastest	median	p99
+rust	plain	1	12.7	21.7	92.4
+rust	symbols	1	13.2	21.8	87.4
+rust	tls	1	15.3	25.5	96.1
+rust	udp	1	16.6	18.9	58.1
+rust	quic	1	27.7	31.7	116.5
+rust	plain	2	12.4	20.8	84.7
+rust	symbols	2	12.6	21.4	76.9
+rust	tls	2	15.3	25.8	86.6
+rust	udp	2	16.6	19.8	79.9
+rust	quic	2	27.2	31.5	82.6
+rust	plain	3	12.7	21.9	79.5
+rust	symbols	3	12.7	22.1	84.4
+rust	tls	3	15.1	25.4	100.5
+rust	udp	3	16.7	19.4	63.2
+rust	quic	3	27.0	32.0	101.2
+rust	plain	4	12.8	18.5	72.4
+rust	symbols	4	12.6	22.2	80.4
+rust	tls	4	15.1	25.8	92.1
+rust	udp	4	18.2	19.7	70.6
+rust	quic	4	26.5	32.0	85.3
+rust	plain	5	12.7	21.2	84.3
+rust	symbols	5	12.6	20.9	88.8
+rust	tls	5	15.8	27.0	95.2
+rust	udp	5	16.5	18.4	93.3
+rust	quic	5	26.9	32.4	86.8
+load after: 17:45  up 10 days, 20:14, 2 users, load averages: 16.50 17.90 13.04
