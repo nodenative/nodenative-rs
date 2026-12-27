@@ -23,7 +23,7 @@ use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
 use crate::registry::Registry;
 use crate::tables;
-use crate::thread::{Idle, Sleeper, Sleeps, Wait, Worker, events};
+use crate::thread::{Idle, Readiness, Sleeper, Sleeps, Wait, Worker, events};
 use crate::wiring::wire;
 
 /// How long [`Engine::run`] sleeps at most: it calls `stop`, and looks for panics
@@ -79,7 +79,11 @@ impl Engine {
     pub fn new(registry: Registry) -> Self {
         let shared = Arc::new(Shared::new(registry));
         Self {
-            local: Local::new(shared.clone(), Arc::new(Sleeper::current(ENGINE_THREAD))),
+            local: Local::new(
+                shared.clone(),
+                Arc::new(Sleeper::current(ENGINE_THREAD)),
+                Wait::default() == Wait::Sleep,
+            ),
             shared,
             state: State::Created,
             workers: Vec::new(),
@@ -108,6 +112,9 @@ impl Engine {
 
     /// What a thread does while it has nothing to do. `engine` is the engine's own. Before the first node of the thread.
     pub fn set_wait(&mut self, thread: &str, wait: Wait) {
+        if thread == ENGINE_THREAD {
+            self.local.sleeps = wait == Wait::Sleep;
+        }
         self.waits.insert(thread.into(), wait);
     }
 
@@ -123,9 +130,9 @@ impl Engine {
         }
     }
 
-    /// How often a thread slept, how often a publisher woke it, and whether it sleeps now: a thread whose `wait` is
-    /// `sleep` sleeps after a millisecond without work. `engine` is the engine's own, which sleeps in
-    /// [`run`](Self::run). `None` for a thread without nodes. It doesn't disturb the thread.
+    /// How often a thread slept, how often a publisher woke it, whether it sleeps now, and the sockets in its poller: a
+    /// thread whose `wait` is `sleep` sleeps after a millisecond without work. `engine` is the engine's own, which
+    /// sleeps in [`run`](Self::run). `None` for a thread without nodes. It doesn't disturb the thread.
     pub fn sleeps(&self, thread: &str) -> Option<Sleeps> {
         if thread == ENGINE_THREAD {
             return Some(self.local.sleeper.sleeps());
@@ -624,6 +631,7 @@ impl Engine {
     pub fn run(&mut self, stop: impl Fn() -> bool) -> Result<(), EngineError> {
         let mut idle = Idle::new(self.wait(ENGINE_THREAD));
         let sleeper = self.local.sleeper.clone();
+        let readiness = self.local.readiness.clone();
         let mut events = events();
         let interval = self.interval(ENGINE_THREAD);
         while !stop() {
@@ -632,7 +640,8 @@ impl Engine {
             }
             if !self.local.busy() {
                 std::thread::sleep(LOOK);
-            } else if self.poll() || (idle.wait() && self.sleep(&sleeper, &mut events, interval)) {
+            } else if self.poll() || (idle.wait() && self.sleep(&sleeper, &mut events, &readiness, interval))
+            {
                 idle.reset();
             }
         }
@@ -641,10 +650,16 @@ impl Engine {
 
     /// Sleeps until a publisher wakes this thread, `interval` at most if its nodes poll, `LOOK` at most. Returns
     /// whether it found work instead.
-    fn sleep(&mut self, sleeper: &Sleeper, events: &mut Events, interval: Duration) -> bool {
+    fn sleep(
+        &mut self,
+        sleeper: &Sleeper,
+        events: &mut Events,
+        readiness: &Readiness,
+        interval: Duration,
+    ) -> bool {
         let polls = self.local.sleep_timeout(interval);
         let timeout = polls.map_or(LOOK, |timeout| timeout.min(LOOK));
-        sleeper.sleep(Some(timeout), polls.is_some(), events, || self.local.turn())
+        sleeper.sleep(Some(timeout), polls.is_some(), events, readiness, || self.local.turn())
     }
 
     /// One turn of [`run`](Self::run), for a thread with its own loop: takes messages from other threads, a batch of

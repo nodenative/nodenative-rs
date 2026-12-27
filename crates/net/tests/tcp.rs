@@ -374,6 +374,56 @@ fn messages_of_a_newer_version() {
 }
 
 /// `latency`: the publisher measures `send`, the subscriber `publish`, for each message
+/// The sockets wake the threads, whose interval is 10 s: the subscriber connects, the messages come, and the publisher
+/// finds the subscriber gone, each within a second. The test looks after that second, without waking the threads
+/// before: a command runs before the turn it wakes.
+#[test]
+fn the_sockets_wake_the_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let slow =
+        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
+    let mut a = engine(2, &slow("out", publishing("Feed", 1000, "127.0.0.1:0")));
+    let port = publisher(&mut a, |node| node.port());
+    let slept = |engine: &Engine, thread| engine.sleeps(thread).unwrap().slept;
+    let accepting = slept(&a, "out");
+    let mut b = engine(1, &slow("net", subscribing(port, "Tally", QUOTES_AND_BOOKS)));
+    std::thread::sleep(Duration::from_secs(1));
+    // The publisher accepts when the listener wakes it: at its next check, the listener would wake it until then
+    let accepted = slept(&a, "out") - accepting;
+    assert!(accepted < 10, "the publisher accepted at once: {accepted} sleeps");
+    // Connected and quiet, the threads sleep: a socket watched for what it always is would wake them all the time
+    let before = (slept(&a, "out"), slept(&b, "net"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(slept(&a, "out") - before.0 < 10, "the publisher sleeps: {}", slept(&a, "out") - before.0);
+    assert!(slept(&b, "net") - before.1 < 10, "the subscriber sleeps: {}", slept(&b, "net") - before.1);
+    // One that leaves as the publisher falls asleep, a millisecond after its accept, before its next check: the socket
+    // wakes it, and it drops the subscriber at once; at its next check, the socket would wake it until then. Nothing
+    // else may wake it: `with_node` does.
+    let leaving = slept(&a, "out");
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    std::thread::sleep(Duration::from_micros(1300));
+    drop(stream);
+    std::thread::sleep(Duration::from_millis(500));
+    let left = slept(&a, "out") - leaving;
+    assert!(left < 10, "the publisher dropped the one that left at once: {left} sleeps");
+    assert_eq!(publisher(&mut a, |node| node.clients()), 1);
+    assert!(
+        subscriber(&mut b, |node| node.connected()),
+        "the listener woke the publisher, which sent its Hello"
+    );
+    GO.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(tally(&mut b).quotes, 1000, "the socket woke the subscriber");
+    let closing = slept(&a, "out");
+    b.stop().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(publisher(&mut a, |node| node.clients()), 0, "the closed socket woke the publisher");
+    let closed = slept(&a, "out") - closing;
+    assert!(closed < 10, "the publisher dropped the subscriber at once: {closed} sleeps");
+    a.stop().unwrap();
+}
+
 #[test]
 fn latencies() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -185,6 +185,36 @@ fn messages_through_tls() {
     }
 }
 
+/// The sockets wake the threads through the handshake too, whose interval is 10 s: with client certificates, the
+/// subscriber is connected within a second, gets the messages within another, and the threads sleep meanwhile. The
+/// test looks after each second, without waking the threads before: a command runs before the turn it wakes.
+#[test]
+fn the_sockets_wake_the_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let slow =
+        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
+    let mut a = engine(&slow("out", publishing(1000, CLIENTS_ONLY))).unwrap();
+    let port = publisher(&mut a, |node| node.port());
+    let client = ", tls: { ca: ca.pem, cert: client-cert.pem, key: client-key.pem }";
+    let mut b = engine(&slow("net", subscribing("127.0.0.1", port, client))).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let slept = |engine: &Engine, thread| engine.sleeps(thread).unwrap().slept;
+    let before = (slept(&a, "out"), slept(&b, "net"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(slept(&a, "out") - before.0 < 10, "the publisher sleeps: {}", slept(&a, "out") - before.0);
+    assert!(slept(&b, "net") - before.1 < 10, "the subscriber sleeps: {}", slept(&b, "net") - before.1);
+    assert!(
+        subscriber(&mut b, |node| node.connected()),
+        "the handshake went on as its sockets woke the threads"
+    );
+    GO.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(b.with_node("tally", |node: &TallyNode| node.quotes.get()).unwrap(), 1000);
+    b.stop().unwrap();
+    a.stop().unwrap();
+}
+
 /// Handshakes that fail: the subscriber never counts a connection, receives nothing, and tries again; the publisher
 /// counts the refusals
 #[test]

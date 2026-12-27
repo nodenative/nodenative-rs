@@ -1,7 +1,7 @@
 //! The threads of an engine. See `doc/threads.md`.
 
+use std::cell::RefCell;
 use std::io;
-use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
@@ -44,6 +44,8 @@ pub struct Sleeps {
     pub woken: u64,
     /// It sleeps now
     pub asleep: bool,
+    /// The sockets in its poller, which its nodes watch: none on a thread that spins or yields
+    pub watched: usize,
 }
 
 /// A thread that sleeps, and the publishers that wake it. The thread says that it sleeps, then looks for work once
@@ -98,6 +100,7 @@ impl Sleeper {
         timeout: Option<Duration>,
         polls: bool,
         events: &mut Events,
+        readiness: &Readiness,
         look: impl FnOnce() -> bool,
     ) -> bool {
         debug_assert_eq!(thread::current().id(), self.thread.id());
@@ -113,7 +116,7 @@ impl Sleeper {
                 Some(poller) => {
                     // An error: interrupted, or the poller is broken; the thread looks for work, and sleeps again
                     let _ = poller.wait(events, timeout);
-                    events.clear(); // the pollers of the nodes find what is ready
+                    readiness.mark(events);
                 }
                 None => match timeout {
                     Some(timeout) => thread::park_timeout(timeout),
@@ -165,6 +168,7 @@ impl Sleeper {
             slept: self.slept.load(Ordering::Relaxed),
             woken: self.woken.load(Ordering::Relaxed),
             asleep: self.sleeping.load(Ordering::Relaxed) != Self::AWAKE,
+            watched: self.watched.load(Ordering::Relaxed),
         }
     }
 }
@@ -206,13 +210,54 @@ pub enum Interest {
 }
 
 impl Interest {
-    fn event(self) -> Event {
-        // The key says nothing: the thread runs all its pollers after a wake
+    /// For the socket of `key` in the [`Readiness`] of the thread
+    fn event(self, key: usize) -> Event {
         match self {
-            Interest::Read => Event::readable(0),
-            Interest::Write => Event::writable(0),
-            Interest::ReadWrite => Event::all(0),
+            Interest::Read => Event::readable(key),
+            Interest::Write => Event::writable(key),
+            Interest::ReadWrite => Event::all(key),
         }
+    }
+}
+
+/// The watched sockets of a thread, by their key in its poller: whether the poller reported each since the node last
+/// asked ([`Watched::ready`]). On the thread: its sleeps mark them.
+#[derive(Default)]
+pub(crate) struct Readiness(RefCell<Vec<Option<bool>>>);
+
+impl Readiness {
+    /// The key of a new socket
+    fn add(&self) -> usize {
+        let mut sockets = self.0.borrow_mut();
+        match sockets.iter().position(Option::is_none) {
+            Some(key) => {
+                sockets[key] = Some(false);
+                key
+            }
+            None => {
+                sockets.push(Some(false));
+                sockets.len() - 1
+            }
+        }
+    }
+
+    fn remove(&self, key: usize) {
+        self.0.borrow_mut()[key] = None;
+    }
+
+    /// After a wait of the poller: marks the sockets of `events`, and empties it
+    fn mark(&self, events: &mut Events) {
+        let mut sockets = self.0.borrow_mut();
+        for event in events.iter() {
+            if let Some(Some(ready)) = sockets.get_mut(event.key) {
+                *ready = true;
+            }
+        }
+        events.clear();
+    }
+
+    fn take(&self, key: usize) -> bool {
+        self.0.borrow_mut()[key].replace(false) == Some(true)
     }
 }
 
@@ -221,24 +266,43 @@ impl Interest {
 #[derive(Clone)]
 pub struct Watcher {
     sleeper: Arc<Sleeper>,
-    /// On the thread whose pollers it wakes
-    _thread: PhantomData<Rc<()>>,
+    /// Of the thread whose pollers it wakes: the watcher stays on it
+    readiness: Rc<Readiness>,
+    /// The thread's `wait` is `sleep`: only then are the sockets put in its poller
+    sleeps: bool,
 }
 
 impl Watcher {
-    pub(crate) fn new(sleeper: Arc<Sleeper>) -> Self {
-        Self { sleeper, _thread: PhantomData }
+    pub(crate) fn new(sleeper: Arc<Sleeper>, readiness: Rc<Readiness>, sleeps: bool) -> Self {
+        Self { sleeper, readiness, sleeps }
     }
 
     /// Wakes the thread when `socket` is ready for `interest`, as long as the result lives: it owns the socket, and
     /// stops watching it when it is dropped, before it closes it. The socket is non-blocking: the pollers read it.
-    /// Errors: the system refused it, or the thread has no poller (its log says why).
+    ///
+    /// On a thread that spins or yields, the socket is not put in the poller: the thread never waits there, and the
+    /// system would mark the socket in it each time data comes, about 0.2 µs on macOS. Its `ready()` is then false.
+    ///
+    /// Errors: the system refused it, or the thread sleeps and has no poller (its log says why).
     pub fn watch<S: AsSource>(&self, socket: S, interest: Interest) -> io::Result<Watched<S>> {
+        if !self.sleeps {
+            let (sleeper, readiness) = (self.sleeper.clone(), self.readiness.clone());
+            return Ok(Watched { socket: Some(socket), sleeper, readiness, key: None });
+        }
         let poller = self.poller()?;
+        let key = self.readiness.add();
         // SAFETY: the Watched owns the socket, and deletes it from the poller before it drops it (Drop, into_inner)
-        unsafe { poller.add_with_mode(raw(&socket), interest.event(), PollMode::Level)? };
+        if let Err(e) = unsafe { poller.add_with_mode(raw(&socket), interest.event(key), PollMode::Level) } {
+            self.readiness.remove(key);
+            return Err(e);
+        }
         self.sleeper.watched.fetch_add(1, Ordering::Relaxed); // the thread sleeps in the poller from now on
-        Ok(Watched { socket: Some(socket), sleeper: self.sleeper.clone() })
+        Ok(Watched {
+            socket: Some(socket),
+            sleeper: self.sleeper.clone(),
+            readiness: self.readiness.clone(),
+            key: Some(key),
+        })
     }
 
     fn poller(&self) -> io::Result<&Poller> {
@@ -252,18 +316,30 @@ impl std::fmt::Debug for Watcher {
     }
 }
 
-/// A socket that wakes its thread when it is ready, from [`Watcher::watch`]: it derefs to the socket
+/// A socket that wakes its thread when it is ready, from [`Watcher::watch`]: it derefs to the socket. It stays on the
+/// thread.
 pub struct Watched<S: AsSource> {
     /// `None` once taken by `into_inner`
     socket: Option<S>,
     sleeper: Arc<Sleeper>,
+    readiness: Rc<Readiness>,
+    /// In the poller and `readiness`; `None` on a thread that doesn't sleep, whose poller doesn't have it
+    key: Option<usize>,
 }
 
 impl<S: AsSource> Watched<S> {
-    /// Wakes the thread for `interest` from now on
+    /// Wakes the thread for `interest` from now on. Nothing on a thread that doesn't sleep.
     pub fn set_interest(&self, interest: Interest) -> io::Result<()> {
+        let Some(key) = self.key else { return Ok(()) };
         let poller = self.sleeper.poller.as_ref().expect("watched: the thread has a poller");
-        poller.modify_with_mode(self.socket(), interest.event(), PollMode::Level)
+        poller.modify_with_mode(self.socket(), interest.event(key), PollMode::Level)
+    }
+
+    /// Whether the poller reported the socket ready since the last call: a node does now what it would do at its next
+    /// check, such as accepting a connection. Only when the thread slept: an awake thread doesn't ask the poller, so a
+    /// node still checks its sockets now and then. The poller reports a socket again while it stays ready.
+    pub fn ready(&self) -> bool {
+        self.key.is_some_and(|key| self.readiness.take(key))
     }
 
     /// Stops watching the socket, and returns it
@@ -277,11 +353,12 @@ impl<S: AsSource> Watched<S> {
     }
 
     fn unwatch(&self) {
-        if let (Some(socket), Ok(poller)) = (&self.socket, &self.sleeper.poller) {
+        if let (Some(socket), Some(key), Ok(poller)) = (&self.socket, self.key, &self.sleeper.poller) {
             if let Err(e) = poller.delete(socket) {
                 warn!("a watched socket: {e}");
             }
             self.sleeper.watched.fetch_sub(1, Ordering::Relaxed);
+            self.readiness.remove(key);
         }
     }
 }
@@ -433,7 +510,7 @@ impl Worker {
                 if let Some(cpu) = cpu {
                     cpu::pin_or_warn(&thread, cpu);
                 }
-                run(Local::new(shared, sleeper), &receiver, &known, wait, interval)
+                run(Local::new(shared, sleeper, wait == Wait::Sleep), &receiver, &known, wait, interval)
             })
             .map_err(|source| EngineError::Thread { thread: name.into(), source })?;
         let sleeper = sleeper.recv().expect("the thread sends it first");
@@ -487,6 +564,7 @@ fn run(local: Local, commands: &Receiver<Command>, ready: &AtomicBool, wait: Wai
     // Moved after the alarm, so dropped before it: its subscribers leave the rings, so nobody waits for this thread
     let mut local = local;
     let sleeper = local.sleeper.clone();
+    let readiness = local.readiness.clone();
     let mut events = events();
     let mut idle = Idle::new(wait);
     loop {
@@ -506,7 +584,7 @@ fn run(local: Local, commands: &Receiver<Command>, ready: &AtomicBool, wait: Wai
         } else if local.turn()
             || (idle.wait() && {
                 let timeout = local.sleep_timeout(interval);
-                sleeper.sleep(timeout, timeout.is_some(), &mut events, || local.turn())
+                sleeper.sleep(timeout, timeout.is_some(), &mut events, &readiness, || local.turn())
             })
         {
             idle.reset();
@@ -525,7 +603,7 @@ mod tests {
     fn mode_polling(sleeper: &Sleeper, polls: bool) -> u8 {
         let mut mode = None;
         let timeout = polls.then_some(Duration::from_micros(50));
-        sleeper.sleep(timeout, polls, &mut events(), || {
+        sleeper.sleep(timeout, polls, &mut events(), &Readiness::default(), || {
             mode = Some(sleeper.sleeping.load(Ordering::Relaxed));
             true
         });
@@ -541,7 +619,7 @@ mod tests {
     fn a_thread_sleeps_in_its_poller_while_it_watches() {
         let sleeper = Arc::new(Sleeper::current("test"));
         assert_eq!(mode(&sleeper), Sleeper::PARKED);
-        let watcher = Watcher::new(sleeper.clone());
+        let watcher = Watcher::new(sleeper.clone(), Rc::default(), true);
         let socket = || UdpSocket::bind("127.0.0.1:0").unwrap();
         let (first, second) =
             (watcher.watch(socket(), Interest::Read).unwrap(), watcher.watch(socket(), Interest::Read));

@@ -14,6 +14,9 @@ use nodenative::{Engine, Interest, Node, NodeContext, NodeResult, Registry, Thre
 static RECEIVED: AtomicU64 = AtomicU64::new(0);
 /// Work that another thread gives the node: up to this
 static ASKED: AtomicU64 = AtomicU64::new(0);
+/// The times the poller reported the socket ready, and the one that gets nothing
+static READY: AtomicU64 = AtomicU64::new(0);
+static SILENT_READY: AtomicU64 = AtomicU64::new(0);
 /// The port of the socket of the node, and its waker
 static PORT: Mutex<Option<u16>> = Mutex::new(None);
 static WAKER: Mutex<Option<ThreadWaker>> = Mutex::new(None);
@@ -23,6 +26,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// Watches a UDP socket and counts its datagrams; counts the work that ASKED gives it, which its waker announces
 struct ReaderNode {
     watcher: Watcher,
+    /// Watched first, so that the poller's key of `socket` isn't the first one
+    silent: Watched<UdpSocket>,
     socket: RefCell<Watched<UdpSocket>>,
     done: RefCell<u64>,
     /// A socket that it watched, then took back
@@ -36,14 +41,22 @@ impl Node for ReaderNode {
         *PORT.lock().unwrap() = Some(socket.local_addr()?.port());
         *WAKER.lock().unwrap() = Some(ctx.waker());
         let watcher = ctx.watcher();
+        let silent = watcher.watch(UdpSocket::bind("127.0.0.1:0")?, Interest::Read)?;
         let socket = watcher.watch(socket, Interest::Read)?;
         ctx.poll(Self::poll);
-        Ok(Self { watcher, socket: RefCell::new(socket), done: RefCell::new(0), spare: RefCell::new(None) })
+        let (done, spare) = (RefCell::new(0), RefCell::new(None));
+        Ok(Self { watcher, silent, socket: RefCell::new(socket), done, spare })
     }
 }
 
 impl ReaderNode {
     fn poll(&self) -> bool {
+        if self.socket.borrow().ready() {
+            READY.fetch_add(1, Ordering::Release);
+        }
+        if self.silent.ready() {
+            SILENT_READY.fetch_add(1, Ordering::Release);
+        }
         let mut any = false;
         let mut buffer = [0; 16];
         while self.socket.borrow().recv(&mut buffer).is_ok() {
@@ -73,6 +86,8 @@ fn configured(config: &str) -> Result<Engine, String> {
 fn engine(config: &str) -> Engine {
     RECEIVED.store(0, Ordering::Relaxed);
     ASKED.store(0, Ordering::Relaxed);
+    READY.store(0, Ordering::Relaxed);
+    SILENT_READY.store(0, Ordering::Relaxed);
     let mut engine = configured(config).unwrap();
     engine.start().unwrap();
     engine
@@ -85,7 +100,7 @@ nodes: [{ type: Reader, name: reader, thread: io }]
 ";
 
 /// Waits until `done`, 5 s at most: less than the interval of the thread
-fn until(what: &str, done: impl Fn() -> bool) {
+fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -105,7 +120,50 @@ fn a_watched_socket_wakes_the_thread() {
         until("the datagram wakes the thread", || RECEIVED.load(Ordering::Acquire) == sent);
     }
     assert_eq!(engine.sleeps("io").unwrap().woken, 0, "the socket woke it, not a publisher");
+    assert_eq!(engine.sleeps("io").unwrap().watched, 2, "both sockets of the node are in the poller");
     engine.stop().unwrap();
+}
+
+/// A thread that spins or yields never waits in its poller: the sockets aren't put in it, where the system would mark
+/// them each time data comes. The node reads them all the same; they are never ready, and their interest changes
+/// nothing.
+#[test]
+fn a_thread_that_does_not_sleep_watches_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for (thread, wait) in [("io", "spin"), ("io", "yield"), ("engine", "spin")] {
+        let threads = format!("threads: [{{ name: {thread}, wait: {wait} }}]");
+        let mut engine =
+            engine(&format!("{threads}\nnodes: [{{ type: Reader, name: reader, thread: {thread} }}]\n"));
+        assert_eq!(engine.sleeps(thread).unwrap().watched, 0, "{thread} {wait}");
+        let interest = |node: &ReaderNode| node.socket.borrow().set_interest(Interest::ReadWrite).unwrap();
+        engine.with_node("reader", interest).unwrap();
+        let port = PORT.lock().unwrap().expect("the node bound it");
+        sender.send_to(b"tick", ("127.0.0.1", port)).unwrap();
+        until("the node reads it", || {
+            engine.poll(); // the nodes of the engine's own thread poll in this loop
+            RECEIVED.load(Ordering::Acquire) == 1
+        });
+        assert_eq!(READY.load(Ordering::Acquire), 0, "{thread} {wait}");
+        engine.stop().unwrap();
+    }
+}
+
+/// A socket that woke the thread says so once: the node knows which of its sockets to serve now
+#[test]
+fn a_socket_that_woke_the_thread_is_ready() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut engine = engine(SLOW);
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = PORT.lock().unwrap().expect("the node bound it");
+    for sent in 1..=3 {
+        until("the thread sleeps", || engine.sleeps("io").unwrap().asleep);
+        sender.send_to(b"tick", ("127.0.0.1", port)).unwrap();
+        until("the datagram wakes the thread", || RECEIVED.load(Ordering::Acquire) == sent);
+    }
+    engine.stop().unwrap();
+    assert_eq!(READY.load(Ordering::Acquire), 3, "once for each datagram, which the node read at once");
+    assert_eq!(SILENT_READY.load(Ordering::Acquire), 0, "the other socket got nothing");
 }
 
 /// A command of the engine wakes a thread that sleeps in its poller, as the latency monitor does: it doesn't wait for
@@ -191,6 +249,7 @@ fn a_socket_given_back_wakes_the_thread_no_more() {
         port
     };
     let port = engine.with_node("reader", take_back).unwrap();
+    assert_eq!(engine.sleeps("io").unwrap().watched, 2, "the one given back left the poller");
     until("the thread sleeps", || engine.sleeps("io").unwrap().asleep);
     let before = engine.sleeps("io").unwrap().slept;
     UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"tick", ("127.0.0.1", port)).unwrap();

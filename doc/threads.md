@@ -224,20 +224,23 @@ I/O completion port on Windows (the `polling` crate). The sockets wake it, and i
 parked thread: on macOS a sleep of 50 µs took 65 µs there, 78 µs parked. Otherwise it parks: a publisher wakes it about
 a microsecond sooner ([benchmarks](benchmarks.md#a-thread-that-watches-its-sockets)). A thread whose poller the system
 refused always parks, and its nodes can't watch sockets: it logs `thread io can't wait for sockets, it parks: a poller:
-...`.
+...`. A thread that spins or yields keeps the sockets of its nodes out of its poller, as C++ with `io: busy`: it never
+waits there ([nodes](nodes.md#pollers)).
 
 The publisher of a ring wakes the threads that read it and sleep when idle, after each message, as in C++: a fence,
 then a load of a flag of each such thread, and a call to the system only for a thread that sleeps. The thread sets its
 flag, then looks for work once more before it sleeps: either it sees the message, or the publisher sees the flag. The
 readers that spin or yield cost the publishers nothing more. An application that calls `engine.poll()` in its own loop
-never sleeps in the engine: `wait: spin` or `yield` for `engine` saves the fence to the publishers of its rings.
+never sleeps in the engine: `wait: spin` or `yield` for `engine` saves the fence to the publishers of its rings, and
+keeps its sockets out of the poller.
 
 The wake takes about 4 µs on macOS, as in C++. After 3 ms without work, the core itself sleeps, and a message takes
 about 37 µs to reach the thread, in both languages. One that comes in the millisecond after the last work costs no
 wake. A thread that sleeps uses 0.1% of a core: until 2026-12-25 it woke every 50 µs to look, 5% of a core
 ([benchmarks](benchmarks.md#a-thread-that-sleeps)).
 
-`engine.sleeps(thread)` says how often a thread slept, how often a publisher woke it, and whether it sleeps now.
+`engine.sleeps(thread)` says how often a thread slept, how often a publisher woke it, whether it sleeps now, and how
+many sockets are in its poller.
 
 A thread without rings and without pollers waits for the engine to send it something.
 
@@ -283,10 +286,10 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | Its log: `...; subscribers strategy, risk` | `...; from io; to r; rings of 512 keys` | The threads, as for the other Disruptor nodes |
 | `threads: [{ name, io, cpu, interval }]`, a libuv loop for each thread | `threads: [{ name, wait, cpu }]` | There is no event loop yet |
 | `io: libuv` sleeps as soon as it has nothing to do, or after `spin` | `wait: sleep` sleeps after a millisecond without work | No `spin` option yet |
-| `EngineThread::wakeups()` | `Engine::sleeps(thread)`: the sleeps, the wakes, and whether it sleeps now | For tests and monitoring |
+| `EngineThread::wakeups()` | `Engine::sleeps(thread)`: the sleeps, the wakes, whether it sleeps now, the sockets in its poller | For tests and monitoring |
 | `watch(fd, readable, writable)`, `unwatch(fd)`; a socket closed while watched is a bug | `ctx.watcher().watch(socket, Interest::Read)` gives a `Watched<S>` that owns the socket and stops watching it when dropped | Wrong use doesn't compile |
 | `EngineThread::wake()` | `ctx.waker()`, a `ThreadWaker` for other threads | A node doesn't see its thread |
-| `interval` (1ms by default, 1ms at least): periodic pollers | `interval` (50 µs by default): every poller | The nodes of this version don't watch their sockets yet |
+| `interval` (1ms by default, 1ms at least): periodic pollers | `interval` (50 µs by default): every poller | The UDP nodes don't watch their sockets yet |
 | `cpu` for the threads of the nodes | Also for `engine`, the engine's own thread | Its nodes may spin too |
 
 Not there yet: Disruptor and ConflatedDisruptor nodes in shared memory (`shm: true` is a configuration error).

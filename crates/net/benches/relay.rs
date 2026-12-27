@@ -2,12 +2,14 @@
 //! then a TcpPublisher), a relay receives it and sends it back (a TcpSubscriber, then a TcpPublisher), and another Rust
 //! engine receives it (a TcpSubscriber, then a node), which lets the first send the next one. One message is on the way
 //! at a time. The relay is a Rust engine, or the C++ sample engine with the same config when `NODENATIVE_CPP_ENGINE`
-//! names it: they run in turns. Every thread spins (`wait: spin`, `io: busy`).
+//! names it: they run in turns. Every thread spins (`wait: spin`, `io: busy`), but in the case `sleep`.
 //!
 //! The cases: `plain`, symbol IDs as they are; `symbols`, every node with `symbols: main`: each subscriber finds the
 //! symbol of the message in its own table; `tls`, every connection with TLS (a server certificate, checked by the
 //! subscriber); `udp`, a UdpPublisher and a UdpSubscriber instead, each to the next; `quic`, the same with QUIC, each
-//! subscriber connected to the publisher before it. `CASE=symbols` runs one.
+//! subscriber connected to the publisher before it; `sleep`, as `plain`, but every thread sleeps when it has nothing
+//! to do (`wait: sleep, interval: 1ms`, `io: libuv`), and the sender waits 3 ms after a message came back: the
+//! sockets wake the threads. `CASE=symbols` runs one.
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-net --bench relay
@@ -40,6 +42,10 @@ struct StatusMsg {
 const WARMUP: u32 = 2000;
 const TRIPS: u32 = 20_000;
 const ROUNDS: usize = 5;
+/// The case `sleep`: a message 3 ms after the last came back, fewer of them
+const PAUSE: Duration = Duration::from_millis(3);
+const SLEEP_WARMUP: u32 = 100;
+const SLEEP_TRIPS: u32 = 1000;
 
 /// What the sender and the receiver share, across their engines
 struct Shared {
@@ -48,8 +54,13 @@ struct Shared {
     go: AtomicBool,
     /// The number of the last message that came back
     back: AtomicU32,
-    /// When the last one left, in ns since `epoch`
+    /// When the last one left, and when the last one came back, in ns since `epoch`
     sent_at: AtomicU64,
+    back_at: AtomicU64,
+    /// The sender waits this long after a message came back, in ns
+    pause: AtomicU64,
+    /// The warmup and the round trips of this round
+    total: AtomicU32,
     /// Round trips in ns, by number, written by the receiver
     trips: Vec<AtomicU64>,
 }
@@ -68,7 +79,7 @@ struct Params {
     symbols: bool,
 }
 
-/// Sends message n + 1 when message n came back, until WARMUP + TRIPS
+/// Sends message n + 1 when message n came back, and the pause passed, until the total of the round
 struct SenderNode {
     symbol: SymbolId,
     sent: Cell<u32>,
@@ -95,14 +106,18 @@ impl SenderNode {
         let shared = shared();
         let sent = self.sent.get();
         if !shared.go.load(Ordering::Acquire)
-            || sent == WARMUP + TRIPS
+            || sent == shared.total.load(Ordering::Relaxed)
             || shared.back.load(Ordering::Acquire) != sent
         {
             return false;
         }
+        let now = shared.epoch.elapsed().as_nanos() as u64;
+        if now - shared.back_at.load(Ordering::Relaxed) < shared.pause.load(Ordering::Relaxed) {
+            return false;
+        }
         let up = sent + 1;
         self.sent.set(up);
-        shared.sent_at.store(shared.epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        shared.sent_at.store(now, Ordering::Relaxed);
         self.publisher.publish(self.symbol, &StatusMsg { up, _pad0: 0 }).unwrap();
         true
     }
@@ -128,6 +143,7 @@ impl ReceiverNode {
         let now = shared.epoch.elapsed().as_nanos() as u64;
         let trip = now - shared.sent_at.load(Ordering::Relaxed);
         shared.trips[status.up as usize - 1].store(trip, Ordering::Relaxed);
+        shared.back_at.store(now, Ordering::Relaxed);
         shared.back.store(status.up, Ordering::Release);
     }
 }
@@ -178,12 +194,17 @@ fn case_of(case: &str) -> Case {
     }
 }
 
+/// What a Rust thread does when it has nothing to do: `sleep`, with an interval of 1 ms as C++, in the case `sleep`
+fn wait_of(case: &str) -> &'static str {
+    if case == "sleep" { "wait: sleep, interval: 1ms" } else { "wait: spin" }
+}
+
 /// The config of a relay, for both languages: its subscriber `input` and its publisher `output`
-fn relay_config(table: &str, rust: bool, input: &str, output: &str) -> String {
-    let threads = if rust {
-        "[{ name: net, wait: spin }, { name: out, wait: spin }]"
-    } else {
-        "[{ name: net, io: busy }, { name: out, io: busy }]"
+fn relay_config(table: &str, rust: bool, wait: &str, input: &str, output: &str) -> String {
+    let threads = match (rust, wait.contains("sleep")) {
+        (true, _) => format!("[{{ name: net, {wait} }}, {{ name: out, {wait} }}]"),
+        (false, true) => "[{ name: net, io: libuv }, { name: out, io: libuv }]".into(),
+        (false, false) => "[{ name: net, io: busy }, { name: out, io: busy }]".into(),
     };
     format!(
         "
@@ -197,11 +218,11 @@ nodes:
 }
 
 /// The sender's engine, with its publisher `output`
-fn sender(table: &str, output: &str, symbols: bool) -> Engine {
+fn sender(table: &str, wait: &str, output: &str, symbols: bool) -> Engine {
     engine(&format!(
         "
 {table}
-threads: [{{ name: ping, wait: spin }}, {{ name: out, wait: spin }}]
+threads: [{{ name: ping, {wait} }}, {{ name: out, {wait} }}]
 nodes:
   - {{ type: Sender, name: sender, thread: ping, params: {{ symbols: {symbols} }} }}
   - {{ name: out, thread: out, {output} }}
@@ -210,11 +231,11 @@ nodes:
 }
 
 /// The receiver's engine, with its subscriber `input`
-fn receiver(table: &str, input: &str, symbols: bool) -> Engine {
+fn receiver(table: &str, wait: &str, input: &str, symbols: bool) -> Engine {
     engine(&format!(
         "
 {table}
-threads: [{{ name: back, wait: spin }}]
+threads: [{{ name: back, {wait} }}]
 nodes:
   - {{ name: in, thread: back, {input} }}
   - {{ type: Receiver, name: receiver, thread: back, params: {{ symbols: {symbols} }} }}
@@ -274,18 +295,27 @@ fn wait_for(what: &str, relay: &Relay, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// One round: WARMUP + TRIPS round trips through a new relay. Returns the trips after the warmup, sorted, in ns.
+/// One round: the warmup and the round trips through a new relay. Returns the trips after the warmup, sorted, in ns.
 fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     let shared = shared();
+    let (warmup, trips, pause) = match case {
+        "sleep" => (SLEEP_WARMUP, SLEEP_TRIPS, PAUSE),
+        _ => (WARMUP, TRIPS, Duration::ZERO),
+    };
     shared.back.store(0, Ordering::Release);
+    shared.back_at.store(0, Ordering::Relaxed);
+    shared.pause.store(pause.as_nanos() as u64, Ordering::Relaxed);
+    shared.total.store(warmup + trips, Ordering::Relaxed);
     shared.go.store(false, Ordering::Release);
     let Case { table, publisher, subscriber } = case_of(case);
     let symbols = case == "symbols";
+    let wait = wait_of(case);
     let ping = "messages: { Ping: sample.Status }";
     let (mut sender, relay, mut receiver) = if case == "udp" {
         // Each subscriber before the publisher that sends to it: UDP doesn't wait
         let mut receiver = receiver(
             table,
+            wait,
             &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:0', {ping} }}"),
             symbols,
         );
@@ -294,6 +324,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let config = relay_config(
             table,
             cpp.is_none(),
+            wait,
             &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{relay_in}', {ping} }}"),
             &format!("type: UdpPublisher, params: {{ address: '127.0.0.1:{back}', messages: [Ping] }}"),
         );
@@ -306,7 +337,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         }
         let output =
             format!("type: UdpPublisher, params: {{ address: '127.0.0.1:{relay_in}', messages: [Ping] }}");
-        (sender(table, &output, symbols), relay, receiver)
+        (sender(table, wait, &output, symbols), relay, receiver)
     } else if case == "quic" {
         // Each subscriber connects to the publisher before it: the sender's, then the relay's
         let certs = common::certificates().display().to_string();
@@ -314,12 +345,13 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let client = format!("quic: {{ ca: '{certs}/ca.pem' }}, reconnect: 10ms");
         let output =
             format!("type: UdpPublisher, params: {{ address: '127.0.0.1:0', messages: [Ping], {server} }}");
-        let mut sender = sender(table, &output, symbols);
+        let mut sender = sender(table, wait, &output, symbols);
         let from = sender.with_node("out", |node: &UdpPublisher| node.port()).unwrap();
         let listen = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let config = relay_config(
             table,
             cpp.is_none(),
+            wait,
             &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{from}', {ping}, {client} }}"),
             &format!(
                 "type: UdpPublisher, params: {{ address: '127.0.0.1:{listen}', messages: [Ping], {server} }}"
@@ -328,6 +360,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let relay = start_relay(cpp, &config);
         let mut receiver = receiver(
             table,
+            wait,
             &format!("type: UdpSubscriber, params: {{ address: '127.0.0.1:{listen}', {ping}, {client} }}"),
             symbols,
         );
@@ -341,12 +374,13 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     } else {
         let output =
             format!("type: TcpPublisher, params: {{ listen: '127.0.0.1:0', messages: [Ping]{publisher} }}");
-        let mut sender = sender(table, &output, symbols);
+        let mut sender = sender(table, wait, &output, symbols);
         let from = sender.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
         let listen = free_port();
         let config = relay_config(
             table,
             cpp.is_none(),
+            wait,
             &format!(
                 "type: TcpSubscriber, params: {{ connect: '127.0.0.1:{from}', reconnect: 10ms, {ping}{subscriber} }}"
             ),
@@ -357,6 +391,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let relay = start_relay(cpp, &config);
         let mut receiver = receiver(
             table,
+            wait,
             &format!(
                 "type: TcpSubscriber, params: {{ connect: '127.0.0.1:{listen}', reconnect: 10ms, {ping}{subscriber} }}"
             ),
@@ -372,12 +407,14 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     };
     // The sender starts when the receiver is there: the first message waits for nobody
     shared.go.store(true, Ordering::Release);
-    wait_for("the round trips", &relay, || shared.back.load(Ordering::Acquire) == WARMUP + TRIPS);
+    wait_for("the round trips", &relay, || shared.back.load(Ordering::Acquire) == warmup + trips);
     receiver.stop().unwrap();
     sender.stop().unwrap();
     drop(relay);
-    let mut trips: Vec<u64> =
-        shared.trips[WARMUP as usize..].iter().map(|trip| trip.load(Ordering::Relaxed)).collect();
+    let mut trips: Vec<u64> = shared.trips[warmup as usize..(warmup + trips) as usize]
+        .iter()
+        .map(|trip| trip.load(Ordering::Relaxed))
+        .collect();
     trips.sort_unstable();
     trips
 }
@@ -390,6 +427,9 @@ fn main() {
         go: AtomicBool::new(false),
         back: AtomicU32::new(0),
         sent_at: AtomicU64::new(0),
+        back_at: AtomicU64::new(0),
+        pause: AtomicU64::new(0),
+        total: AtomicU32::new(0),
         trips,
     };
     let _ = SHARED.set(Arc::new(shared));
@@ -398,7 +438,7 @@ fn main() {
         None => vec![("rust", None)],
     };
     let only = std::env::var("CASE").ok();
-    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp", "quic"]
+    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp", "quic", "sleep"]
         .into_iter()
         .filter(|case| only.as_deref().is_none_or(|only| only == *case))
         .collect();

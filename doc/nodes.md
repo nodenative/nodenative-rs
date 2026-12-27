@@ -128,13 +128,20 @@ sooner for the sockets that its nodes watch, and for their wakers.
 let watcher = ctx.watcher();                                   // on the thread of the node
 let socket = watcher.watch(socket, Interest::Read)?;          // a Watched<UdpSocket>, non-blocking
 socket.set_interest(Interest::ReadWrite)?;                    // while there is something to send
+if socket.ready() { /* ... */ }                                // the poller reported it since the last call
 let waker = ctx.waker();                                       // Send: for another thread
 waker.wake();                                                  // after it gave the node work
 ```
 
 A `Watched` owns its socket and derefs to it; dropped, or given back by `into_inner()`, the socket is no longer
 watched. Watch for `Write` only while there is something to send: a connected socket can send most of the time, and
-wakes the thread each time.
+wakes the thread each time. `ready()` says whether the poller reported the socket since the last call: a node with many
+sockets, such as the TcpPublisher with its listener and its subscribers, looks at the others only when one is ready.
+
+Only a thread whose `wait` is `sleep` puts the sockets in its poller. A thread that spins or yields never waits there,
+and the system would mark a socket in it each time data comes: a round trip through a relay took 0.4 µs more on macOS
+([benchmarks](benchmarks.md#tcp-nodes-that-watch-their-sockets)). There, `ready()` is false and `set_interest` does
+nothing; `engine.sleeps(thread).watched` counts the sockets in the poller.
 
 ## Rings of nodes
 

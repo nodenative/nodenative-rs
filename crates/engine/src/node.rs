@@ -525,7 +525,7 @@ impl<N: Node> NodeContext<'_, N> {
     /// Watches sockets for the pollers of the node: when the thread sleeps, a socket that is ready wakes it, and its
     /// pollers run. The watcher stays on the thread of the node.
     pub fn watcher(&self) -> Watcher {
-        Watcher::new(self.local.sleeper.clone())
+        Watcher::new(self.local.sleeper.clone(), self.local.readiness.clone(), self.local.sleeps)
     }
 
     /// Wakes the thread of the node from any thread: its pollers run soon. For work that another thread gives the

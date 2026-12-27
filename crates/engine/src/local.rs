@@ -26,7 +26,7 @@ use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
-use crate::thread::{Readers, Sleeper};
+use crate::thread::{Readers, Readiness, Sleeper};
 
 /// What all threads of an engine see
 pub(crate) struct Shared {
@@ -321,11 +321,15 @@ pub(crate) struct Local {
     pub publishing: bool,
     /// Of this thread: the publishers of the rings it reads wake it
     pub sleeper: Arc<Sleeper>,
+    /// The sockets that the nodes of this thread watch: which the poller reported
+    pub readiness: Rc<Readiness>,
+    /// Its `wait` is `sleep`: the sockets that its nodes watch go into its poller
+    pub sleeps: bool,
 }
 
 impl Local {
-    /// On its thread, whose sleeper is `sleeper`
-    pub(crate) fn new(shared: Arc<Shared>, sleeper: Arc<Sleeper>) -> Self {
+    /// On its thread, whose sleeper is `sleeper`; `sleeps`: its `wait` is `sleep`
+    pub(crate) fn new(shared: Arc<Shared>, sleeper: Arc<Sleeper>, sleeps: bool) -> Self {
         Self {
             shared,
             messages: BTreeMap::new(),
@@ -338,6 +342,8 @@ impl Local {
             receiving: false,
             publishing: false,
             sleeper,
+            readiness: Rc::default(),
+            sleeps,
         }
     }
 

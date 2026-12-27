@@ -16,7 +16,7 @@ here:
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
   [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts),
   [heartbeat after a loss](#udp-heartbeat-after-a-loss), [QUIC](#udp-over-quic) and its [recovery](#quic-recovery) of
-  UDP
+  UDP; through [threads that sleep](#tcp-nodes-that-watch-their-sockets)
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -1100,6 +1100,41 @@ rounds.
 in the default build (-179 to +463) and 18 ns slower aligned (-404 to +190). The round trip over QUIC is 0.4 µs slower
 (-3.2 to +2.1), over UDP 0.05 µs (-2.1 to +1.1). The code added to each message is nanoseconds, against round trips
 that move by 3 µs from one round to the next.
+
+### TCP nodes that watch their sockets
+
+Since 2026-12-27 the TcpPublisher and the TcpSubscriber watch their sockets ([network](network.md#threads)): a thread
+that sleeps wakes when one is ready, not at its next `interval`. The relay bench got the case `sleep`: as `plain`, but
+every thread sleeps when it has nothing to do (`wait: sleep, interval: 1ms`, the C++ relay `io: libuv`), and the
+sender waits 3 ms after a message came back; 100 round trips of warmup, then 1000. Before (`dd1eeee`) and after,
+aligned builds (`-align-all-functions=6`), in turns, the order swapped each round, 7 rounds, 2026-12-27 18:38 to 18:53,
+load 2.9 to 3.8 at the start of the rounds: indicative. C++ is nodenative `da435d7`. Medians of the rounds:
+[2026-12-27-i9-9980HK-net-watch-ab-2.tsv](../bench/results/2026-12-27-i9-9980HK-net-watch-ab-2.tsv).
+
+| Case | Before | After | Rounds slower after |
+|---|---:|---:|---:|
+| relay `sleep`, the Rust relay, µs p50 / p99 | 2048 / 2670 | 189 / 250 | 0 of 7 |
+| relay `sleep`, the C++ relay, µs p50 / p99 | 851 / 1439 | 190 / 270 | 0 of 7 |
+| relay `plain`, every thread spins, µs p50 | 21.1 | 21.0 | 3 of 7 |
+| relay `tls`, every thread spins, µs p50 | 25.0 | 25.1 | 4 of 7 |
+| send `tcp`, ns p50 | 3320 | 3378 | 3 of 7 |
+| send `tcp-burst`, ns a message | 42.7 | 41.8 | 3 of 7 |
+
+- **Through threads that sleep, a round trip takes 189 µs instead of 2 ms, as through the C++ relay.** Before, the data
+  of a socket waited for the next interval of its thread, up to 1 ms at each of the two hops. Most of the 189 µs is the
+  four threads that the message wakes after 3 ms without work: about 37 µs each through a ring
+  ([a thread that sleeps](#a-thread-that-sleeps)), and 57 µs each through a socket
+  ([a thread that watches its sockets](#a-thread-that-watches-its-sockets)), 188 µs in all. With the C++ relay, the
+  round trip went from 851 to 190 µs: it waited for its sockets already, the Rust sender and receiver didn't.
+- **A thread that spins or yields keeps its sockets out of its poller, as C++ with `io: busy`.** The first version put
+  them in every thread's poller, and the round trips through threads that spin took 0.4 µs more (7 of 9 rounds), 0.5 µs
+  with TLS (9 of 9). A probe that called `watch()` only on busy steps was no better
+  ([results](../bench/results/2026-12-27-i9-9980HK-net-watch-idle-probe.tsv)); one that put no socket in the poller
+  was as fast as before ([results](../bench/results/2026-12-27-i9-9980HK-net-watch-registered-probe.tsv)). The system
+  marks a socket of a kqueue each time data comes, even when nobody waits there.
+- **`tcp-burst` moves by 8 ns from one run to the next.** The first run found it slower in 5 of 5 rounds, 46.0 against
+  41.4 ns ([results](../bench/results/2026-12-27-i9-9980HK-net-watch-ab.tsv)), with no interest changed in it (a
+  probe counted none); the next runs found it slower in 3 of 6, then 3 of 7.
 
 ## URI templates
 

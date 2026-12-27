@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use nodenative_config::duration;
 use nodenative_core::latency::{LatencyRecorder, format_nanos};
 use nodenative_core::{MsgSymbols, SymbolId, SymbolStore};
-use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
+use nodenative_engine::{Interest, Node, NodeContext, NodeResult, NodeRing, Watched, Watcher};
 use rustls::{ServerConfig, ServerConnection};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -100,6 +100,8 @@ fn five_seconds() -> Duration {
 /// last, so that the other subscribers never wait for a whole snapshot. `snapshots()` counts those sent.
 pub struct TcpPublisher {
     name: String,
+    /// Of its thread: the listener and the subscribers wake it
+    watcher: Watcher,
     address: SocketAddr,
     symbols: Option<Arc<SymbolStore>>,
     /// With `symbols`, until the start: the tables of the symbols, and of those their `SymbolIdOf` fields name
@@ -128,7 +130,7 @@ struct Running {
     feed: Feed,
     /// With `conflate` or `snapshot`
     latest: Option<Latest>,
-    listener: TcpListener,
+    listener: Watched<TcpListener>,
     clients: Vec<Client>,
     session: u64,
     last_send: Instant,
@@ -137,7 +139,9 @@ struct Running {
 
 /// A subscriber, and the frames that wait for it
 struct Client {
-    stream: TcpStream,
+    stream: Watched<TcpStream>,
+    /// What the socket wakes the thread for
+    interest: Interest,
     peer: SocketAddr,
     frames: Stream,
     /// Bytes of `frames.out` sent
@@ -194,6 +198,7 @@ impl Node for TcpPublisher {
         ctx.poll_input(Self::step);
         Ok(Self {
             name: info.name.clone(),
+            watcher: ctx.watcher(),
             address,
             symbols,
             tables: RefCell::new(tables),
@@ -222,6 +227,10 @@ impl Node for TcpPublisher {
             TcpListener::bind(self.address).map_err(|e| format!("can't listen on {}: {e}", self.address))?;
         listener.set_nonblocking(true)?;
         self.port.set(listener.local_addr()?.port());
+        let listener = self
+            .watcher
+            .watch(listener, Interest::Read)
+            .map_err(|e| format!("can't watch the listener on {}: {e}", self.address))?;
         let now = Instant::now();
         *self.running.borrow_mut() = Some(Running {
             latest: self.keep_latest.then(|| Latest::new(feed.messages.len())),
@@ -354,7 +363,8 @@ impl TcpPublisher {
 
     /// One turn of its thread: the messages of the ring into the buffers of the subscribers, the buffers into the
     /// sockets. Then the clock: every millisecond the new and closed connections, and a heartbeat when nothing was sent
-    /// for `heartbeat`. What they add goes at the next step, which comes at once: the step is busy.
+    /// for `heartbeat`; at once when nothing was sent and their sockets woke the thread. What they add goes at the next
+    /// step, which comes at once: the step is busy.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
@@ -377,7 +387,7 @@ impl TcpPublisher {
         if sent {
             running.last_send = now;
         }
-        if now >= running.next_check {
+        if now >= running.next_check || (!busy && Self::sockets_ready(running)) {
             running.next_check = now + CHECK;
             busy |= self.accept(running);
             busy |= self.receive(running);
@@ -394,6 +404,12 @@ impl TcpPublisher {
         busy
     }
 
+    /// Whether the poller reported the listener or a subscriber since they were last asked. Asks each, so that none
+    /// says so again.
+    fn sockets_ready(running: &Running) -> bool {
+        running.clients.iter().fold(running.listener.ready(), |any, client| client.stream.ready() | any)
+    }
+
     /// Writes what waits for each subscriber, as much as its socket takes; with `conflate`, starts or ends its
     /// conflation. Returns whether it sent or appended anything.
     fn flush(&self, running: &mut Running) -> bool {
@@ -408,7 +424,10 @@ impl TcpPublisher {
             {
                 sent |= self.send_snapshot(client, latest, feed);
             }
-            let error = match handshake.and_then(|()| client.write()) {
+            let error = match handshake
+                .and_then(|()| client.write())
+                .and_then(|count| client.watch().map(|()| count))
+            {
                 Ok(count) => {
                     sent |= count != 0;
                     if let (Some(latest), Some(after)) = (latest.as_ref(), self.conflate_after) {
@@ -501,6 +520,14 @@ impl TcpPublisher {
                 warn!("tcp publisher {}: subscriber {peer}: {e}", self.name);
                 continue;
             }
+            // It sends Snapshot frames, or closes
+            let stream = match self.watcher.watch(stream, Interest::Read) {
+                Ok(stream) => stream,
+                Err(e) => {
+                    warn!("tcp publisher {}: subscriber {peer}: can't watch its socket: {e}", self.name);
+                    continue;
+                }
+            };
             let tls = match self.tls.as_ref().map(|config| ServerConnection::new(config.clone())) {
                 None => None,
                 Some(Ok(connection)) => Some(Box::new(connection)),
@@ -516,6 +543,7 @@ impl TcpPublisher {
             );
             running.clients.push(Client {
                 stream,
+                interest: Interest::Read,
                 peer,
                 frames: Stream::new(running.feed.messages.len(), self.hello(running.session)),
                 sent: 0,
@@ -631,7 +659,7 @@ impl Client {
         let mut written = 0;
         let out = &mut self.frames.out;
         match &mut self.tls {
-            None => written = write_some(&mut self.stream, out, &mut self.sent)?,
+            None => written = write_some(&mut *self.stream, out, &mut self.sent)?,
             Some(tls) if tls.is_handshaking() => return Ok(0),
             Some(tls) => {
                 // A record at a time, once the previous ones are in the socket: rustls never holds more than one
@@ -651,6 +679,21 @@ impl Client {
             self.sent = 0;
         }
         Ok(written)
+    }
+
+    /// The socket wakes the thread when it can take what waits: the frames, or with TLS what TLS has to send (during
+    /// the handshake the frames wait for it, and the socket would wake the thread all the time)
+    fn watch(&mut self) -> std::io::Result<()> {
+        let sending = match &self.tls {
+            Some(tls) => tls.wants_write(),
+            None => self.sent < self.frames.out.len(),
+        };
+        let interest = if sending { Interest::ReadWrite } else { Interest::Read };
+        if interest != self.interest {
+            self.stream.set_interest(interest)?;
+            self.interest = interest;
+        }
+        Ok(())
     }
 
     /// With TLS, during the handshake: reads and writes what it needs
