@@ -463,17 +463,21 @@ LatencyMonitor logs or publishes them: see [Latency](latency.md).
 ## Threads
 
 The sockets are not blocking, and the node's thread reads and writes them in its loop: the publisher in
-`NodeContext::poll_input` (from `start_receive`, as the thread takes the messages of other threads), the subscriber in
-`NodeContext::poll`. New and closed connections are checked every millisecond, so the loop calls the system for the data
-only. A UdpSubscriber reads at most 64 datagrams in a turn, one call each, before the other nodes of its thread.
+`NodeContext::poll_input_due` (from `start_receive`, as the thread takes the messages of other threads), the subscriber
+in `NodeContext::poll_due`. New and closed connections are checked every millisecond, so the loop calls the system for
+the data only. A UdpSubscriber reads at most 64 datagrams in a turn, one call each, before the other nodes of its
+thread.
 
 The `wait` of the thread (`spin`, `yield`, `sleep`) applies. The nodes watch their sockets
 ([threads](threads.md#waiting)): those of TCP, of UDP and QUIC, and the connections of `recovery`. A sleeping thread
 wakes when one can be read, when one can be written and bytes wait for it, or when a subscriber connects: the
 publishers then check their connections at once. Through threads that sleep, a round trip through a TCP relay takes
-189 µs, 2 ms before ([benchmarks](benchmarks.md#tcp-nodes-that-watch-their-sockets)). The timers of the nodes don't
-wake a sleeping thread: the heartbeats, the announcements and the timers of QUIC go at its `interval`, 50 µs by
-default.
+189 µs, 2 ms before ([benchmarks](benchmarks.md#tcp-nodes-that-watch-their-sockets)). The timers of the nodes wake it
+at their time ([nodes](nodes.md#pollers)): the heartbeats, the announcements and their parts, the end of `timeout`
+and of `handshakeTimeout`, the next attempt to connect or to recover, and the timers of QUIC. So an idle node doesn't
+wake its thread every `interval`: a publisher and a subscriber that are connected and send nothing wake their threads
+once a second, for the heartbeat (twice over QUIC), and take 2 to 3 ms of CPU a second, 120 to 140 ms before
+([benchmarks](benchmarks.md#timers-of-the-nodes)).
 
 ## Wire
 
@@ -504,7 +508,7 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | C++ | Rust | Why |
 |---|---|---|
 | Atomic counters, read on any thread | `engine.with_node("in", \|node: &TcpSubscriber\| node.gaps())` | The node stays on its thread |
-| `io: libuv`: the thread waits for its sockets; a timer of libuv for each QUIC connection | `wait: sleep`: the same for the sockets; the timers go at the `interval` of the thread | Timers of the nodes are next |
+| `io: libuv`: the thread waits for its sockets; a timer of libuv every 100 ms for the heartbeats and the timeouts, and one for each QUIC connection | `wait: sleep`: the same for the sockets; the thread wakes at the time of the next timer of its nodes | A heartbeat goes on time, not up to 100 ms late |
 | `connected()` from the TCP connection, without TLS | From the first frame, always | Messages published before the publisher accepts don't come |
 | OpenSSL | rustls | No C library to link and find; the same certificates, files and checks |
 | A self-signed certificate is its own `ca` | A certificate signed by the `ca` | webpki, the checker of rustls, refuses a self-signed leaf: make an authority, then the certificate |

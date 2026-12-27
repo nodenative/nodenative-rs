@@ -43,6 +43,10 @@ name = "relay"
 harness = false
 
 [[bench]]
+name = "idle"
+harness = false
+
+[[bench]]
 name = "announce"
 harness = false
 

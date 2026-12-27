@@ -29,8 +29,8 @@ pub enum Wait {
     /// Looks again, and after a while lets other threads run between two looks. Always uses a core.
     Yield,
     /// The same, and after a millisecond without work sleeps until a message comes: its publisher wakes the thread,
-    /// as do the sockets that its nodes watch. Nodes that poll are called every `interval` meanwhile (50 µs by
-    /// default). Uses little of a core.
+    /// as do the sockets that its nodes watch, and their timers. Nodes that poll without saying when they have work
+    /// are called every `interval` meanwhile (50 µs by default). Uses little of a core.
     #[default]
     Sleep,
 }
@@ -54,7 +54,7 @@ pub struct Sleeps {
 /// a thread that sleeps. As `EngineThread::wake()` in C++.
 ///
 /// While its nodes watch sockets or poll, the thread sleeps in its poller: the sockets wake it too, and it keeps the
-/// interval of the pollers more closely than a parked thread (on macOS a sleep of 50 µs took 67 µs there, 80 parked).
+/// times of the pollers more closely than a parked thread (on macOS a sleep of 50 µs took 67 µs there, 80 parked).
 /// Otherwise it parks: a publisher wakes it a microsecond sooner. Without a poller (the system refused it, which it
 /// logged), it parks, and its nodes can't watch sockets.
 pub(crate) struct Sleeper {
@@ -92,24 +92,24 @@ impl Sleeper {
         }
     }
 
-    /// On its thread: sleeps until a publisher wakes it, a watched socket is ready, or the timeout, unless `look`
-    /// finds work: then returns true. `polls`: the nodes poll, and `timeout` is their interval. `events` is the room
-    /// for the events of the sockets.
+    /// On its thread: sleeps until a publisher wakes it, a watched socket is ready, or the timeout that `look` gives,
+    /// unless `look` finds work: then returns true. `polls`: the nodes poll. `events` is the room for the events of the
+    /// sockets.
     pub(crate) fn sleep(
         &self,
-        timeout: Option<Duration>,
         polls: bool,
         events: &mut Events,
         readiness: &Readiness,
-        look: impl FnOnce() -> bool,
+        look: impl FnOnce() -> Look,
     ) -> bool {
         debug_assert_eq!(thread::current().id(), self.thread.id());
         // Only this thread watches sockets: they don't change until it wakes
         let poller = self.poller.as_ref().ok().filter(|_| polls || self.watched.load(Ordering::Relaxed) > 0);
         self.sleeping.store(if poller.is_some() { Self::POLLING } else { Self::PARKED }, Ordering::Relaxed);
         fence(Ordering::SeqCst); // pairs with the one of wake()
-        let worked = look();
-        if !worked {
+        let look = look();
+        let worked = matches!(look, Look::Work);
+        if let Look::Sleep(timeout) = look {
             // Only this thread writes it
             self.slept.store(self.slept.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
             match poller {
@@ -430,6 +430,14 @@ impl Readers {
     }
 }
 
+/// What a thread found when it looked once more, before it sleeps
+pub(crate) enum Look {
+    /// Work: it doesn't sleep
+    Work,
+    /// Nothing: it sleeps until it is woken, and this long at most
+    Sleep(Option<Duration>),
+}
+
 /// Counts the turns without anything to do
 pub(crate) struct Idle {
     wait: Wait,
@@ -582,10 +590,7 @@ fn run(local: Local, commands: &Receiver<Command>, ready: &AtomicBool, wait: Wai
                 }
             }
         } else if local.turn()
-            || (idle.wait() && {
-                let timeout = local.sleep_timeout(interval);
-                sleeper.sleep(timeout, timeout.is_some(), &mut events, &readiness, || local.turn())
-            })
+            || (idle.wait() && sleeper.sleep(local.polls(), &mut events, &readiness, || local.look(interval)))
         {
             idle.reset();
         }
@@ -602,10 +607,9 @@ mod tests {
     /// doesn't sleep
     fn mode_polling(sleeper: &Sleeper, polls: bool) -> u8 {
         let mut mode = None;
-        let timeout = polls.then_some(Duration::from_micros(50));
-        sleeper.sleep(timeout, polls, &mut events(), &Readiness::default(), || {
+        sleeper.sleep(polls, &mut events(), &Readiness::default(), || {
             mode = Some(sleeper.sleeping.load(Ordering::Relaxed));
-            true
+            Look::Work
         });
         mode.expect("it looked")
     }

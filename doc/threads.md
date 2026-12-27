@@ -215,17 +215,19 @@ A thread that sleeps wakes when:
 - the [latency monitor](latency.md#the-monitor) asks for the latencies of its nodes;
 - a socket that a node of the thread watches is ready ([nodes](nodes.md#pollers));
 - another thread wakes it with the waker of a node (`ctx.waker()`);
-- `interval` passed, if its nodes poll (`ctx.poll`, `ctx.poll_input`): for what they don't watch, such as timers. 50 µs
-  by default, `threads: [{ name: io, interval: 1ms }]` for another;
+- the next timer of a node is due, which the node gives with `ctx.poll_due` ([nodes](nodes.md#pollers)): the
+  [network nodes](network.md) do, for their heartbeats, timeouts and the timers of QUIC;
+- `interval` passed, if nodes poll without saying when (`ctx.poll`, `ctx.poll_input`). 50 µs by default,
+  `threads: [{ name: io, interval: 1ms }]` for another;
 - 10 ms passed, on the engine's own thread in [`run()`](config.md#the-main): it calls `stop`.
 
 While its nodes watch sockets or poll, the thread sleeps in a poller of the system: epoll on Linux, kqueue on macOS, an
-I/O completion port on Windows (the `polling` crate). The sockets wake it, and it keeps the interval more closely than a
-parked thread: on macOS a sleep of 50 µs took 65 µs there, 78 µs parked. Otherwise it parks: a publisher wakes it about
-a microsecond sooner ([benchmarks](benchmarks.md#a-thread-that-watches-its-sockets)). A thread whose poller the system
-refused always parks, and its nodes can't watch sockets: it logs `thread io can't wait for sockets, it parks: a poller:
-...`. A thread that spins or yields keeps the sockets of its nodes out of its poller, as C++ with `io: busy`: it never
-waits there ([nodes](nodes.md#pollers)).
+I/O completion port on Windows (the `polling` crate). The sockets wake it, and it keeps the times of its nodes more
+closely than a parked thread: on macOS a sleep of 50 µs took 65 µs there, 78 µs parked. Otherwise it parks: a publisher
+wakes it about a microsecond sooner ([benchmarks](benchmarks.md#a-thread-that-watches-its-sockets)). A thread whose
+poller the system refused always parks, and its nodes can't watch sockets: it logs `thread io can't wait for sockets, it
+parks: a poller: ...`. A thread that spins or yields keeps the sockets of its nodes out of its poller, as C++ with `io:
+busy`: it never waits there ([nodes](nodes.md#pollers)).
 
 The publisher of a ring wakes the threads that read it and sleep when idle, after each message, as in C++: a fence,
 then a load of a flag of each such thread, and a call to the system only for a thread that sleeps. The thread sets its
@@ -289,7 +291,7 @@ A thread whose node panics ends, and drops its nodes; the rings don't wait for i
 | `EngineThread::wakeups()` | `Engine::sleeps(thread)`: the sleeps, the wakes, whether it sleeps now, the sockets in its poller | For tests and monitoring |
 | `watch(fd, readable, writable)`, `unwatch(fd)`; a socket closed while watched is a bug | `ctx.watcher().watch(socket, Interest::Read)` gives a `Watched<S>` that owns the socket and stops watching it when dropped | Wrong use doesn't compile |
 | `EngineThread::wake()` | `ctx.waker()`, a `ThreadWaker` for other threads | A node doesn't see its thread |
-| `interval` (1ms by default, 1ms at least): periodic pollers | `interval` (50 µs by default): every poller | The timers of the nodes go at the interval, QUIC's too |
+| `interval` (1ms by default, 1ms at least): periodic pollers; a libuv timer for each timer of a node: every 100 ms for the network nodes, and one for each QUIC connection | `interval` (50 µs by default): the pollers of `ctx.poll`; `ctx.poll_due` for a node that says when its next timer is due | A network node wakes its thread at the time of its next timer, not every 100 ms |
 | `cpu` for the threads of the nodes | Also for `engine`, the engine's own thread | Its nodes may spin too |
 
 Not there yet: Disruptor and ConflatedDisruptor nodes in shared memory (`shm: true` is a configuration error).

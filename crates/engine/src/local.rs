@@ -6,7 +6,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nodenative_channel as channel;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
@@ -26,7 +26,7 @@ use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
-use crate::thread::{Readers, Readiness, Sleeper};
+use crate::thread::{Look, Readers, Readiness, Sleeper};
 
 /// What all threads of an engine see
 pub(crate) struct Shared {
@@ -299,6 +299,8 @@ pub(crate) struct Endpoints {
 }
 
 pub(crate) type Poller = Box<dyn Fn() -> bool>;
+/// When a poller has work next: [`NodeContext::poll_due`](crate::NodeContext::poll_due)
+pub(crate) type Due = Box<dyn Fn() -> Option<Instant>>;
 
 /// Its nodes and dispatchers never leave the thread, so they need no lock and can have any state. The engine reaches
 /// them by sending functions to the thread.
@@ -308,8 +310,12 @@ pub(crate) struct Local {
     messages: BTreeMap<String, Rc<Dispatcher>>,
     nodes: Vec<Rc<dyn AnyNode>>,
     pub pollers: Vec<Poller>,
+    /// Of the pollers that say when they have work: the others run every `interval` while the thread sleeps
+    pub dues: Vec<Due>,
     /// Of [`NodeContext::poll_input`](crate::NodeContext::poll_input), called while receiving
     pub input_pollers: Vec<Poller>,
+    /// The same for the input pollers
+    pub input_dues: Vec<Due>,
     inputs: Vec<Input>,
     /// The rings of keys of the ConflatedDisruptors
     conflated: Vec<conflated::Input>,
@@ -335,7 +341,9 @@ impl Local {
             messages: BTreeMap::new(),
             nodes: Vec::new(),
             pollers: Vec::new(),
+            dues: Vec::new(),
             input_pollers: Vec::new(),
+            input_dues: Vec::new(),
             inputs: Vec::new(),
             conflated: Vec::new(),
             latencies: Vec::new(),
@@ -632,12 +640,36 @@ impl Local {
         any
     }
 
-    /// How long the thread may sleep: until a publisher, a watched socket or a waker wakes it, or `interval` when its
-    /// nodes poll, for what they don't watch
+    /// Whether its nodes poll now: the thread then sleeps in its poller, which keeps their times more closely
+    pub(crate) fn polls(&self) -> bool {
+        (self.receiving && !self.input_pollers.is_empty()) || (self.publishing && !self.pollers.is_empty())
+    }
+
+    /// How long the thread may sleep, unless a publisher, a watched socket or a waker wakes it: until the earliest
+    /// time that the pollers with a `due` give, and `interval` at most when others poll. `None`: until it is woken.
     pub(crate) fn sleep_timeout(&self, interval: Duration) -> Option<Duration> {
-        let polls = (self.receiving && !self.input_pollers.is_empty())
-            || (self.publishing && !self.pollers.is_empty());
-        polls.then_some(interval)
+        let sides = [
+            (self.receiving, &self.input_pollers, &self.input_dues),
+            (self.publishing, &self.pollers, &self.dues),
+        ];
+        let mut periodic = false;
+        let mut due: Option<Instant> = None;
+        for (_, pollers, dues) in sides.into_iter().filter(|(on, ..)| *on) {
+            periodic |= pollers.len() > dues.len();
+            for at in dues.iter().filter_map(|due| due()) {
+                due = Some(due.map_or(at, |due| due.min(at)));
+            }
+        }
+        let until = due.map(|at| at.saturating_duration_since(Instant::now()));
+        match (periodic.then_some(interval), until) {
+            (Some(interval), Some(until)) => Some(interval.min(until)),
+            (interval, until) => interval.or(until),
+        }
+    }
+
+    /// A turn before the thread sleeps: whether it found work, or how long it may sleep
+    pub(crate) fn look(&mut self, interval: Duration) -> Look {
+        if self.turn() { Look::Work } else { Look::Sleep(self.sleep_timeout(interval)) }
     }
 
     /// One turn of the loop of a thread. Returns whether there was something to do.

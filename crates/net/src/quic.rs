@@ -424,6 +424,11 @@ impl<T, S: Deref<Target = UdpSocket>> Server<T, S> {
         self.peers.iter_mut().filter_map(|Peer { link, state }| state.as_mut().map(|state| (link, state)))
     }
 
+    /// The first timer of the connections, as the last drive left them
+    pub(crate) fn next_timeout(&self) -> Option<Instant> {
+        self.next_timeout
+    }
+
     /// Handshakes go on: their packets are read at once
     pub(crate) fn handshaking(&self) -> bool {
         self.peers.iter().any(|peer| !peer.link.ready && !peer.link.lost)
@@ -574,6 +579,14 @@ impl<S: Deref<Target = UdpSocket>> Client<S> {
     /// Packets sent, on all of its connections
     pub(crate) fn packets_sent(&self) -> u64 {
         self.io.packets_sent
+    }
+
+    /// When it has to send without packets that come: a timer of the connection, or the acknowledgement of those that
+    /// came
+    pub(crate) fn next_timer(&mut self) -> Option<Instant> {
+        let (_, connection) = self.connection.as_mut()?;
+        let acknowledgement = self.unacknowledged.then(|| self.last_drive + ACK_INTERVAL);
+        [connection.poll_timeout(), acknowledgement].into_iter().flatten().min()
     }
 
     /// Starts a connection, on a new endpoint: what the last one had is gone. Returns why it can't.

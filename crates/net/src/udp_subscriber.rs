@@ -199,7 +199,8 @@ impl Node for UdpSubscriber {
         if recover || snapshot {
             decoder.track_keys(); // the latest values and the live messages meet
         }
-        ctx.poll(if quic.is_some() { Self::step_quic } else { Self::step });
+        let step = if quic.is_some() { Self::step_quic } else { Self::step };
+        ctx.poll_due(step, Self::next_timer);
         Ok(Self {
             name: info.name.clone(),
             watcher: ctx.watcher(),
@@ -357,6 +358,38 @@ impl UdpSubscriber {
     /// most one a millisecond once connected
     pub fn packets_sent(&self) -> u64 {
         self.packets_sent.get()
+    }
+
+    /// When the step has work that the sockets don't bring: the end of the time of a recovery, and the next attempt
+    /// of one; with `quic`, the next connection, or the timers of the connection
+    fn next_timer(&self) -> Option<Instant> {
+        let earliest = |due: Option<Instant>, at: Option<Instant>| match (due, at) {
+            (Some(due), Some(at)) => Some(due.min(at)),
+            (due, at) => due.or(at),
+        };
+        if let Some(Link { client, source, next_attempt, latest, .. }) = self.link.borrow_mut().as_mut() {
+            if !client.connecting() {
+                return Some(*next_attempt);
+            }
+            // The latest values are asked once connected
+            let latest = if self.connected.get() { self.latest_timer(source, latest) } else { None };
+            return earliest(client.next_timer(), latest);
+        }
+        let receiving = self.receiving.borrow();
+        let sources = receiving.as_ref().map_or(&[][..], |receiving| &receiving.sources);
+        sources.iter().map(|sender| self.latest_timer(&sender.source, &sender.latest)).fold(None, earliest)
+    }
+
+    /// With `recover` or `snapshot`: when the latest values of a publisher fail without data, or are asked again
+    fn latest_timer<From>(&self, source: &Source, latest: &Latest<From>) -> Option<Instant> {
+        if !self.recovers {
+            return None;
+        }
+        match &latest.recovery {
+            Some(recovery) => Some(recovery.last_receive + RECOVERY_TIMEOUT),
+            // Not without a port: that is said once, and the next Hello may give one
+            None => latest.next_attempt.filter(|_| source.recovery_port != 0 && self.due(source)),
+        }
     }
 
     /// One turn of its thread with `quic`: publishes the messages of the DATAGRAM frames that came, and sends what the

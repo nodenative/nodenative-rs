@@ -1,0 +1,17 @@
+# load { 16.00 25.04 18.49 } after
+case	round	publisher wakes/s	subscriber wakes/s	cpu ms/s
+tcp	1	1	1	1.9
+tcp	2	1	1	2.1
+tcp	3	1	1	2.0
+udp	1	1	1	2.0
+udp	2	1	1	1.9
+udp	3	1	1	2.1
+quic	1	2	2	3.3
+quic	2	2	2	2.9
+quic	3	2	2	2.9
+# load { 11.92 23.51 18.09 } before, tcp
+case	round	publisher wakes/s	subscriber wakes/s	cpu ms/s
+tcp	1	13739	13361	158.2
+tcp	2	13996	13681	149.9
+tcp	3	14486	14206	130.2
+# end load { 10.33 22.79 17.90 }

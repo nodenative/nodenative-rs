@@ -290,7 +290,8 @@ impl Node for UdpPublisher {
         } else {
             ctx.ring(messages, capacity, read)?
         };
-        ctx.poll_input(if quic.is_some() { Self::step_quic } else { Self::step });
+        let step = if quic.is_some() { Self::step_quic } else { Self::step };
+        ctx.poll_input_due(step, Self::next_timer);
         Ok(Self {
             name: info.name.clone(),
             watcher: ctx.watcher(),
@@ -501,6 +502,24 @@ impl UdpPublisher {
         self.recovery_port.set(listener.local_addr()?.port());
         self.watcher.watch(listener, Interest::Read).map_err(|e| {
             std::io::Error::new(e.kind(), format!("recovery: can't watch the listener on {address}: {e}"))
+        })
+    }
+
+    /// When the step has work that the sockets don't bring: at a check, the start of an announcement and the
+    /// heartbeat; the next part of an announcement; with `quic`, the first timer of the connections
+    fn next_timer(&self) -> Option<Instant> {
+        let running = self.running.borrow();
+        let Running { sending, last_send, last_announce, next_check, .. } = running.as_ref()?;
+        let heartbeat = if self.heartbeat_due.get() { *next_check } else { *last_send + self.heartbeat };
+        // An announcement starts after the last one ended
+        let checked = |announce: bool| {
+            let due = if announce { heartbeat.min(*last_announce + self.announce) } else { heartbeat };
+            due.max(*next_check)
+        };
+        Some(match sending {
+            Sending::Udp(udp) if udp.stream.announcing() => checked(false).min(udp.next_part),
+            Sending::Udp(_) => checked(true),
+            Sending::Quic(server) => server.next_timeout().map_or(checked(true), |at| checked(true).min(at)),
         })
     }
 
