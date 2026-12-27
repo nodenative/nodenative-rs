@@ -104,8 +104,10 @@ nodes:
         ));
         let slept = slept_over(&engine, Duration::from_millis(300));
         let (fast, slow) = (fired(&mut engine, "fast"), fired(&mut engine, "slow"));
-        // 15 and 4 runs in 300 ms, each after a sleep
-        assert!(fast >= 10 && slow >= 3, "input {input}: {fast} and {slow} runs in 300 ms");
+        // 15 and 4 runs in 300 ms, each after a sleep. Windows rounds a wait up to the tick of its clock, 15.6 ms by
+        // default: 20 ms take 31, 70 take 78, and 9 and 3 runs came on its CI.
+        let (least_fast, least_slow) = if cfg!(windows) { (6, 2) } else { (10, 3) };
+        assert!(fast >= least_fast && slow >= least_slow, "input {input}: {fast} and {slow} runs in 300 ms");
         assert!(slept <= 2 * (fast + slow) + 5, "input {input}: {slept} sleeps for {fast} and {slow} runs");
         engine.stop().unwrap();
     }
@@ -143,8 +145,10 @@ nodes:
     engine.stop().unwrap();
 }
 
-/// `Engine::run` looks for its stop every 10 ms at least: a timer of 2 ms comes before
+/// `Engine::run` looks for its stop every 10 ms at least: a timer of 2 ms comes before. Not on Windows, which rounds
+/// both waits up to the tick of its clock, 15.6 ms by default: 20 runs took 272 ms on its CI.
 #[test]
+#[cfg_attr(windows, ignore = "Windows rounds a wait of 2 ms and one of 10 ms up to the same tick")]
 fn the_engine_thread_wakes_for_the_timers_of_its_nodes() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut engine = engine(
