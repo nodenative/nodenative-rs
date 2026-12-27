@@ -175,6 +175,12 @@ fn config_error(config: &str) -> String {
     }
 }
 
+/// `config`, whose thread `thread` sleeps 10 s at a time: only its sockets, its timers and commands wake it in time.
+/// A test that looks whether a timer woke it doesn't call `with_node` before: a command runs before the turn it wakes.
+fn slow(thread: &str, config: String) -> String {
+    format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}")
+}
+
 /// Waits until `done` is true, at most 20 s
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -498,6 +504,68 @@ fn datagrams_announcements_and_heartbeats() {
     assert_eq!(first, expected, "in {} datagrams", frames.len());
     assert!(frames.len() >= 4, "several datagrams of at most 120 bytes");
     a.stop().unwrap();
+}
+
+/// The timers wake the publisher's thread, which sleeps 10 s at a time: the announcements, each part of one after
+/// `announceGap`, and the heartbeats. Nothing else wakes it.
+#[test]
+fn the_timers_wake_the_publisher() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // The kinds of the frames that come in `time`
+    let receive = |socket: &UdpSocket, time: Duration| {
+        let (mut kinds, mut buffer) = (Vec::new(), vec![0u64; 8192]);
+        let end = Instant::now() + time;
+        while let Some(left) = end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            socket.set_read_timeout(Some(left)).unwrap();
+            let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buffer);
+            let Ok(size) = socket.recv(bytes) else { continue };
+            let mut offset = 0;
+            while let Some(frame) = wire::read_frame(&bytes[..size], &mut offset).unwrap() {
+                kinds.push(frame.kind);
+            }
+        }
+        kinds
+    };
+    // A Symbol frame of `MainSymbol` (16 + 32 + 64 bytes) in each datagram: an announcement in 4 parts
+    let quiet = [", announce: 50ms, announceGap: 5ms, heartbeat: 1h", ", announce: 1h, heartbeat: 10ms"];
+    for params in quiet {
+        TO_SEND.store(0, Ordering::Release);
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+        let config = format!(
+            "
+symbols: [{{ type: main, capacity: 8 }}]
+nodes:
+  - {{ type: Feed, name: feed, thread: feed, params: {{ table: true, symbols: 3 }} }}
+  - {{ type: UdpPublisher, name: out, thread: out, params: {{ address: '{address}', messages: [Quotes], symbols: \
+             main, maxDatagram: 112{params} }} }}
+"
+        );
+        let mut a = engine(&slow("out", config));
+        send_up_to(&mut a, 3, 3);
+        let kinds = receive(&socket, Duration::from_millis(400));
+        let count = |kind| kinds.iter().filter(|&&each| each == kind).count();
+        if params.contains("heartbeat: 1h") {
+            // 8 announcements, after the first Hello: each with the 3 Symbols
+            let hellos: Vec<usize> = (0..kinds.len()).filter(|&at| kinds[at] == wire::Kind::Hello).collect();
+            assert!(hellos.len() >= 4, "{} Hellos in 400 ms: {kinds:?}", hellos.len());
+            for pair in hellos[1..].windows(2) {
+                let symbols =
+                    kinds[pair[0]..pair[1]].iter().filter(|&&kind| kind == wire::Kind::Symbol).count();
+                assert_eq!(symbols, 3, "an announcement: {:?}", &kinds[pair[0]..pair[1]]);
+            }
+            assert_eq!(count(wire::Kind::Heartbeat), 0);
+        } else {
+            // 40 heartbeats, after the first Hello
+            assert!(
+                count(wire::Kind::Heartbeat) >= 10,
+                "{} heartbeats in 400 ms",
+                count(wire::Kind::Heartbeat)
+            );
+            assert_eq!(count(wire::Kind::Hello), 1, "the first one only");
+        }
+        a.stop().unwrap();
+    }
 }
 
 /// An announcement of many symbols: the Hello and the Names at once, then the Symbols a datagram at a time, at most one
@@ -1161,7 +1229,8 @@ fn quote_of(out: &mut Vec<u8>, sequence: u64, symbol: u64, flags: u16) {
 #[test]
 fn a_recovery_is_tried_again_until_it_ends() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut b = engine(&subscribing("127.0.0.1:0", 4, ", recover: true"));
+    // The ends of the time of a recovery and of the wait before the next wake the thread, which sleeps 10 s at a time
+    let mut b = engine(&slow("net", subscribing("127.0.0.1:0", 4, ", recover: true")));
     let fake = FakePublisher::new(&mut b);
     let port = fake.port;
     let recoveries = |b: &mut Engine| subscriber(b, |node| (node.recoveries(), node.conflated()));
@@ -1184,14 +1253,16 @@ fn a_recovery_is_tried_again_until_it_ends() {
     drop(first);
     // A new session of the publisher: wrong
     let (mut second, second_at) = fake.accept();
-    assert!(second_at - at >= Duration::from_secs(1), "tried again after {:?}", second_at - at);
+    let again = second_at - at;
+    assert!(again >= Duration::from_secs(1) && again < Duration::from_secs(3), "tried again after {again:?}");
     let mut frames = Vec::new();
     wire::append_hello(&mut frames, 9, "one", port, None);
     second.write_all(&frames).unwrap();
     assert_eq!(second.read(&mut [0; 8]).unwrap(), 0, "closed by the subscriber");
     // Bytes 3 s after the start keep it going; nothing for 5 s after them gives it up
     let (mut third, third_at) = fake.accept();
-    assert!(third_at - second_at >= Duration::from_secs(1));
+    let again = third_at - second_at;
+    assert!(again >= Duration::from_secs(1) && again < Duration::from_secs(3), "tried again after {again:?}");
     let mut frames = Vec::new();
     wire::append_hello(&mut frames, 7, "one", port, None);
     third.write_all(&frames).unwrap();
@@ -1201,7 +1272,11 @@ fn a_recovery_is_tried_again_until_it_ends() {
     third.write_all(&frames).unwrap();
     let last_bytes = Instant::now();
     assert_eq!(third.read(&mut [0; 8]).unwrap(), 0, "given up by the subscriber");
-    assert!(last_bytes.elapsed() >= Duration::from_millis(4900), "given up after {:?}", last_bytes.elapsed());
+    let given_up = last_bytes.elapsed();
+    assert!(
+        given_up >= Duration::from_millis(4900) && given_up < Duration::from_secs(7),
+        "given up after {given_up:?}"
+    );
     assert_eq!(recoveries(&mut b), (0, 0));
 
     // Live quote 5 of symbol 2 comes during the recovery: the older value of symbol 2 that the recovery brings is not
@@ -1238,6 +1313,18 @@ fn a_recovery_is_tried_again_until_it_ends() {
     assert_eq!(counts(&mut b), (6, 0, 3, 0));
     std::thread::sleep(Duration::from_millis(20));
     assert!(fake.none_accepted(), "no other recovery");
+
+    // A Hello without the port, and a gap: no recovery, and the thread sleeps, though one failed before
+    fake.send(|out| {
+        wire::append_hello(out, 7, "one", 0, None);
+        wire::append_heartbeat(out, 9, 0); // 8 and 9 lost
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let before = b.sleeps("net").unwrap().slept;
+    std::thread::sleep(Duration::from_millis(200));
+    let slept = b.sleeps("net").unwrap().slept - before;
+    assert!(slept < 20, "{slept} sleeps in 200 ms: the time of a recovery it can't make woke the thread");
+    assert!(fake.none_accepted());
     b.stop().unwrap();
 }
 
@@ -1251,8 +1338,6 @@ fn a_recovery_is_tried_again_until_it_ends() {
 fn the_sockets_wake_the_threads() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     TO_SEND.store(0, Ordering::Release);
-    let slow =
-        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
     let mut b = engine(&slow("net", subscribing("127.0.0.1:0", 4, ", snapshot: true")));
     let port = subscriber(&mut b, |node| node.port());
     let params = ", recovery: '127.0.0.1:0', heartbeat: 60s, announce: 60s";

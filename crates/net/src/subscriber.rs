@@ -149,7 +149,7 @@ impl Node for TcpSubscriber {
         if snapshot {
             decoder.track_keys();
         }
-        ctx.poll(Self::step);
+        ctx.poll_due(Self::step, Self::next_timer);
         Ok(Self {
             name: info.name.clone(),
             watcher: ctx.watcher(),
@@ -227,6 +227,19 @@ impl TcpSubscriber {
     /// With `snapshot`: the latest values received after a connect
     pub fn snapshots(&self) -> u64 {
         self.snapshots.get()
+    }
+
+    /// When the step has work that the socket doesn't bring: the next attempt to connect, the end of `timeout` without
+    /// data, and of the time for the latest values asked for. TCP connects: the socket says when.
+    fn next_timer(&self) -> Option<Instant> {
+        let state = self.state.borrow();
+        let Some(connection) = &state.connection else { return state.next_attempt };
+        let silent = connection.last_receive + self.timeout;
+        match (connection.phase, &connection.request) {
+            (Phase::Connecting, _) => None,
+            (_, Request::Sent { at, .. }) => Some(silent.min(*at + SNAPSHOT_TIMEOUT)),
+            _ => Some(silent),
+        }
     }
 
     /// One turn of its thread: connects when it is time, and publishes the frames that are there. Then the socket

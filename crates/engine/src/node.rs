@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nodenative_config::{Kind, Value};
 use nodenative_core::latency::{LatencyRecorder, latency_reporter};
@@ -510,7 +511,9 @@ impl<N: Node> NodeContext<'_, N> {
 
     /// Calls a method of the node again and again on its thread, from the end of the start until the stop, e.g. to read
     /// a socket: `ctx.poll(Self::read)`. It returns whether it did something: if nothing on the thread did, the thread
-    /// waits as the config says. It must not block: messages for the nodes of the thread wait meanwhile.
+    /// waits as the config says. It must not block: messages for the nodes of the thread wait meanwhile. While the
+    /// thread sleeps, it calls the method every `interval`: [`poll_due`](Self::poll_due) for a node that knows when
+    /// it has work.
     pub fn poll<F>(&mut self, poll: F)
     where
         F: Fn(&N) -> bool + 'static,
@@ -518,6 +521,23 @@ impl<N: Node> NodeContext<'_, N> {
         self.bindings.push(Box::new(move |node, local| {
             let node = node.clone();
             local.pollers.push(Box::new(move || poll(&node)));
+            Ok(())
+        }));
+    }
+
+    /// The same, for a node that knows when it has work: when a socket it watches is ready
+    /// ([`watcher`](Self::watcher)), when its [`waker`](Self::waker) wakes the thread, and at the time that `due`
+    /// gives, that of its next timer (`None`: none). A thread that sleeps calls `poll` then, and not every `interval`.
+    /// It asks `due` before it sleeps, after `poll`: the timers that `poll` handled must have moved on.
+    pub fn poll_due<F, D>(&mut self, poll: F, due: D)
+    where
+        F: Fn(&N) -> bool + 'static,
+        D: Fn(&N) -> Option<Instant> + 'static,
+    {
+        self.bindings.push(Box::new(move |node, local| {
+            let (polled, node) = (node.clone(), node.clone());
+            local.pollers.push(Box::new(move || poll(&polled)));
+            local.dues.push(Box::new(move || due(&node)));
             Ok(())
         }));
     }
@@ -544,6 +564,20 @@ impl<N: Node> NodeContext<'_, N> {
         self.bindings.push(Box::new(move |node, local| {
             let node = node.clone();
             local.input_pollers.push(Box::new(move || poll(&node)));
+            Ok(())
+        }));
+    }
+
+    /// [`poll_input`](Self::poll_input), for a node that knows when it has work, as [`poll_due`](Self::poll_due)
+    pub fn poll_input_due<F, D>(&mut self, poll: F, due: D)
+    where
+        F: Fn(&N) -> bool + 'static,
+        D: Fn(&N) -> Option<Instant> + 'static,
+    {
+        self.bindings.push(Box::new(move |node, local| {
+            let (polled, node) = (node.clone(), node.clone());
+            local.input_pollers.push(Box::new(move || poll(&polled)));
+            local.input_dues.push(Box::new(move || due(&node)));
             Ok(())
         }));
     }

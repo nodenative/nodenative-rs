@@ -64,6 +64,7 @@ nodes:
 | `symbol_table::<S>()` | a [symbol table](symbols.md) of the config |
 | `poll(Self::method)` | calls the method in each turn of the thread, see [Pollers](#pollers) |
 | `poll_input(Self::method)` | the same, from `start_receive` on, to read the node's ring |
+| `poll_due(Self::method, Self::due)`, `poll_input_due` | the same, for a node that says when its next timer is due, see [Pollers](#pollers) |
 | `ring(messages, capacity, symbols)` | a ring that brings the node the messages of these names from every thread, see [Rings of nodes](#rings-of-nodes) |
 | `raw_publisher(name, info, symbols, capacities)` | a publisher of a type that the node finds in `registry()` when it runs |
 
@@ -123,6 +124,22 @@ fn read(&self) -> bool {
 A poller must not block: the messages of the other nodes of its thread wait meanwhile. What a thread does when nothing
 had anything to do is in [Threads](threads.md#waiting): one that sleeps runs the pollers every `interval`, and wakes
 sooner for the sockets that its nodes watch, and for their wakers.
+
+A node that knows when it has work says so with `poll_due`: its sockets and wakers bring the rest of its work, and
+`due` gives the time of its next timer, `None` without one. A thread that sleeps then runs the poller at that time,
+not every `interval`: an idle node costs nothing until its timer. The thread asks `due` each time before it sleeps,
+after the poller ran, so a timer that the poller handled must have moved on, or the thread doesn't sleep.
+
+```rust,ignore
+ctx.poll_due(Self::step, Self::next_timer);
+
+fn next_timer(&self) -> Option<Instant> {
+    Some(self.last_send.get() + self.heartbeat) // the next heartbeat; the sockets wake the thread for the rest
+}
+```
+
+The [network nodes](network.md) do this: their heartbeats, announcements, timeouts, the next attempts to connect and
+the timers of QUIC wake the thread, at their time.
 
 ```rust,ignore
 let watcher = ctx.watcher();                                   // on the thread of the node

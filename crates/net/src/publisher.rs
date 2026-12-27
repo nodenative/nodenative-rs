@@ -195,7 +195,7 @@ impl Node for TcpPublisher {
         } else {
             ctx.ring(messages, capacity, read)?
         };
-        ctx.poll_input(Self::step);
+        ctx.poll_input_due(Self::step, Self::next_timer);
         Ok(Self {
             name: info.name.clone(),
             watcher: ctx.watcher(),
@@ -402,6 +402,18 @@ impl TcpPublisher {
             }
         }
         busy
+    }
+
+    /// When the step has work that the sockets don't bring: the heartbeat, and the end of the time of the TLS
+    /// handshakes, at a check
+    fn next_timer(&self) -> Option<Instant> {
+        let running = self.running.borrow();
+        let running = running.as_ref()?;
+        let handshakes = running.clients.iter().filter(|client| client.handshaking());
+        let due = handshakes.fold(running.last_send + self.heartbeat, |due, client| {
+            due.min(client.accepted + self.handshake_timeout)
+        });
+        Some(due.max(running.next_check))
     }
 
     /// Whether the poller reported the listener or a subscriber since they were last asked. Asks each, so that none

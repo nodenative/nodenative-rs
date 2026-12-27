@@ -98,6 +98,12 @@ fn engine(config: &str) -> Result<Engine, String> {
     Ok(engine)
 }
 
+/// `config`, whose thread `thread` sleeps 10 s at a time: only its sockets, its timers and commands wake it in time.
+/// A test that looks whether a timer woke it doesn't call `with_node` before: a command runs before the turn it wakes.
+fn slow(thread: &str, config: String) -> String {
+    format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}")
+}
+
 /// Waits until `done` is true, at most 20 s
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -192,8 +198,6 @@ fn messages_through_tls() {
 fn the_sockets_wake_the_threads() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     GO.store(false, Ordering::Release);
-    let slow =
-        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
     let mut a = engine(&slow("out", publishing(1000, CLIENTS_ONLY))).unwrap();
     let port = publisher(&mut a, |node| node.port());
     let client = ", tls: { ca: ca.pem, cert: client-cert.pem, key: client-key.pem }";
@@ -309,6 +313,20 @@ fn a_client_without_tls() {
     wait_for("the slow client", || publisher(&mut a, |node| (node.slow_clients(), node.clients())) == (1, 0));
     assert_eq!(publisher(&mut a, |node| node.refused_clients()), 0);
     drop(quiet);
+}
+
+/// The end of `handshakeTimeout` wakes the publisher's thread, which sleeps 10 s at a time
+#[test]
+fn the_handshake_timeout_wakes_the_publisher() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    GO.store(false, Ordering::Release);
+    let params = format!("{SERVER}, handshakeTimeout: 100ms");
+    let mut a = engine(&slow("out", publishing(1, &params))).unwrap();
+    let port = publisher(&mut a, |node| node.port());
+    let _silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(publisher(&mut a, |node| (node.refused_clients(), node.clients())), (1, 0));
+    a.stop().unwrap();
 }
 
 /// A publisher whose TLS doesn't agree on the protocol (ALPN): the subscriber refuses it before it handles a frame,

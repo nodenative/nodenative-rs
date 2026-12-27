@@ -23,7 +23,7 @@ use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
 use crate::registry::Registry;
 use crate::tables;
-use crate::thread::{Idle, Readiness, Sleeper, Sleeps, Wait, Worker, events};
+use crate::thread::{Idle, Look, Readiness, Sleeper, Sleeps, Wait, Worker, events};
 use crate::wiring::wire;
 
 /// How long [`Engine::run`] sleeps at most: it calls `stop`, and looks for panics
@@ -648,8 +648,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Sleeps until a publisher wakes this thread, `interval` at most if its nodes poll, `LOOK` at most. Returns
-    /// whether it found work instead.
+    /// Sleeps until a publisher wakes this thread, or its nodes have work: when their `due` says, every `interval` for
+    /// those that poll without one; `LOOK` at most. Returns whether it found work instead.
     fn sleep(
         &mut self,
         sleeper: &Sleeper,
@@ -657,9 +657,11 @@ impl Engine {
         readiness: &Readiness,
         interval: Duration,
     ) -> bool {
-        let polls = self.local.sleep_timeout(interval);
-        let timeout = polls.map_or(LOOK, |timeout| timeout.min(LOOK));
-        sleeper.sleep(Some(timeout), polls.is_some(), events, readiness, || self.local.turn())
+        let local = &mut self.local;
+        sleeper.sleep(local.polls(), events, readiness, || match local.look(interval) {
+            Look::Sleep(timeout) => Look::Sleep(Some(timeout.map_or(LOOK, |timeout| timeout.min(LOOK)))),
+            Look::Work => Look::Work,
+        })
     }
 
     /// One turn of [`run`](Self::run), for a thread with its own loop: takes messages from other threads, a batch of

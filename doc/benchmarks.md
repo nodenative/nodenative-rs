@@ -17,7 +17,8 @@ here:
   [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts),
   [heartbeat after a loss](#udp-heartbeat-after-a-loss), [QUIC](#udp-over-quic) and its [recovery](#quic-recovery) of
   UDP; through [threads that sleep](#tcp-nodes-that-watch-their-sockets), also
-  [over UDP and QUIC](#udp-and-quic-nodes-that-watch-their-sockets)
+  [over UDP and QUIC](#udp-and-quic-nodes-that-watch-their-sockets), and the [timers](#timers-of-the-nodes) of idle
+  nodes
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -1164,6 +1165,55 @@ QUIC. Before (`6c17358`, the TCP nodes watch theirs) and after, aligned builds, 
   at p50 in 6 of 9, the mean 12 ns faster in 5 of 9, the probe 20 ns slower in 5 of 9. The p50 of one build moves by
   250 ns from one round to the next. With threads that spin, the nodes put no socket in a poller.
 
+### Timers of the nodes
+
+Since 2026-12-27 the network nodes say when their next timer is due (`ctx.poll_due`, [nodes](nodes.md#pollers)): a
+thread that sleeps wakes then, not every `interval` ([network](network.md#threads)). The bench
+[idle.rs](../crates/net/benches/idle.rs) connects a publisher and a subscriber, each on a thread that sleeps with the
+default interval of 50 µs, sends nothing for 2 s, and counts the wakes of both threads and the CPU time of the process;
+the heartbeats go every second, as by default. Its case `none` starts no engine. Before (`6b415fd`, the UDP and QUIC
+nodes watch their sockets) and after, aligned builds, in turns, the order swapped each round, 5 rounds, 2026-12-27 20:43
+to 21:18, load 2.5 to 11 at the start of the programs, and 65 once: indicative. C++ is nodenative `da435d7`. Medians of
+the rounds: [2026-12-27-i9-9980HK-node-timers-ab.tsv](../bench/results/2026-12-27-i9-9980HK-node-timers-ab.tsv).
+
+| Idle nodes, in a second | Wakes of the publisher's thread | Of the subscriber's | CPU of the process |
+|---|---:|---:|---:|
+| TCP, before | 14785 | 14541 | 124 ms |
+| TCP, after | 1 | 1 | 2.0 ms |
+| UDP, before | 14783 | 14350 | 137 ms |
+| UDP, after | 1 | 1 | 2.0 ms |
+| QUIC, before | 15415 | 14332 | 138 ms |
+| QUIC, after | 2 | 2 | 3.2 ms |
+| `none`, no engine | | | 0.0 ms |
+
+| Relay, µs p50 / p99 | Before | After | Rounds slower after, p50 |
+|---|---:|---:|---:|
+| `sleep`, the Rust relay | 170 / 699 | 150 / 262 | 2 of 5 |
+| `sleep`, the C++ relay | 150 / 260 | 143 / 262 | 1 of 5 |
+| `sleep-udp`, the Rust relay | 154 / 254 | 142 / 251 | 3 of 5 |
+| `sleep-udp`, the C++ relay | 148 / 267 | 143 / 253 | 2 of 5 |
+| `sleep-quic`, the Rust relay | 194 / 335 | 196 / 334 | 2 of 5 |
+| `sleep-quic`, the C++ relay | 181 / 330 | 191 / 332 | 3 of 5 |
+| `plain`, every thread spins, p50; again | 21.6; 23.4 | 22.9; 23.9 | 3 of 5; 4 of 7 |
+| `udp`, every thread spins, p50; again | 19.4; 20.3 | 19.8; 20.4 | 4 of 5; 4 of 7 |
+| `quic`, every thread spins, p50; again | 31.8; 32.5 | 32.5; 32.8 | 4 of 5; 3 of 7 |
+
+- **An idle node wakes its thread once a second instead of 15000 times, and the process takes 2 to 3 ms of CPU a second
+  instead of 120 to 140.** Before, a thread whose nodes poll woke every `interval`: 50 µs, and about 68 µs with the time
+  to fall asleep and wake. After, the publisher's thread wakes to send the heartbeat, and the subscriber's when it
+  comes. After a wake a thread looks for work for a millisecond before it sleeps again ([threads](threads.md#waiting)):
+  most of the CPU time. Over QUIC each thread wakes twice, most likely for the acknowledgement of the heartbeat, which
+  QUIC delays to acknowledge more packets at once.
+- **Through threads that sleep, a round trip takes as long as before.** The relay sends a message 3 ms after the last
+  one came back: before, the threads woke every millisecond meanwhile, now they sleep until the message comes, which
+  wakes them as before. Some rounds had a p99 of 6 to 7 ms, or a p50 of 3 to 6 ms, in both builds and with the C++
+  relay too: the medians of the rounds leave them out.
+- **Through threads that spin, no code changed, and the difference is noise.** A thread that spins never sleeps, so it
+  never asks its nodes for their timers. The first run found the after build 0.4 to 1.3 µs slower at p50, in 3 or 4 of
+  5 rounds, and in 4 of the 5 it ran at the higher load. A second run of these cases alone, 7 rounds, 2026-12-27 21:21
+  to 21:23, load 2.5 to 6.2 ([results](../bench/results/2026-12-27-i9-9980HK-node-timers-spin.tsv)): 0.1 to 0.5 µs,
+  in 3 or 4 of 7 rounds, while the p50 of one build moves by 1.3 to 2.6 µs between rounds.
+
 ## URI templates
 
 The time of matching a template on a path, in ns, as the HttpServer does for its plugins and routes:
@@ -1633,6 +1683,7 @@ cargo bench -p nodenative-channel --bench lvc_local    # Push or pull
 cargo bench -p nodenative-core --bench symbols         # Symbols
 cargo bench -p nodenative-core --bench latency         # Latency
 cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, symbols, tls or udp
+cargo bench -p nodenative-net --bench idle             # Timers of the nodes; CASE=none, tcp, udp or quic
 cargo bench -p nodenative-net --bench announce         # An announcement of the symbols
 cargo bench -p nodenative-net --bench announcing       # Messages during an announcement; CASE=announcing or quiet
 cargo bench -p nodenative-net --bench send             # The stage send and bursts; CASE=tcp-burst-conflate...

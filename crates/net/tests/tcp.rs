@@ -288,6 +288,12 @@ fn config_error(config: &str) -> String {
     }
 }
 
+/// `config`, whose thread `thread` sleeps 10 s at a time: only its sockets, its timers and commands wake it in time.
+/// A test that looks whether a timer woke it doesn't call `with_node` before: a command runs before the turn it wakes.
+fn slow(thread: &str, config: String) -> String {
+    format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}")
+}
+
 /// Waits until `done` is true, at most 20 s
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -381,8 +387,6 @@ fn messages_of_a_newer_version() {
 fn the_sockets_wake_the_threads() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     GO.store(false, Ordering::Release);
-    let slow =
-        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
     let mut a = engine(2, &slow("out", publishing("Feed", 1000, "127.0.0.1:0")));
     let port = publisher(&mut a, |node| node.port());
     let slept = |engine: &Engine, thread| engine.sleeps(thread).unwrap().slept;
@@ -929,6 +933,7 @@ nodes:
     assert_eq!(parts.len(), whole.div_ceil(65536 + 56), "parts of 64 KiB and a message at most");
 }
 
+/// The heartbeats wake the publisher's thread, which sleeps 10 s at a time
 #[test]
 fn heartbeats_keep_an_idle_connection() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -939,7 +944,7 @@ nodes:
   - { type: TcpPublisher, name: out, thread: out, params: { listen: '127.0.0.1:0', messages: [Quotes], heartbeat: \
                10ms } }
 ";
-    let mut a = engine(2, config);
+    let mut a = engine(2, &slow("out", config.into()));
     let port = publisher(&mut a, |node| node.port());
     let config = format!(
         "
@@ -948,7 +953,7 @@ nodes:
          messages: {{ Quotes: md.Quote }} }} }}
 "
     );
-    let mut b = engine(1, &config);
+    let mut b = engine(1, &slow("net", config));
     wait_for("the connection", || subscriber(&mut b, |node| node.connected()));
     std::thread::sleep(Duration::from_millis(500));
     assert!(subscriber(&mut b, |node| node.connected()));
@@ -1072,6 +1077,7 @@ fn connected_at_the_first_frame() {
     assert_eq!(subscriber(&mut b, |node| node.connections()), 1);
 }
 
+/// The end of `timeout`, then the next attempt, wake the subscriber's thread, which sleeps 10 s at a time
 #[test]
 fn a_silent_publisher_times_out() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1079,16 +1085,24 @@ fn a_silent_publisher_times_out() {
     let config = format!(
         "
 nodes:
-  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{}', timeout: 50ms, messages: \
-         {{ Quotes: md.Quote }} }} }}
+  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{}', timeout: 50ms, reconnect: \
+         100ms, messages: {{ Quotes: md.Quote }} }} }}
 ",
         fake.port()
     );
-    let _b = engine(1, &config);
+    let _b = engine(1, &slow("net", config));
     fake.accept();
     let started = Instant::now();
     fake.closed();
-    assert!(started.elapsed() >= Duration::from_millis(50));
+    let closed = started.elapsed();
+    assert!(
+        closed >= Duration::from_millis(50) && closed < Duration::from_secs(2),
+        "closed after {closed:?}"
+    );
+    let started = Instant::now();
+    fake.accept();
+    let again = started.elapsed();
+    assert!(again >= Duration::from_millis(90) && again < Duration::from_secs(2), "again after {again:?}");
 }
 
 #[test]

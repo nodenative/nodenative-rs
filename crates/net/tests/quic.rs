@@ -233,6 +233,12 @@ fn engine(config: &str) -> Engine {
     try_engine(config).unwrap()
 }
 
+/// `config`, whose thread `thread` sleeps 10 s at a time: only its sockets, its timers and commands wake it in time.
+/// A test that looks whether a timer woke it doesn't call `with_node` before: a command runs before the turn it wakes.
+fn slow(thread: &str, config: String) -> String {
+    format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}")
+}
+
 /// Waits until `done` is true, at most 20 s
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -372,8 +378,6 @@ fn the_sockets_wake_the_threads() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     TO_SEND.store(0, Ordering::Release);
     SYMBOL.store(u64::MAX, Ordering::Release);
-    let slow =
-        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
     let mut a = engine(&slow("out", publishing("127.0.0.1:0", "levels: 3", SERVER, "")));
     let port = publisher(&mut a, |node| node.port());
     let mut b = engine(&slow("net", subscribing(port, 4, CLIENT, "")));
@@ -389,6 +393,56 @@ fn the_sockets_wake_the_threads() {
     send_up_to(&mut a, 100, 110);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(counts(&mut b), (110, 0, 0, 0), "the datagrams woke the subscriber");
+    b.stop().unwrap();
+    a.stop().unwrap();
+}
+
+/// The timers wake both threads, which sleep 10 s at a time: the subscriber sends its first packets again, and the
+/// publisher, which started meanwhile, gets them; then the heartbeats come. After the publisher stops, the subscriber
+/// connects again after `reconnect`.
+#[test]
+fn the_timers_wake_the_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    SYMBOL.store(u64::MAX, Ordering::Release);
+    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // nobody listens there
+    let mut b = engine(&slow("net", subscribing(port, 1, CLIENT, "")));
+    std::thread::sleep(Duration::from_millis(300));
+    let params = ", heartbeat: 20ms, announce: 1h";
+    let mut a = engine(&slow("out", publishing(&format!("127.0.0.1:{port}"), "", SERVER, params)));
+    // The first packets go again after a second, then two
+    std::thread::sleep(Duration::from_millis(2700));
+    assert!(subscriber(&mut b, |node| node.connected()), "connected");
+    let before = subscriber(&mut b, |node| node.heartbeats());
+    std::thread::sleep(Duration::from_millis(300));
+    let heartbeats = subscriber(&mut b, |node| node.heartbeats()) - before;
+    assert!(heartbeats >= 5, "{heartbeats} heartbeats in 300 ms");
+    a.stop().unwrap(); // the subscriber knows at once
+    drop(a);
+    let mut a = engine(&slow("out", publishing(&format!("127.0.0.1:{port}"), "", SERVER, params)));
+    // Its first packets may come before the publisher listens: they go again after a second, then two
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(subscriber(&mut b, |node| (node.connected(), node.connections())), (true, 2));
+    b.stop().unwrap();
+    a.stop().unwrap();
+}
+
+/// A connection without packets for 5 s ends: the timers of QUIC wake both threads, which sleep 10 s at a time.
+/// Nothing else wakes them: no heartbeat, no announcement, no next connection.
+#[test]
+fn an_idle_connection_ends_on_threads_that_sleep() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    SYMBOL.store(u64::MAX, Ordering::Release);
+    let quiet = ", heartbeat: 1h, announce: 1h";
+    let mut a = engine(&slow("out", publishing("127.0.0.1:0", "", SERVER, quiet)));
+    let port = publisher(&mut a, |node| node.port());
+    let config = subscribing(port, 1, CLIENT, "").replace("reconnect: 50ms", "reconnect: 1h");
+    let mut b = engine(&slow("net", config));
+    wait_connected(&mut a, &mut b);
+    std::thread::sleep(Duration::from_millis(6500));
+    assert_eq!(publisher(&mut a, |node| node.clients()), 0, "the idle timer woke the publisher");
+    assert!(!subscriber(&mut b, |node| node.connected()), "the idle timer woke the subscriber");
     b.stop().unwrap();
     a.stop().unwrap();
 }
@@ -996,10 +1050,10 @@ fn quote_of(out: &mut Vec<u8>, sequence: u64, symbol: u64, flags: u16) {
     wire::append_message(out, sequence, 0, symbol, bytemuck::bytes_of(&QuoteMsg { seq: sequence }), flags);
 }
 
-/// A subscriber without a table of symbols, connected to the peer `fake`. The recorder reads the IDs as those of its
-/// table `main`.
-fn subscribing_to(fake: &Peer, params: &str) -> Engine {
-    engine(&format!(
+/// The config of a subscriber without a table of symbols, connected to the peer `fake`. The recorder reads the IDs as
+/// those of its table `main`.
+fn subscriber_of(fake: &Peer, params: &str) -> String {
+    format!(
         "
 symbols: [{{ type: main, capacity: 16 }}]
 nodes:
@@ -1009,7 +1063,7 @@ nodes:
   - {{ type: Flood, name: flood, thread: net }}
 ",
         fake.port()
-    ))
+    )
 }
 
 /// The latest values on a stream of the connection, in parts: the snapshot of a subscriber that connects, more than
@@ -1112,7 +1166,8 @@ fn a_gap_is_recovered_on_a_stream() {
 fn a_recovery_on_a_stream_is_tried_again() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut fake = Peer::publisher();
-    let mut b = subscribing_to(&fake, ", snapshot: true");
+    // The end of the wait before the next wakes the thread, which sleeps 10 s at a time
+    let mut b = engine(&slow("net", subscriber_of(&fake, ", snapshot: true")));
     let port = fake.port();
     fake.connected();
     let hello = |out: &mut Vec<u8>| {
@@ -1128,7 +1183,11 @@ fn a_recovery_on_a_stream_is_tried_again() {
     fake.answer(first, |_| {});
     let mut again = |fake: &mut Peer| {
         let (stream, next) = fake.request();
-        assert!(next - at >= Duration::from_secs(1), "tried again after {:?}", next - at);
+        let again = next - at;
+        assert!(
+            again >= Duration::from_secs(1) && again < Duration::from_secs(3),
+            "tried again after {again:?}"
+        );
         at = next;
         stream
     };
@@ -1149,6 +1208,16 @@ fn a_recovery_on_a_stream_is_tried_again() {
     fake.connection().close(Instant::now(), VarInt::from_u32(0), Bytes::from_static(b"bye"));
     fake.step();
     fake.connection = None;
+    // The handshake waits: the thread sleeps meanwhile, though the latest values are due, and the time to ask again
+    // passed
+    std::thread::sleep(Duration::from_millis(100));
+    let before = b.sleeps("net").unwrap().slept;
+    std::thread::sleep(Duration::from_millis(200));
+    let slept = b.sleeps("net").unwrap().slept - before;
+    assert!(
+        slept < 20,
+        "{slept} sleeps in 200 ms: the time to ask again woke the thread before the connection"
+    );
     fake.connected();
     fake.datagram(|out| {
         hello(out);
