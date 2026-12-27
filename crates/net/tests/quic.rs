@@ -365,6 +365,34 @@ fn messages_over_quic() {
     }
 }
 
+/// Both threads sleep 10 s at a time: only the sockets wake them in time, for each packet of the handshake, then for
+/// the datagrams. Nothing else may wake them: `with_node` does.
+#[test]
+fn the_sockets_wake_the_threads() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    SYMBOL.store(u64::MAX, Ordering::Release);
+    let slow =
+        |thread: &str, config: String| format!("threads: [{{ name: {thread}, interval: 10s }}]\n{config}");
+    let mut a = engine(&slow("out", publishing("127.0.0.1:0", "levels: 3", SERVER, "")));
+    let port = publisher(&mut a, |node| node.port());
+    let mut b = engine(&slow("net", subscribing(port, 4, CLIENT, "")));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(subscriber(&mut b, |node| node.connected()), "the handshake woke both threads");
+    assert_eq!(publisher(&mut a, |node| node.clients()), 1);
+    // Connected and quiet, the threads sleep: a socket watched for what it always is would wake them all the time
+    let slept = |engine: &Engine, thread| engine.sleeps(thread).unwrap().slept;
+    let before = (slept(&a, "out"), slept(&b, "net"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(slept(&a, "out") - before.0 < 10, "the publisher sleeps: {}", slept(&a, "out") - before.0);
+    assert!(slept(&b, "net") - before.1 < 10, "the subscriber sleeps: {}", slept(&b, "net") - before.1);
+    send_up_to(&mut a, 100, 110);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(counts(&mut b), (110, 0, 0, 0), "the datagrams woke the subscriber");
+    b.stop().unwrap();
+    a.stop().unwrap();
+}
+
 /// Handshakes that fail: the subscriber never counts a connection, receives nothing, and tries again; the publisher
 /// counts the refusals
 #[test]

@@ -467,12 +467,13 @@ The sockets are not blocking, and the node's thread reads and writes them in its
 `NodeContext::poll`. New and closed connections are checked every millisecond, so the loop calls the system for the data
 only. A UdpSubscriber reads at most 64 datagrams in a turn, one call each, before the other nodes of its thread.
 
-The `wait` of the thread (`spin`, `yield`, `sleep`) applies. The TCP nodes watch their sockets
-([threads](threads.md#waiting)): a sleeping thread wakes when one can be read, when one can be written and bytes wait
-for it, or when a subscriber connects. The TcpPublisher then checks its connections at once. Through threads that
-sleep, a round trip through a relay takes 189 µs, 2 ms before
-([benchmarks](benchmarks.md#tcp-nodes-that-watch-their-sockets)). The UDP nodes don't watch theirs yet: a sleeping
-thread reads them every `interval` of the thread, 50 µs by default.
+The `wait` of the thread (`spin`, `yield`, `sleep`) applies. The nodes watch their sockets
+([threads](threads.md#waiting)): those of TCP, of UDP and QUIC, and the connections of `recovery`. A sleeping thread
+wakes when one can be read, when one can be written and bytes wait for it, or when a subscriber connects: the
+publishers then check their connections at once. Through threads that sleep, a round trip through a TCP relay takes
+189 µs, 2 ms before ([benchmarks](benchmarks.md#tcp-nodes-that-watch-their-sockets)). The timers of the nodes don't
+wake a sleeping thread: the heartbeats, the announcements and the timers of QUIC go at its `interval`, 50 µs by
+default.
 
 ## Wire
 
@@ -503,7 +504,7 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | C++ | Rust | Why |
 |---|---|---|
 | Atomic counters, read on any thread | `engine.with_node("in", \|node: &TcpSubscriber\| node.gaps())` | The node stays on its thread |
-| `io: libuv`: the thread waits for its sockets | The TCP nodes: the same with `wait: sleep`; the UDP nodes: the thread reads them every `interval` | The UDP nodes are next |
+| `io: libuv`: the thread waits for its sockets; a timer of libuv for each QUIC connection | `wait: sleep`: the same for the sockets; the timers go at the `interval` of the thread | Timers of the nodes are next |
 | `connected()` from the TCP connection, without TLS | From the first frame, always | Messages published before the publisher accepts don't come |
 | OpenSSL | rustls | No C library to link and find; the same certificates, files and checks |
 | A self-signed certificate is its own `ca` | A certificate signed by the `ca` | webpki, the checker of rustls, refuses a self-signed leaf: make an authority, then the certificate |

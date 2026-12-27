@@ -1,0 +1,57 @@
+# B2: send udp, before 6c17358, after udp-watch, and a probe of after without the listener's check in step (not kept),
+# aligned builds, in turns, the order rotated each round, 9 rounds. Columns: side, case, median, p99, mean, outliers (ns).
+# round 1 before load { 2.27 2.94 3.30 }
+before	udp: 200000 messages, one every 10 µs	3538	19185	3921	38
+# round 1 after load { 2.33 2.94 3.29 }
+after	udp: 200000 messages, one every 10 µs	3689	21757	4204	59
+# round 1 probe load { 2.33 2.94 3.29 }
+probe	udp: 200000 messages, one every 10 µs	3650	20453	4097	79
+# round 2 after load { 2.33 2.94 3.29 }
+after	udp: 200000 messages, one every 10 µs	3594	22051	4100	99
+# round 2 probe load { 2.54 2.98 3.30 }
+probe	udp: 200000 messages, one every 10 µs	3520	18775	3887	42
+# round 2 before load { 2.54 2.98 3.30 }
+before	udp: 200000 messages, one every 10 µs	3475	19146	3854	39
+# round 3 probe load { 2.74 3.01 3.31 }
+probe	udp: 200000 messages, one every 10 µs	3497	18011	3897	58
+# round 3 before load { 2.74 3.01 3.31 }
+before	udp: 200000 messages, one every 10 µs	3513	19733	3884	17
+# round 3 after load { 2.76 3.01 3.31 }
+after	udp: 200000 messages, one every 10 µs	3559	18378	3903	48
+# round 4 before load { 2.76 3.01 3.31 }
+before	udp: 200000 messages, one every 10 µs	3591	19750	3972	33
+# round 4 after load { 2.78 3.01 3.31 }
+after	udp: 200000 messages, one every 10 µs	3576	19621	3960	49
+# round 4 probe load { 2.78 3.01 3.31 }
+probe	udp: 200000 messages, one every 10 µs	3561	19360	3938	26
+# round 5 after load { 2.78 3.01 3.31 }
+after	udp: 200000 messages, one every 10 µs	3536	11295	3856	36
+# round 5 probe load { 2.80 3.01 3.31 }
+probe	udp: 200000 messages, one every 10 µs	3538	19424	3955	40
+# round 5 before load { 2.80 3.01 3.31 }
+before	udp: 200000 messages, one every 10 µs	3510	18273	3882	41
+# round 6 probe load { 2.89 3.02 3.31 }
+probe	udp: 200000 messages, one every 10 µs	3629	21307	4088	45
+# round 6 before load { 2.89 3.02 3.31 }
+before	udp: 200000 messages, one every 10 µs	3720	23843	4275	100
+# round 6 after load { 2.98 3.04 3.32 }
+after	udp: 200000 messages, one every 10 µs	3557	17850	3885	27
+# round 7 before load { 2.98 3.04 3.32 }
+before	udp: 200000 messages, one every 10 µs	3555	18865	3920	39
+# round 7 after load { 3.14 3.07 3.33 }
+after	udp: 200000 messages, one every 10 µs	3595	14262	3901	19
+# round 7 probe load { 3.14 3.07 3.33 }
+probe	udp: 200000 messages, one every 10 µs	3552	19353	3937	34
+# round 8 after load { 3.21 3.09 3.33 }
+after	udp: 200000 messages, one every 10 µs	3564	10183	3846	13
+# round 8 probe load { 3.21 3.09 3.33 }
+probe	udp: 200000 messages, one every 10 µs	3623	19050	3979	14
+# round 8 before load { 3.21 3.09 3.33 }
+before	udp: 200000 messages, one every 10 µs	3603	13963	3893	17
+# round 9 probe load { 3.27 3.10 3.33 }
+probe	udp: 200000 messages, one every 10 µs	3715	11402	3993	26
+# round 9 before load { 3.27 3.10 3.33 }
+before	udp: 200000 messages, one every 10 µs	3559	9758	3854	19
+# round 9 after load { 3.25 3.10 3.33 }
+after	udp: 200000 messages, one every 10 µs	3620	19090	3964	22
+# end load { 3.25 3.10 3.33 }

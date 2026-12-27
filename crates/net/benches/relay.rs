@@ -9,7 +9,7 @@
 //! subscriber); `udp`, a UdpPublisher and a UdpSubscriber instead, each to the next; `quic`, the same with QUIC, each
 //! subscriber connected to the publisher before it; `sleep`, as `plain`, but every thread sleeps when it has nothing
 //! to do (`wait: sleep, interval: 1ms`, `io: libuv`), and the sender waits 3 ms after a message came back: the
-//! sockets wake the threads. `CASE=symbols` runs one.
+//! sockets wake the threads; `sleep-udp` and `sleep-quic`, the same over UDP and QUIC. `CASE=symbols` runs one.
 //!
 //! ```text
 //! NODENATIVE_CPP_ENGINE=$PWD/../nodenative/out/cmake/engine_sample cargo bench -p nodenative-net --bench relay
@@ -196,7 +196,7 @@ fn case_of(case: &str) -> Case {
 
 /// What a Rust thread does when it has nothing to do: `sleep`, with an interval of 1 ms as C++, in the case `sleep`
 fn wait_of(case: &str) -> &'static str {
-    if case == "sleep" { "wait: sleep, interval: 1ms" } else { "wait: spin" }
+    if case.starts_with("sleep") { "wait: sleep, interval: 1ms" } else { "wait: spin" }
 }
 
 /// The config of a relay, for both languages: its subscriber `input` and its publisher `output`
@@ -299,7 +299,7 @@ fn wait_for(what: &str, relay: &Relay, mut done: impl FnMut() -> bool) {
 fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     let shared = shared();
     let (warmup, trips, pause) = match case {
-        "sleep" => (SLEEP_WARMUP, SLEEP_TRIPS, PAUSE),
+        "sleep" | "sleep-udp" | "sleep-quic" => (SLEEP_WARMUP, SLEEP_TRIPS, PAUSE),
         _ => (WARMUP, TRIPS, Duration::ZERO),
     };
     shared.back.store(0, Ordering::Release);
@@ -311,7 +311,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
     let symbols = case == "symbols";
     let wait = wait_of(case);
     let ping = "messages: { Ping: sample.Status }";
-    let (mut sender, relay, mut receiver) = if case == "udp" {
+    let (mut sender, relay, mut receiver) = if case.ends_with("udp") {
         // Each subscriber before the publisher that sends to it: UDP doesn't wait
         let mut receiver = receiver(
             table,
@@ -338,7 +338,7 @@ fn round(cpp: Option<&str>, case: &str) -> Vec<u64> {
         let output =
             format!("type: UdpPublisher, params: {{ address: '127.0.0.1:{relay_in}', messages: [Ping] }}");
         (sender(table, wait, &output, symbols), relay, receiver)
-    } else if case == "quic" {
+    } else if case.ends_with("quic") {
         // Each subscriber connects to the publisher before it: the sender's, then the relay's
         let certs = common::certificates().display().to_string();
         let server = format!("quic: {{ cert: '{certs}/cert.pem', key: '{certs}/key.pem' }}");
@@ -438,7 +438,7 @@ fn main() {
         None => vec![("rust", None)],
     };
     let only = std::env::var("CASE").ok();
-    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp", "quic", "sleep"]
+    let cases: Vec<&str> = ["plain", "symbols", "tls", "udp", "quic", "sleep", "sleep-udp", "sleep-quic"]
         .into_iter()
         .filter(|case| only.as_deref().is_none_or(|only| only == *case))
         .collect();

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use nodenative_config::{ConfigError, Kind, Value, duration};
 use nodenative_core::latency::format_nanos;
-use nodenative_engine::{Node, NodeContext, NodeResult};
+use nodenative_engine::{Interest, Node, NodeContext, NodeResult, Watched, Watcher};
 use quinn_proto::StreamId;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -87,6 +87,8 @@ struct Params {
 /// its subscribers on the thread included.
 pub struct UdpSubscriber {
     name: String,
+    /// Of its thread: its socket, and the connection of a recovery, wake it
+    watcher: Watcher,
     address: SocketAddr,
     interface: Option<Ipv4Addr>,
     receive_buffer: Option<usize>,
@@ -128,7 +130,7 @@ struct Link {
 }
 
 struct Receiving {
-    socket: UdpSocket,
+    socket: Watched<UdpSocket>,
     buffer: Vec<u64>,
     sources: Vec<Sender>,
     /// The index in `sources` of the last datagram's: a publisher sends many in a row
@@ -174,7 +176,8 @@ struct Recovery<From> {
 
 /// The connection to the `recovery` of a publisher
 struct Tcp {
-    socket: Socket,
+    /// Watched for Write until it connects, then for Read
+    socket: Watched<Socket>,
     /// Until the connection is made
     connecting: bool,
 }
@@ -199,6 +202,7 @@ impl Node for UdpSubscriber {
         ctx.poll(if quic.is_some() { Self::step_quic } else { Self::step });
         Ok(Self {
             name: info.name.clone(),
+            watcher: ctx.watcher(),
             address,
             interface,
             receive_buffer,
@@ -228,6 +232,7 @@ impl Node for UdpSubscriber {
                 IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             };
             let socket = quic_socket(SocketAddr::new(any, 0), None, self.receive_buffer)
+                .and_then(|socket| self.watcher.watch(socket, Interest::Read))
                 .map_err(|e| format!("can't open a socket for {}: {e}", self.address))?;
             let client = Client::new(socket, quic.config.clone(), self.address, quic.server_name.clone())?;
             self.port.set(client.local_addr()?.port());
@@ -246,6 +251,7 @@ impl Node for UdpSubscriber {
             return Ok(());
         }
         let socket = udp_receiver(self.address, self.interface, self.receive_buffer)
+            .and_then(|socket| self.watcher.watch(socket, Interest::Read))
             .map_err(|e| format!("can't receive on {}: {e}", self.address))?;
         self.port.set(socket.local_addr()?.port());
         *self.receiving.borrow_mut() =
@@ -505,7 +511,9 @@ impl UdpSubscriber {
                     self.start(source, latest, Instant::now(), |source| {
                         let mut from = *address;
                         from.set_port(source.recovery_port);
-                        let socket = tcp_connect(from).map_err(|e| format!("recovery from {from}: {e}"))?;
+                        let socket = tcp_connect(from)
+                            .and_then(|socket| self.watcher.watch(socket, Interest::Write)) // until it connects
+                            .map_err(|e| format!("recovery from {from}: {e}"))?;
                         Ok((Tcp { socket, connecting: true }, format!("from {from}")))
                     })
                 } else {
@@ -693,8 +701,12 @@ impl Recovery<Tcp> {
                 return Ok(false);
             }
             self.from.connecting = false;
+            self.from
+                .socket
+                .set_interest(Interest::Read)
+                .map_err(|e| format!("can't watch the socket: {e}"))?;
         }
-        let count = match (&self.from.socket).read(room(&mut self.buffer, self.filled, 1)) {
+        let count = match (&*self.from.socket).read(room(&mut self.buffer, self.filled, 1)) {
             Ok(0) => return Err("closed by the publisher".into()),
             Ok(count) => count,
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {

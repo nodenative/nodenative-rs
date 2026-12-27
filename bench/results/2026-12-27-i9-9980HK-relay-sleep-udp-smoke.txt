@@ -1,0 +1,14 @@
+# CASE=sleep-udp, then CASE=sleep-quic cargo bench -p nodenative-net --bench relay, Rust only, B2 (the UDP and QUIC nodes
+# watch their sockets), not aligned. Load after: 3.37 2.58 3.01.
+relay	case	round	fastest	median	p99
+rust	sleep-udp	1	58.6	144.8	247.0
+rust	sleep-udp	2	55.9	179.5	261.8
+rust	sleep-udp	3	51.4	172.1	263.9
+rust	sleep-udp	4	56.3	184.4	248.7
+rust	sleep-udp	5	54.0	181.6	250.9
+relay	case	round	fastest	median	p99
+rust	sleep-quic	1	73.3	246.7	348.1
+rust	sleep-quic	2	72.9	234.1	350.8
+rust	sleep-quic	3	74.8	236.6	355.8
+rust	sleep-quic	4	74.1	247.9	346.5
+rust	sleep-quic	5	65.5	215.9	343.7

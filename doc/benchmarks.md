@@ -16,7 +16,8 @@ here:
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
   [conflation](#conflation), [snapshots](#snapshots), and the [recovery](#udp-recovery), [Parts](#udp-parts),
   [heartbeat after a loss](#udp-heartbeat-after-a-loss), [QUIC](#udp-over-quic) and its [recovery](#quic-recovery) of
-  UDP; through [threads that sleep](#tcp-nodes-that-watch-their-sockets)
+  UDP; through [threads that sleep](#tcp-nodes-that-watch-their-sockets), also
+  [over UDP and QUIC](#udp-and-quic-nodes-that-watch-their-sockets)
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
@@ -1135,6 +1136,33 @@ load 2.9 to 3.8 at the start of the rounds: indicative. C++ is nodenative `da435
 - **`tcp-burst` moves by 8 ns from one run to the next.** The first run found it slower in 5 of 5 rounds, 46.0 against
   41.4 ns ([results](../bench/results/2026-12-27-i9-9980HK-net-watch-ab.tsv)), with no interest changed in it (a
   probe counted none); the next runs found it slower in 3 of 6, then 3 of 7.
+
+### UDP and QUIC nodes that watch their sockets
+
+Since 2026-12-27 the UDP nodes watch their sockets too: with or without QUIC, and the connections of `recovery`
+([network](network.md#threads)). The relay bench got the cases `sleep-udp` and `sleep-quic`, as `sleep` over UDP and
+QUIC. Before (`6c17358`, the TCP nodes watch theirs) and after, aligned builds, in turns, the order swapped each round,
+7 rounds, 2026-12-27 19:14 to 19:39, load 2.8 to 5.2 at the start of the rounds: indicative. C++ is nodenative
+`da435d7`. Medians of the rounds:
+[2026-12-27-i9-9980HK-udp-watch-ab.tsv](../bench/results/2026-12-27-i9-9980HK-udp-watch-ab.tsv).
+
+| Case | Before | After | Rounds slower after |
+|---|---:|---:|---:|
+| relay `sleep-udp`, the Rust relay, µs p50 / p99 | 2044 / 2679 | 186 / 248 | 0 of 7 |
+| relay `sleep-udp`, the C++ relay, µs p50 / p99 | 999 / 1447 | 198 / 271 | 0 of 7 |
+| relay `sleep-quic`, the Rust relay, µs p50 / p99 | 1772 / 2648 | 246 / 349 | 0 of 7 |
+| relay `sleep-quic`, the C++ relay, µs p50 / p99 | 1021 / 1536 | 213 / 328 | 0 of 7 |
+| relay `udp`, every thread spins, µs p50 | 17.7 | 17.9 | 3 of 7 |
+| relay `quic`, every thread spins, µs p50 | 29.3 | 29.7 | 5 of 7 |
+| send `udp`, ns p50 | 3536 | 3592 | 7 of 7 |
+
+- **Through threads that sleep, a round trip over UDP takes 186 µs instead of 2 ms, over QUIC 246 µs instead of 1.8
+  ms**: as through the C++ relay, 198 and 213 µs. QUIC adds 60 µs to UDP in Rust, 15 in C++: why is not known yet.
+- **The stage `send` of UDP is as before, within the noise.** The first run found it 75 ns slower in 7 of 7 rounds.
+  Again with a probe that leaves out the only new code on that path, a test of the listener in the idle steps
+  ([results](../bench/results/2026-12-27-i9-9980HK-udp-watch-send-probe.tsv), 9 rounds, load 2.3 to 3.3): 40 ns slower
+  at p50 in 6 of 9, the mean 12 ns faster in 5 of 9, the probe 20 ns slower in 5 of 9. The p50 of one build moves by
+  250 ns from one round to the next. With threads that spin, the nodes put no socket in a poller.
 
 ## URI templates
 
