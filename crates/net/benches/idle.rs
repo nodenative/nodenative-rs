@@ -4,7 +4,7 @@
 //! engine: the CPU time of the process alone. `CASE=udp` runs one.
 //!
 //! Prints, for each case and round: the wakes of the publisher's thread and of the subscriber's in a second, and the
-//! CPU time of the process (user and system) in a second, in milliseconds.
+//! CPU time of the process (user and system) in a second, in milliseconds: on Unix, `-` elsewhere.
 
 use std::time::{Duration, Instant};
 
@@ -129,15 +129,21 @@ fn connected(case: &str) -> (Engine, Engine) {
     }
 }
 
-/// The CPU time of the process so far: user and system
-fn cpu_time() -> Duration {
+/// The CPU time of the process so far: user and system. `None` off Unix.
+#[cfg(unix)]
+fn cpu_time() -> Option<Duration> {
     // SAFETY: rusage is plain integers, for which zeros are valid
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `usage` is a valid rusage for the call to fill
     let result = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
     assert_eq!(result, 0, "getrusage: {}", std::io::Error::last_os_error());
     let time = |time: libc::timeval| Duration::new(time.tv_sec as u64, time.tv_usec as u32 * 1000);
-    time(usage.ru_utime) + time(usage.ru_stime)
+    Some(time(usage.ru_utime) + time(usage.ru_stime))
+}
+
+#[cfg(not(unix))]
+fn cpu_time() -> Option<Duration> {
+    None
 }
 
 fn main() {
@@ -156,13 +162,15 @@ fn main() {
             let before = wakes(&engines);
             std::thread::sleep(IDLE);
             let after = wakes(&engines);
-            let (seconds, cpu) = (start.elapsed().as_secs_f64(), cpu_time() - cpu);
+            let seconds = start.elapsed().as_secs_f64();
+            let cpu = cpu_time().zip(cpu).map(|(now, then)| now - then);
+            let cpu =
+                cpu.map_or_else(|| "-".into(), |cpu| format!("{:.1}", cpu.as_secs_f64() * 1000.0 / seconds));
             let per_second = |count: u64| count as f64 / seconds;
             println!(
-                "{case}\t{round}\t{:.0}\t{:.0}\t{:.1}",
+                "{case}\t{round}\t{:.0}\t{:.0}\t{cpu}",
                 per_second(after.0 - before.0),
-                per_second(after.1 - before.1),
-                cpu.as_secs_f64() * 1000.0 / seconds
+                per_second(after.1 - before.1)
             );
             if let Some((a, b)) = &mut engines {
                 b.stop().unwrap();
