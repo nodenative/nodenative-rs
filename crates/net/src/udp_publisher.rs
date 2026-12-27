@@ -18,11 +18,11 @@ use serde::de::IgnoredAny;
 use tracing::{info, warn};
 
 use crate::params::{
-    address, bytes, interface, one_second, params, random_session, refuse_later, require_thread, symbol_store,
+    address, bytes, interface, one_second, params, random_session, refuse_later, require_thread,
 };
 use crate::quic::{self, Change, Link, Server};
 use crate::sockets::{error, quic_socket, udp_sender, write_some};
-use crate::stream::{Feed, Hello, Latest, PART, Snapshot, Stream};
+use crate::stream::{Feed, Hello, Latest, PART, Snapshot, Stream, Tables};
 use crate::{tls, wire};
 
 /// How often the announcement and the heartbeat are checked
@@ -128,6 +128,8 @@ pub struct UdpPublisher {
     client_certificates: bool,
     quic_recovery: bool,
     symbols: Option<Arc<SymbolStore>>,
+    /// With `symbols`, until the start: the tables of the symbols, and of those their `SymbolIdOf` fields name
+    tables: RefCell<Option<Tables>>,
     ring: NodeRing,
     latency: Option<Rc<LatencyRecorder>>,
     running: RefCell<Option<Running>>,
@@ -227,12 +229,11 @@ impl<To> Recovery<To> {
         &mut self,
         latest: &Latest,
         feed: &mut Feed,
-        symbols: Option<&SymbolStore>,
         mut write: impl FnMut(&mut To, &[u8]) -> Result<usize, String>,
     ) -> Result<Flushed, String> {
         let mut busy = false;
         if !self.encoded && self.frames.out.len() - self.sent < PART {
-            let mut names = feed.names(symbols);
+            let mut names = feed.names();
             self.encoded = latest.encode_part(&mut self.frames, &mut self.snapshot, PART, &mut names);
             busy = true;
         }
@@ -278,7 +279,8 @@ impl Node for UdpPublisher {
         let interface = interface(&params)?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
-        let symbols = symbol_store(ctx, &params)?;
+        let tables = Tables::of_params(ctx, &params)?;
+        let symbols = tables.as_ref().map(|tables| tables.main().clone());
         let read = MsgSymbols::table_or_any(symbols.as_ref());
         let ring = if latency.is_some() {
             ctx.timed_ring(messages, capacity, read)?
@@ -301,6 +303,7 @@ impl Node for UdpPublisher {
             quic,
             quic_recovery,
             symbols,
+            tables: RefCell::new(tables),
             ring,
             latency,
             running: RefCell::new(None),
@@ -317,7 +320,7 @@ impl Node for UdpPublisher {
     }
 
     fn pre_start_receive(&self) -> NodeResult {
-        let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?)?;
+        let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?, self.tables.take())?;
         let session = random_session();
         let now = Instant::now();
         let mut latest = None;
@@ -513,12 +516,11 @@ impl UdpPublisher {
             return false;
         };
         let stream = &mut udp.stream;
-        let symbols = self.symbols.as_deref();
-        let taken = feed.take(|taken, buffer| {
+        let taken = feed.take(|taken, names| {
             if let Some(latest) = latest {
                 latest.store(&taken);
             }
-            stream.encode(&taken, symbols, buffer);
+            stream.encode(&taken, names);
         });
         self.sent.set(self.sent.get() + taken as u64);
         // The messages go before the clock is read: about 30 ns
@@ -530,7 +532,7 @@ impl UdpPublisher {
         if now >= *next_check {
             *next_check = now + CHECK;
             if !udp.stream.announcing() && now.duration_since(*last_announce) >= self.announce {
-                let mut names = feed.names(symbols);
+                let mut names = feed.names();
                 udp.stream.announce(self.hello(*session), &mut names);
                 *last_announce = now;
             }
@@ -568,13 +570,12 @@ impl UdpPublisher {
         else {
             return false;
         };
-        let symbols = self.symbols.as_deref();
-        let taken = feed.take(|taken, buffer| {
+        let taken = feed.take(|taken, names| {
             if let Some(latest) = latest {
                 latest.store(&taken);
             }
             for (_, subscriber) in server.ready() {
-                subscriber.stream.encode(&taken, symbols, buffer);
+                subscriber.stream.encode(&taken, names);
             }
         });
         self.sent.set(self.sent.get() + taken as u64);
@@ -590,7 +591,7 @@ impl UdpPublisher {
                 if sent.lost != 0 {
                     // What waited is lost, with the Names and Symbols in it: they go again
                     lost += sent.lost;
-                    stream.announce(self.hello(*session), &mut feed.names(symbols));
+                    stream.announce(self.hello(*session), &mut feed.names());
                 }
                 waiting |= !stream.out.is_empty();
             }
@@ -623,7 +624,7 @@ impl UdpPublisher {
             let idle = self.heartbeat_due.replace(false) || now.duration_since(*last_send) >= self.heartbeat;
             for (_, Subscriber { stream, .. }) in server.ready() {
                 if announce && !stream.announcing() {
-                    stream.announce(self.hello(*session), &mut feed.names(symbols));
+                    stream.announce(self.hello(*session), &mut feed.names());
                 }
                 if idle {
                     wire::append_heartbeat(&mut stream.out, feed.sequence, 0); // also keeps the connection open
@@ -663,9 +664,8 @@ impl UdpPublisher {
             subscriber.recoveries.push(Recovery::new(id, names, self.hello(session), feed.sequence));
         }
         let Some(latest) = latest else { return false };
-        let symbols = self.symbols.as_deref();
         subscriber.recoveries.retain_mut(|recovery| {
-            match recovery.flush(latest, feed, symbols, |&mut id, data| link.write(id, data)) {
+            match recovery.flush(latest, feed, |&mut id, data| link.write(id, data)) {
                 Ok(Flushed::Done) => {
                     link.finish(recovery.to);
                     self.recovered(link.address(), &recovery.snapshot);
@@ -748,12 +748,11 @@ impl UdpPublisher {
     /// once all went. Returns whether it appended or wrote anything.
     fn flush_recoveries(&self, udp: &mut Udp, feed: &mut Feed, latest: &mut Option<Latest>) -> bool {
         let Some(latest) = latest else { return false };
-        let symbols = self.symbols.as_deref();
         let mut busy = false;
         udp.recoveries.retain_mut(|recovery| {
             let write =
                 |to: &mut Peer, data: &[u8]| write_some(&to.stream, data, &mut 0).map_err(|e| e.to_string());
-            match recovery.flush(latest, feed, symbols, write) {
+            match recovery.flush(latest, feed, write) {
                 Ok(Flushed::Idle) => true,
                 Ok(Flushed::Busy) => {
                     busy = true;

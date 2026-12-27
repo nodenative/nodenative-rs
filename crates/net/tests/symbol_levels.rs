@@ -404,7 +404,8 @@ fn trade(out: &mut Vec<u8>, n: u64, symbol: u64) {
 }
 
 /// From an older publisher, the type of each Symbol frame alone: read when it is the type of the table or one of its
-/// parents. From a newer one, the levels of its Hello, for the frames of that type.
+/// parents. From a newer one, the levels of its Hello, for the frames of that type; those of other types are of the
+/// tables that `SymbolIdOf` fields name, none here.
 #[test]
 fn levels_of_the_hello_or_types_of_the_frames() {
     let _serial = serial();
@@ -448,11 +449,11 @@ fn levels_of_the_hello_or_types_of_the_frames() {
     short[at..at + 4].copy_from_slice(&stock_size.to_le_bytes());
     wire::append_symbol(&mut out, 1, &RecordInfo { size: stock_size, ..*info }, &short, 0);
     trade(&mut out, 2, 1);
-    // A frame of another type than the Hello's: its type alone, a ticker
+    // A frame of another type than the Hello's, a ticker: not of the table of the messages' symbols
     wire::append_symbol(&mut out, 2, TickerSym::INFO, bytemuck::bytes_of(&ticker), 0);
     trade(&mut out, 3, 2);
     fake.send(&out, (3, 2));
-    assert_eq!(errors(), [refused(2, "options")], "said again for another session");
+    assert_eq!(errors(), Vec::<String>::new(), "not read: not refused");
     assert_eq!((fake.currency("S2"), fake.currency("S3"), fake.currency("S1")), (Some(978), Some(978), None));
     let options = fake.subscriber.symbol_table::<Flex<OptionSym>>().unwrap();
     let find = |symbol: &str| options.find(&**option(symbol, 0)).unwrap();

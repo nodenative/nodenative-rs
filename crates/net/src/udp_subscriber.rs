@@ -220,7 +220,7 @@ impl Node for UdpSubscriber {
     }
 
     fn pre_start_publish(&self) -> NodeResult {
-        self.decoder.start();
+        self.decoder.start()?;
         if let Some(quic) = &self.quic {
             // Any address and port of the host, of the family of the publisher's
             let any = match self.address.ip() {
@@ -618,6 +618,16 @@ impl UdpSubscriber {
         (true, latest.recovery.take().map(|recovery| recovery.from))
     }
 
+    /// For the benches: reads `frames`, aligned to 8, as frames of one publisher, on the node's thread, as it reads
+    /// those of a datagram. Returns the nanoseconds; None if they were not whole and valid.
+    #[doc(hidden)]
+    pub fn time_read(&self, source: &mut BenchSource, frames: &[u8]) -> Option<u64> {
+        let start = Instant::now();
+        let read = self.handle(&mut source.0, frames);
+        let ns = start.elapsed().as_nanos() as u64;
+        read.then_some(ns)
+    }
+
     /// Handles the frames of a datagram. Returns whether they were whole and valid.
     fn handle(&self, source: &mut Source, datagram: &[u8]) -> bool {
         let mut offset = 0;
@@ -632,6 +642,17 @@ impl UdpSubscriber {
                 Err(_) => return false,
             }
         }
+    }
+}
+
+/// For the benches: what a UdpSubscriber's `time_read` knows of the publisher, from one call to the next
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BenchSource(Source);
+
+impl fmt::Debug for BenchSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BenchSource").finish_non_exhaustive()
     }
 }
 

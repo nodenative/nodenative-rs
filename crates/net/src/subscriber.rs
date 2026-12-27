@@ -161,7 +161,7 @@ impl Node for TcpSubscriber {
     }
 
     fn pre_start_publish(&self) -> NodeResult {
-        self.decoder.start();
+        self.decoder.start()?;
         let mut state = self.state.borrow_mut();
         state.next_attempt = Some(Instant::now());
         info!("{self}");

@@ -145,7 +145,8 @@ assert_eq!(json, r#"{"order_id":7,"risk_flow":"slow"}"#);
 - A table of the config names the symbols of the tables before it by their text
   ([tables](tables.md#symbols-from-a-table)): options name their underlying stock, from a table loaded after the
   stocks.
-- An ID is one of its process: the network nodes copy a `SymbolIdOf` as it is, for now.
+- An ID is one of its process: between processes, the network nodes with `symbols` send the symbols that a field
+  names, and the subscriber writes its own IDs ([network](network.md#symbolidof-fields)).
 
 ## Changes of a table: SymbolPublisher
 

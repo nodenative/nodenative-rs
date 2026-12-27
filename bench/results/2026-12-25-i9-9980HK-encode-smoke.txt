@@ -1,0 +1,8 @@
+# 2026-12-25 16:44, the first run, 3 rounds, load 11.8
+message       encode (ns)        read (ns)
+plain                21.9             29.3
+refs                 45.3             55.3
+# 2026-12-25 17:28, after the fixes, the command of bench/README.md, load 3.95
+message       encode (ns)        read (ns)
+plain                26.8             37.1
+refs                 49.3             66.3

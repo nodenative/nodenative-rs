@@ -12,6 +12,7 @@ mod quic;
 mod sockets;
 mod stream;
 mod subscriber;
+mod tables;
 mod tls;
 mod udp_publisher;
 mod udp_subscriber;
@@ -20,8 +21,12 @@ pub mod wire;
 use nodenative_engine::{Registry, RegistryError};
 
 pub use publisher::TcpPublisher;
+#[doc(hidden)]
+pub use stream::BenchStream;
 pub use subscriber::TcpSubscriber;
 pub use udp_publisher::UdpPublisher;
+#[doc(hidden)]
+pub use udp_subscriber::BenchSource;
 pub use udp_subscriber::UdpSubscriber;
 
 nodenative_engine::register_node!(TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber);

@@ -40,6 +40,7 @@ pub use disruptor::DisruptorNode;
 pub use engine::Engine;
 pub use error::EngineError;
 pub use latency::{LatencyConfig, LatencyMonitor, LatencyOptions};
+pub use local::SymbolStores;
 pub use lvc::{LvcNode, LvcReader, RawLvcReader};
 pub use node::{NamedPublisher, Node, NodeContext, NodeInfo, NodeResult};
 pub use printer::MsgPrinter;

@@ -9,13 +9,14 @@ use std::sync::Arc;
 use nodenative_config::Value;
 use nodenative_core::latency::{LatencyRecorder, cpu_ticks};
 use nodenative_core::{
-    MsgSymbols, PublishError, RawRecord, RecordId, RecordInfo, SymbolId, SymbolLevel, SymbolStore,
+    MsgSymbols, PublishError, RawRecord, RecordId, RecordInfo, SymbolId, SymbolIdPlace, SymbolLevel,
+    SymbolStore,
 };
 use nodenative_engine::{NamedPublisher, Node, NodeContext, NodeResult};
 use tracing::{error, info, warn};
 
-use crate::params::symbol_store;
-use crate::wire::{self, CONFLATED, Frame, WireError};
+use crate::tables::RefTables;
+use crate::wire::{self, CONFLATED, Frame, NameView, WireError};
 
 /// The largest name number of a publisher
 const MAX_NAMES: u32 = 1 << 16;
@@ -29,6 +30,10 @@ pub(crate) struct Decoder {
     kind: &'static str,
     name: String,
     symbols: Option<Arc<SymbolStore>>,
+    /// With `symbols`: our tables, and from the start those that the `SymbolIdOf` fields of the messages name
+    tables: RefCell<Option<RefTables>>,
+    /// For a received symbol
+    buffers: RefCell<Buffers>,
     names: Vec<NamedPublisher>,
     latency: Option<Rc<LatencyRecorder>>,
     /// With `latency`: the `cpu_ticks` of the last read of the socket
@@ -60,6 +65,58 @@ struct Started {
     info: &'static RecordInfo,
     /// Holds a record of that version with the capacities of the name
     converted: Vec<u64>,
+    /// With `symbols`: the `SymbolIdOf` fields of that version, and the index of our table of each
+    refs: Vec<SymbolIdPlace>,
+    ref_tables: Vec<u32>,
+}
+
+/// Buffers for the records that come with the publisher's IDs, which become ours
+#[derive(Default)]
+struct Buffers {
+    /// A received symbol in the version of our table
+    key: Vec<u64>,
+    /// A copy of a record, aligned to 8
+    copy: Vec<u64>,
+}
+
+/// Where the IDs of a `SymbolIdOf` field of the publisher go
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Map {
+    /// Nowhere: our table doesn't read the publisher's
+    #[default]
+    None,
+    /// To the table of the messages' symbols
+    Main,
+    /// `ref_maps[i]` of the source
+    Table(u32),
+}
+
+/// A table of the publisher that only `SymbolIdOf` fields name, and the one of ours that reads it
+struct RefMap {
+    /// The type of its Symbol frames
+    frames: u64,
+    /// Our table, and the bytes of its symbols it reads ([`RecordInfo::common_prefix`]); `None` for none
+    table: Option<(u32, u32)>,
+    /// By the publisher's index: the ID in our table, `UNDEFINED` for one not there
+    symbols: Vec<SymbolId>,
+    /// The publisher's indexes of the symbols received partly filled: the bytes filled so far
+    partly: HashMap<u64, u32>,
+    /// The map of each `SymbolIdOf` field of our table's symbols, once `described`
+    refs: Vec<Map>,
+    described: bool,
+}
+
+impl RefMap {
+    fn new(frames: u64, table: Option<(u32, u32)>) -> Self {
+        Self {
+            frames,
+            table,
+            symbols: Vec::new(),
+            partly: HashMap::new(),
+            refs: Vec::new(),
+            described: false,
+        }
+    }
 }
 
 /// What a publisher told: its session, names and sequence
@@ -75,8 +132,13 @@ pub(crate) struct Source {
     symbols: Vec<SymbolId>,
     /// The publisher's indexes of the symbols received partly filled: the bytes filled so far
     partly: HashMap<u64, u32>,
-    /// A received symbol in the version of our table
-    symbol_key: Vec<u64>,
+    /// By the publisher's number of a name: the map of each `SymbolIdOf` field of our version of its message
+    name_maps: Vec<Vec<Map>>,
+    /// The map of each `SymbolIdOf` field of the symbols of our table, once `main_described`
+    main_refs: Vec<Map>,
+    main_described: bool,
+    /// The publisher's tables that only `SymbolIdOf` fields name, from its Names
+    ref_maps: Vec<RefMap>,
     /// A symbol was refused: said once
     refused_symbol: bool,
     /// From its Hello, with our table: the levels of the type of its table. `None` from an older publisher.
@@ -143,7 +205,8 @@ impl Decoder {
         params: &Value,
         kind: &'static str,
     ) -> NodeResult<Self> {
-        let symbols = symbol_store(ctx, params)?;
+        let tables = RefTables::of_params(ctx, params, "come from")?;
+        let symbols = tables.as_ref().map(|tables| tables.main().clone());
         let messages =
             params.get("messages").ok_or_else(|| params.error("messages: the names to publish"))?;
         // Without symbols, those of the publisher's messages, whatever their table
@@ -153,6 +216,8 @@ impl Decoder {
             kind,
             name: ctx.info().name.clone(),
             symbols,
+            tables: RefCell::new(tables),
+            buffers: RefCell::default(),
             names,
             latency,
             read_ticks: Cell::new(0),
@@ -172,17 +237,23 @@ impl Decoder {
         self.track_keys = true;
     }
 
-    /// At the start: the versions and capacities of the dispatchers are known
-    pub(crate) fn start(&self) {
-        *self.locals.borrow_mut() = self
-            .names
-            .iter()
-            .map(|local| {
-                let (info, capacities) = (local.dispatcher.info(), local.dispatcher.capacities());
-                let size = info.required_size(&capacities).expect("the dispatcher checked the capacities");
-                Started { info, converted: vec![0; size.div_ceil(8)] }
-            })
-            .collect();
+    /// At the start: the versions and capacities of the dispatchers are known. With `symbols`, an error for a
+    /// `SymbolIdOf` field whose table the engine doesn't have.
+    pub(crate) fn start(&self) -> Result<(), String> {
+        let mut tables = self.tables.borrow_mut();
+        let mut locals = Vec::with_capacity(self.names.len());
+        for local in &self.names {
+            let (info, capacities) = (local.dispatcher.info(), local.dispatcher.capacities());
+            let size = info.required_size(&capacities).expect("the dispatcher checked the capacities");
+            // The IDs of its SymbolIdOf fields are the publisher's: each names a table of ours
+            let (refs, ref_tables) = match tables.as_mut() {
+                Some(tables) => tables.places_of(info, &format!("message {}", local.name))?,
+                None => (Vec::new(), Vec::new()),
+            };
+            locals.push(Started { info, converted: vec![0; size.div_ceil(8)], refs, ref_tables });
+        }
+        *self.locals.borrow_mut() = locals;
+        Ok(())
     }
 
     /// The socket was read: with `latency`, the messages in what it read are measured from now
@@ -258,6 +329,10 @@ impl Decoder {
                     }
                 }
                 source.names[id as usize] = remote;
+                let refs = remote.local.is_some_and(|at| !self.locals.borrow()[at].refs.is_empty());
+                if self.symbols.is_some() && (view.refs.counts.tables != 0 || refs) {
+                    self.map_refs(source, &remote, &view, first);
+                }
             }
             wire::Kind::Symbol => {
                 let view = frame.symbol()?;
@@ -266,23 +341,24 @@ impl Decoder {
                     if index >= MAX_SYMBOLS {
                         return Err(WireError(format!("symbol index {index}, at most {}", MAX_SYMBOLS - 1)));
                     }
-                    if source.symbols.len() <= index as usize {
-                        source.symbols.resize(index as usize + 1, SymbolId::UNDEFINED);
-                    }
-                    // Within a session an index keeps its symbol: a UDP announcement sends the Symbol frames
-                    // again, and only an index without a symbol yet needs the lookup by identity. One received
-                    // partly filled is filled when it comes with more.
-                    let local = source.symbols[index as usize];
-                    if !local.is_defined() {
+                    // The table of the messages' symbols, or one that SymbolIdOf fields name: its type tells (an
+                    // older publisher has only the first, and no levels in its Hello). Before the Hello nothing
+                    // tells: a UDP subscriber that started later gets them again after the Hello of the next
+                    // announcement.
+                    let main = source.levels.is_none_or(|levels| levels.type_id == view.symbol.type_id);
+                    // A symbol that our table has whole costs a load: the lookup and the part to read are for the
+                    // others
+                    if source.session != 0 && main && !source.known(index) {
                         let prefix = prefix_of(table.info(), source, &view.symbol);
-                        let filled = view.filled().min(prefix);
-                        let local = self.add_symbol(table, source, &view, prefix);
-                        source.symbols[index as usize] = local;
-                        if local.is_defined() && filled < prefix {
-                            source.partly.insert(index, filled);
+                        self.receive_symbol(source, None, prefix, &view);
+                    }
+                    for m in 0..source.ref_maps.len() {
+                        let map = &source.ref_maps[m];
+                        if let Some((_, prefix)) = map.table
+                            && map.frames == view.symbol.type_id
+                        {
+                            self.receive_symbol(source, Some(m), prefix.min(view.symbol.fixed_size), &view);
                         }
-                    } else if !source.partly.is_empty() {
-                        self.fill_symbol(table, source, &view, local);
                     }
                 }
             }
@@ -382,16 +458,84 @@ impl Decoder {
         }
     }
 
-    /// The ID in our table of a symbol of the publisher, added if it is not there; `UNDEFINED` for one that our table
-    /// doesn't read (`prefix` 0), a wrong record, or a full table
-    fn add_symbol(
+    /// A symbol of the publisher, into our table of the messages' symbols (`map` `None`) or the one of a `RefMap`. An
+    /// index is the same symbol for the whole session of the publisher: a symbol announced again is known, and costs no
+    /// lookup. One that failed (our table full, a record not valid) is tried again. One received partly filled is
+    /// filled when it comes with more. `prefix`: the bytes of the publisher's struct that our table reads.
+    fn receive_symbol(
         &self,
-        table: &SymbolStore,
         source: &mut Source,
-        view: &wire::SymbolView<'_>,
+        map: Option<usize>,
         prefix: u32,
+        view: &wire::SymbolView<'_>,
+    ) {
+        let index = view.symbol.index; // below MAX_SYMBOLS
+        let filled = view.filled().min(prefix);
+        let (symbols, partly) = source.symbols_of(map);
+        if symbols.len() <= index as usize {
+            symbols.resize(index as usize + 1, SymbolId::UNDEFINED);
+        }
+        let local = symbols[index as usize];
+        if !local.is_defined() {
+            let id = self.intern_symbol(source, map, prefix, view);
+            let (symbols, partly) = source.symbols_of(map);
+            symbols[index as usize] = id;
+            if id.is_defined() && filled < prefix {
+                partly.insert(index, filled);
+            }
+        } else if let Some(&before) = partly.get(&index)
+            && filled > before
+            && self.intern_symbol(source, map, prefix, view) == local
+        {
+            let (_, partly) = source.symbols_of(map);
+            if filled < prefix {
+                partly.insert(index, filled);
+            } else {
+                partly.remove(&index);
+            }
+        }
+    }
+
+    /// The ID in our table of a symbol of the publisher, added if it is not there; `UNDEFINED` for one that our table
+    /// doesn't read (`prefix` 0), a wrong record, or a full table: said once
+    fn intern_symbol(
+        &self,
+        source: &mut Source,
+        map: Option<usize>,
+        prefix: u32,
+        view: &wire::SymbolView<'_>,
     ) -> SymbolId {
-        let info = table.info();
+        match self.intern(source, map, prefix, view) {
+            Ok(id) => id,
+            Err(refused) => {
+                if !source.refused_symbol {
+                    source.refused_symbol = true;
+                    error!(
+                        "{} {}: symbol {} of publisher {}: {refused}; its messages are dropped, and the next refused \
+                         symbols are not logged",
+                        self.kind, self.name, view.symbol.index, source.publisher
+                    );
+                }
+                SymbolId::UNDEFINED
+            }
+        }
+    }
+
+    fn intern(
+        &self,
+        source: &Source,
+        map: Option<usize>,
+        prefix: u32,
+        view: &wire::SymbolView<'_>,
+    ) -> Result<SymbolId, String> {
+        let tables = self.tables.borrow();
+        let tables = tables.as_ref().expect("a subscriber with symbols has tables");
+        let (table, refs) = match map {
+            None => (0, &source.main_refs),
+            Some(m) => (source.ref_maps[m].table.map_or(0, |(table, _)| table), &source.ref_maps[m].refs),
+        };
+        let ours = &tables.tables[table as usize];
+        let info = ours.store.info();
         let header = &view.symbol;
         // The arrays come with the struct of the type that declares them, or of one derived from it
         let valid = if info.has_descriptors(prefix) {
@@ -399,48 +543,194 @@ impl Decoder {
         } else {
             view.record.len() >= header.fixed_size as usize
         };
-        let refused = if prefix == 0 {
-            format!("of another type, version {}, that a table {info} doesn't read", header.version)
-        } else if !valid {
-            "a record shorter than its struct, or whose arrays go past its end".into()
-        } else {
-            match table.intern_received(prefix, view.filled(), view.record, &mut source.symbol_key) {
-                Ok(id) => return id,
-                Err(full) => full.to_string(),
-            }
-        };
-        if !source.refused_symbol {
-            source.refused_symbol = true;
-            error!(
-                "{} {}: symbol {} of publisher {}: {refused}; its messages are dropped, and the next refused symbols \
-                 are not logged",
-                self.kind, self.name, header.index, source.publisher
-            );
+        if prefix == 0 {
+            return Err(format!(
+                "of another type, version {}, that a table {info} doesn't read",
+                header.version
+            ));
         }
-        SymbolId::UNDEFINED
+        if !valid {
+            return Err("a record shorter than its struct, or whose arrays go past its end".into());
+        }
+        let mut buffers = self.buffers.borrow_mut();
+        let Buffers { key, copy } = &mut *buffers;
+        let mut record = view.record;
+        if !ours.places.is_empty() {
+            // Its SymbolIdOf fields name the publisher's symbols: ours instead. One the publisher didn't send before
+            // (a cycle), or of a table that ours doesn't read, is UNDEFINED.
+            let copy = copy_aligned(copy, view.record);
+            info.map_symbol_ids(&ours.places, copy, prefix, |place, id| {
+                source.our_symbol(refs.get(place).copied().unwrap_or_default(), id)
+            });
+            record = copy;
+        }
+        // The fields the publisher filled: the others are 0 there, and stay to fill here
+        ours.store.intern_received(prefix, view.filled(), record, key).map_err(|full| full.to_string())
     }
 
-    /// A symbol received partly filled comes again: fills what it has more
+    /// The maps of the `SymbolIdOf` fields of a Name of the publisher: each table it names goes into one of ours,
+    /// from the first Name that names it, also a Name we don't publish (the publisher sends a symbol once). When
+    /// several of ours read it, the first field that names it decides.
     #[cold]
-    fn fill_symbol(
-        &self,
-        table: &SymbolStore,
-        source: &mut Source,
-        view: &wire::SymbolView<'_>,
-        local: SymbolId,
-    ) {
-        let index = view.symbol.index;
-        let Some(&before) = source.partly.get(&index) else { return };
-        let prefix = prefix_of(table.info(), source, &view.symbol);
-        let filled = view.filled().min(prefix);
-        if filled <= before || self.add_symbol(table, source, view, prefix) != local {
+    fn map_refs(&self, source: &mut Source, remote: &RemoteName, view: &NameView<'_>, first: bool) {
+        let tables = self.tables.borrow();
+        let Some(tables) = tables.as_ref() else { return };
+        let refs = &view.refs;
+        let main = source.levels.map(|levels| levels.type_id);
+        for t in 0..refs.counts.tables {
+            let named = refs.table(t);
+            if Some(named.frames) == main || source.ref_maps.iter().any(|map| map.frames == named.frames) {
+                continue;
+            }
+            let levels = refs.levels_of(&named);
+            let identity = levels[usize::from(named.identity)].type_id; // the Name checked it
+            let mut readers = (0..).zip(&tables.tables).filter_map(|(r, ours)| {
+                let prefix = ours.store.info().common_prefix(&levels, Some(identity));
+                (prefix != 0).then_some((r, prefix))
+            });
+            if let (only, None) = (readers.next(), readers.next()) {
+                source.ref_maps.push(RefMap::new(named.frames, only));
+            }
+        }
+        self.describe(source, tables, view);
+        let Some(at) = remote.local else { return };
+        let id = view.name.name_id as usize;
+        if source.name_maps.len() <= id {
+            source.name_maps.resize_with(id + 1, Vec::new);
+        }
+        let locals = self.locals.borrow();
+        let local = &locals[at];
+        if local.refs.is_empty() || refs.counts.tables == 0 {
+            if first && has_places(local.info, &local.refs, remote.fixed_size) {
+                error!(
+                    "{} {}: message {} of publisher {} comes without the tables of its SymbolIdOf fields (the \
+                     publisher has no symbols, or is older): those that name a symbol are dropped",
+                    self.kind, self.name, self.names[at].name, source.publisher
+                );
+            }
+            source.name_maps[id] = vec![Map::None; local.refs.len()];
             return;
         }
-        if filled < prefix {
-            source.partly.insert(index, filled);
-        } else {
-            source.partly.remove(&index);
+        let maps = source.ref_maps.len();
+        let of = format!("message {}", self.names[at].name);
+        source.name_maps[id] =
+            self.map_fields(source, tables, view, (&local.refs, &local.ref_tables), None, first, &of);
+        if source.ref_maps.len() != maps {
+            self.describe(source, tables, view);
         }
+    }
+
+    /// The maps of the `SymbolIdOf` fields of the symbols of each table of the publisher that one of ours reads, once
+    /// for the session. `map_fields` may add maps (a table that several of ours read): until none is added.
+    fn describe(&self, source: &mut Source, tables: &RefTables, view: &NameView<'_>) {
+        let refs = &view.refs;
+        let main = source.levels.map(|levels| levels.type_id);
+        let mut added = true;
+        while added {
+            added = false;
+            for t in 0..refs.counts.tables {
+                let named = refs.table(t);
+                let fields = Some((named.first_ref, named.ref_count));
+                let table = if Some(named.frames) == main {
+                    if source.main_described {
+                        continue;
+                    }
+                    source.main_described = true;
+                    None
+                } else {
+                    let Some(m) = source.ref_maps.iter().position(|map| map.frames == named.frames) else {
+                        continue;
+                    };
+                    let map = &mut source.ref_maps[m];
+                    let Some((table, _)) = map.table.filter(|_| !map.described) else { continue };
+                    map.described = true;
+                    Some((m, table))
+                };
+                let ours = &tables.tables[table.map_or(0, |(_, table)| table) as usize];
+                let of = format!("symbols of {}", ours.store.info().name);
+                let maps = source.ref_maps.len();
+                let fields =
+                    self.map_fields(source, tables, view, (&ours.places, &ours.refs), fields, true, &of);
+                match table {
+                    None => source.main_refs = fields,
+                    Some((m, _)) => source.ref_maps[m].refs = fields,
+                }
+                added |= source.ref_maps.len() != maps;
+            }
+        }
+    }
+
+    /// The map of each of our `SymbolIdOf` fields (`places`, and the index of our table of each) from those of the
+    /// publisher: of the message (`fields` `None`), or of the symbols of a table (its first and count). A field the
+    /// publisher's version doesn't have maps nowhere. Logs the first field that maps nowhere if `log`.
+    #[allow(clippy::too_many_arguments)]
+    fn map_fields(
+        &self,
+        source: &mut Source,
+        tables: &RefTables,
+        view: &NameView<'_>,
+        (places, ours): (&[SymbolIdPlace], &[u32]),
+        fields: Option<(u32, u32)>,
+        mut log: bool,
+        of: &str,
+    ) -> Vec<Map> {
+        let refs = &view.refs;
+        let main = source.levels.map(|levels| levels.type_id);
+        let (first, count) = fields.unwrap_or((0, refs.counts.count));
+        let field = |i| if fields.is_some() { refs.table_field(first + i) } else { refs.field(i) };
+        let mut maps = Vec::with_capacity(places.len());
+        for (place, &table) in places.iter().zip(ours) {
+            let dim = place.array.map_or(-1, |k| k as i32);
+            let theirs = (0..count)
+                .map(field)
+                .find(|f| (f.offset, f.dim, f.count) == (place.offset, dim, place.count));
+            let Some(theirs) = theirs else {
+                maps.push(Map::None); // the publisher's version doesn't have it: it sends no ID there
+                continue;
+            };
+            let named = refs.table(theirs.table);
+            let map = if Some(named.frames) == main {
+                if table == 0 { Map::Main } else { Map::None }
+            } else if let Some(m) = source.ref_maps.iter().position(|map| map.frames == named.frames) {
+                if source.ref_maps[m].table.is_some_and(|(t, _)| t == table) {
+                    Map::Table(m as u32)
+                } else {
+                    Map::None
+                }
+            } else {
+                // Several of our tables read it: this field decides
+                let levels = refs.levels_of(&named);
+                let identity = levels[usize::from(named.identity)].type_id;
+                let prefix =
+                    tables.tables[table as usize].store.info().common_prefix(&levels, Some(identity));
+                if prefix != 0 {
+                    source.ref_maps.push(RefMap::new(named.frames, Some((table, prefix))));
+                    Map::Table(source.ref_maps.len() as u32 - 1)
+                } else {
+                    Map::None
+                }
+            };
+            if map == Map::None && log {
+                log = false;
+                let then = if fields.is_some() {
+                    "Those fields are SymbolId::UNDEFINED here."
+                } else {
+                    "Its messages that name one are dropped."
+                };
+                error!(
+                    "{} {}: the SymbolIdOf fields of {of} from publisher {} name symbols of {} that our table {} \
+                     doesn't read: their table has no type in common with it, tells symbols apart by another type, \
+                     or goes into another table of ours. {then}",
+                    self.kind,
+                    self.name,
+                    source.publisher,
+                    place.symbols.name,
+                    tables.tables[table as usize].store.info().name
+                );
+            }
+            maps.push(map);
+        }
+        maps
     }
 
     fn handle_message(&self, source: &mut Source, frame: Frame<'_>, origin: Origin) -> Result<(), WireError> {
@@ -489,11 +779,22 @@ impl Decoder {
             }
         }
         let mut locals = self.locals.borrow_mut();
-        let Started { info, converted, .. } = &mut locals[at];
-        let record = view.record;
+        let Started { info, converted, refs, .. } = &mut locals[at];
+        let mut record = view.record;
         if !info.check_received(remote.fixed_size, record) {
             drop();
             return Ok(());
+        }
+        let mut buffers = self.buffers.borrow_mut();
+        if !refs.is_empty() {
+            let maps = source.name_maps.get(view.message.name_id as usize).map_or(&[][..], Vec::as_slice);
+            match translated(source, maps, info, refs, remote.fixed_size, record, &mut buffers.copy) {
+                Some(copy) => record = copy,
+                None => {
+                    drop(); // a symbol whose Symbol frame didn't come, or that no table of ours reads
+                    return Ok(());
+                }
+            }
         }
         let message = if info.read_as_is(remote.fixed_size, record) {
             record
@@ -529,7 +830,84 @@ impl Decoder {
     }
 }
 
+/// A copy of a record of the publisher whose `SymbolIdOf` fields have our IDs, in the publisher's layout: only those
+/// it sent, in the first `fixed_size` bytes of its struct and in its elements. `None` if one has none here: the
+/// publisher didn't send its symbol, or our tables don't read it.
+#[inline(never)]
+fn translated<'a>(
+    source: &Source,
+    maps: &[Map],
+    info: &RecordInfo,
+    places: &[SymbolIdPlace],
+    fixed_size: u32,
+    record: &[u8],
+    buffer: &'a mut Vec<u64>,
+) -> Option<&'a [u8]> {
+    let copy = copy_aligned(buffer, record);
+    let mut all = true;
+    info.map_symbol_ids(places, copy, fixed_size.min(info.size), |place, id| {
+        if id == SymbolId::UNDEFINED {
+            return id;
+        }
+        let ours = source.our_symbol(maps.get(place).copied().unwrap_or_default(), id);
+        all &= ours.is_defined();
+        ours
+    });
+    all.then_some(copy)
+}
+
+/// Whether a record of `info` that a struct of `fixed_size` bytes wrote may have one of the `SymbolIdOf` fields of
+/// `places`: an older version may have none, which are 0 here. Those of the elements of an array it has: the size of
+/// its elements, in each message, tells.
+fn has_places(info: &RecordInfo, places: &[SymbolIdPlace], fixed_size: u32) -> bool {
+    places.iter().any(|place| match place.array {
+        None => u64::from(place.offset) + u64::from(place.count) * 8 <= u64::from(fixed_size),
+        Some(_) => info.has_descriptors(fixed_size),
+    })
+}
+
+/// `bytes` copied into `buffer`, aligned to 8
+fn copy_aligned<'a>(buffer: &'a mut Vec<u64>, bytes: &[u8]) -> &'a mut [u8] {
+    let words = bytes.len().div_ceil(8);
+    if buffer.len() < words {
+        buffer.resize(words, 0);
+    }
+    let copy = &mut bytemuck::cast_slice_mut::<u64, u8>(buffer)[..bytes.len()];
+    copy.copy_from_slice(bytes);
+    copy
+}
+
 impl Source {
+    /// Whether our table of the messages' symbols has the publisher's symbol `index`, and no symbol of the publisher
+    /// is partly filled there
+    #[inline]
+    fn known(&self, index: u64) -> bool {
+        self.partly.is_empty() && self.symbols.get(index as usize).is_some_and(|id| id.is_defined())
+    }
+
+    /// Our ID of a symbol of the publisher, by the map of its field: `UNDEFINED` if its Symbol frame didn't come, or
+    /// our tables don't read its table
+    fn our_symbol(&self, map: Map, index: SymbolId) -> SymbolId {
+        let symbols = match map {
+            Map::None => return SymbolId::UNDEFINED,
+            Map::Main => &self.symbols,
+            Map::Table(m) => &self.ref_maps[m as usize].symbols,
+        };
+        symbols.get(index.0 as usize).copied().unwrap_or(SymbolId::UNDEFINED)
+    }
+
+    /// The IDs of the publisher's symbols in our table of the messages' symbols (`map` `None`) or of a `RefMap`, and
+    /// those received partly filled
+    fn symbols_of(&mut self, map: Option<usize>) -> (&mut Vec<SymbolId>, &mut HashMap<u64, u32>) {
+        match map {
+            None => (&mut self.symbols, &mut self.partly),
+            Some(m) => {
+                let map = &mut self.ref_maps[m];
+                (&mut map.symbols, &mut map.partly)
+            }
+        }
+    }
+
     /// Whether a message is newer than the last one published of its name and symbol, which it then is. A name number
     /// below `MAX_NAMES`, whose Name frame came, and an index below `MAX_SYMBOLS`, or `NO_SYMBOL`.
     fn newest(&mut self, name: u32, symbol: u64, sequence: u64) -> bool {
@@ -589,6 +967,8 @@ mod tests {
             kind: "udp subscriber",
             name: "in".into(),
             symbols: None,
+            tables: RefCell::default(),
+            buffers: RefCell::default(),
             names: Vec::new(),
             latency: None,
             read_ticks: Cell::new(0),

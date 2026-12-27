@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 
 use crate::error::EngineError;
 use crate::latency::{self, LatencyConfig, LatencyEntry, LatencyOptions};
-use crate::local::Local;
+use crate::local::{Local, SymbolStores};
 use crate::lvc::{LvcReader, RawLvcReader};
 use crate::registry::Registry;
 use crate::ring::{NodeRing, RingSlot};
@@ -493,6 +493,12 @@ impl<N: Node> NodeContext<'_, N> {
     /// The symbol tables of the engine, as [`Engine::symbol_tables`](crate::Engine::symbol_tables)
     pub fn symbol_tables(&self) -> Arc<dyn SymbolTables + Send + Sync> {
         self.local.shared.clone()
+    }
+
+    /// The symbol tables of the engine, to find a table by its type, with the reason when there is none: for a node
+    /// that needs tables once it starts
+    pub fn symbol_stores(&self) -> SymbolStores {
+        self.local.shared.stores()
     }
 
     /// A table of reference data of the config, by its name. Any thread reads it: it doesn't change.

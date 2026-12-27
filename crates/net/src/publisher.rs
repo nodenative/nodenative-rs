@@ -10,18 +10,16 @@ use std::time::{Duration, Instant};
 
 use nodenative_config::duration;
 use nodenative_core::latency::{LatencyRecorder, format_nanos};
-use nodenative_core::{MsgSymbols, SymbolStore};
+use nodenative_core::{MsgSymbols, SymbolId, SymbolStore};
 use nodenative_engine::{Node, NodeContext, NodeResult, NodeRing};
 use rustls::{ServerConfig, ServerConnection};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tracing::{info, warn};
 
-use crate::params::{
-    address, one_second, params, random_session, refuse_later, require_thread, symbol_store,
-};
+use crate::params::{address, one_second, params, random_session, refuse_later, require_thread};
 use crate::sockets::write_some;
-use crate::stream::{Changes, Feed, Hello, Latest, PART, Snapshot, Stream};
+use crate::stream::{BenchStream, Changes, Feed, Hello, Latest, PART, Snapshot, Stream, Tables, Taken};
 use crate::{tls, wire};
 
 /// How often new and closed connections are checked
@@ -104,6 +102,8 @@ pub struct TcpPublisher {
     name: String,
     address: SocketAddr,
     symbols: Option<Arc<SymbolStore>>,
+    /// With `symbols`, until the start: the tables of the symbols, and of those their `SymbolIdOf` fields name
+    tables: RefCell<Option<Tables>>,
     heartbeat: Duration,
     max_client_buffer: usize,
     /// With `conflate`: `conflateAfter`
@@ -183,7 +183,8 @@ impl Node for TcpPublisher {
         let tls = params.get("tls").map(|tls| tls::server_config(tls, "tls")).transpose()?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;
-        let symbols = symbol_store(ctx, &params)?;
+        let tables = Tables::of_params(ctx, &params)?;
+        let symbols = tables.as_ref().map(|tables| tables.main().clone());
         let read = MsgSymbols::table_or_any(symbols.as_ref());
         let ring = if latency.is_some() {
             ctx.timed_ring(messages, capacity, read)?
@@ -195,6 +196,7 @@ impl Node for TcpPublisher {
             name: info.name.clone(),
             address,
             symbols,
+            tables: RefCell::new(tables),
             heartbeat,
             max_client_buffer,
             conflate_after: conflate.then_some(conflate_after),
@@ -215,7 +217,7 @@ impl Node for TcpPublisher {
     }
 
     fn pre_start_receive(&self) -> NodeResult {
-        let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?)?;
+        let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?, self.tables.take())?;
         let listener =
             TcpListener::bind(self.address).map_err(|e| format!("can't listen on {}: {e}", self.address))?;
         listener.set_nonblocking(true)?;
@@ -300,7 +302,7 @@ impl TcpPublisher {
         let mut stream = Stream::new(feed.messages.len(), self.hello(0));
         stream.out.clear();
         let mut snapshot = Snapshot::new(feed.sequence);
-        let mut names = feed.names(self.symbols.as_deref());
+        let mut names = feed.names();
         let mut times = Vec::new();
         loop {
             let start = Instant::now();
@@ -313,6 +315,43 @@ impl TcpPublisher {
         }
     }
 
+    /// For the benches: encodes messages of the name `name` into a stream of its own, on the node's thread, as it
+    /// encodes those of its ring: message `i` has `symbols[i]`, and the `size` bytes at `i * size` of `records`,
+    /// aligned to 8. The stream starts with a Hello, and keeps what it sent from one call to the next; the frames of
+    /// the last call are in `stream.frames()`. Returns the nanoseconds; None before the start, or for a name it
+    /// doesn't send.
+    #[doc(hidden)]
+    pub fn time_encode(
+        &self,
+        stream: &mut BenchStream,
+        name: &str,
+        symbols: &[SymbolId],
+        records: &[u8],
+        size: usize,
+    ) -> Option<u64> {
+        let mut running = self.running.borrow_mut();
+        let feed = &mut running.as_mut()?.feed;
+        let kind = feed.messages.iter().position(|message| message.name == name)?;
+        let BenchStream { stream, sequence } = stream;
+        let stream = match stream {
+            Some(stream) => {
+                stream.out.clear();
+                stream
+            }
+            None => stream.insert(Stream::new(feed.messages.len(), self.hello(1))),
+        };
+        let mut names = feed.names();
+        let messages = names.messages;
+        let start = Instant::now();
+        for (record, &symbol) in records.chunks_exact(size).zip(symbols) {
+            *sequence += 1;
+            let taken =
+                Taken { kind: kind as u32, message: &messages[kind], symbol, record, sequence: *sequence };
+            stream.encode(&taken, &mut names);
+        }
+        Some(start.elapsed().as_nanos() as u64)
+    }
+
     /// One turn of its thread: the messages of the ring into the buffers of the subscribers, the buffers into the
     /// sockets. Then the clock: every millisecond the new and closed connections, and a heartbeat when nothing was sent
     /// for `heartbeat`. What they add goes at the next step, which comes at once: the step is busy.
@@ -320,13 +359,12 @@ impl TcpPublisher {
         let mut running = self.running.borrow_mut();
         let Some(running) = running.as_mut() else { return false };
         let Running { feed, clients, latest, .. } = &mut *running;
-        let symbols = self.symbols.as_deref();
-        let taken = feed.take(|taken, buffer| {
+        let taken = feed.take(|taken, names| {
             let key = latest.as_mut().and_then(|latest| latest.store(&taken));
             for client in clients.iter_mut() {
                 match key {
                     Some(key) if client.conflating => client.changes.mark(key),
-                    _ => client.frames.encode(&taken, symbols, buffer),
+                    _ => client.frames.encode(&taken, names),
                 }
             }
         });
@@ -416,8 +454,7 @@ impl TcpPublisher {
         }
         let sequence = feed.sequence;
         let keys = client.changes.drain();
-        let count =
-            latest.encode(&mut client.frames, keys, &mut feed.names(self.symbols.as_deref()), sequence);
+        let count = latest.encode(&mut client.frames, keys, &mut feed.names(), sequence);
         info!(
             "tcp publisher {}: subscriber {} caught up: {count} latest values, then from message {}",
             self.name,
@@ -436,7 +473,7 @@ impl TcpPublisher {
             return false;
         }
         let Some(snapshot) = &mut client.snapshot else { return false };
-        if !latest.encode_part(&mut client.frames, snapshot, PART, &mut feed.names(self.symbols.as_deref())) {
+        if !latest.encode_part(&mut client.frames, snapshot, PART, &mut feed.names()) {
             return true;
         }
         info!(

@@ -3,15 +3,21 @@
 use std::mem::offset_of;
 
 use nodenative::{ArrayInfo, Fields, RecordId, RecordInfo, SymbolLevel};
-use nodenative_net::wire::{self, CONFLATED, Kind, NO_SYMBOL, PART_OVERHEAD, Part, WireError};
+use nodenative_net::wire::{
+    self, CONFLATED, Kind, NO_SYMBOL, NameRef, NameRefs, NameRefsOut, NameTable, NameView, PART_OVERHEAD,
+    Part, WireError,
+};
 
 /// What `tests/cpp/frames.cpp` prints with the C++ nodenative at d8a27bb and ff9265d; the Snapshot at d9aa34a, the
-/// filled Symbol and the Part at c1edcd9, the Hello with levels at da435d7
+/// filled Symbol and the Part at c1edcd9, the Hello with levels, the Name with refs and the Symbol of a table of refs
+/// at da435d7
 const CPP: &str = "
 hello 300000000100000000000000000000004e4e57570100040008070605040302012a230000000000006665656400000000
 hello-levels 600000000100000000000000000000004e4e57570100040008070605040302012a230300020000006665656400000000165ca6b0664c742901000000600000000771e6d57dddcc7c0200000058000000c80398cea262591f0100000040000000
+name-refs f000000002000000000000000000000003000000020000008392b372f45de1f128000000020000000800000005000700426f6f6b736d642e426f6f6b00000000020000000200000001000000040000000800000001000000ffffffff00000000180000000200000000000000010000000771e6d57dddcc7c00000000020001000000000000000000dad1697500a4675a020000000200010000000000010000004800000001000000ffffffff010000000771e6d57dddcc7c0200000058000000c80398cea262591f0100000040000000cfad230ab9dd50c40100000050000000db2750f0a7ad10c40100000048000000
 name 4000000002000000000000000000000003000000020000008392b372f45de1f128000000020000000800000005000700426f6f6b736d642e426f6f6b00000000
 symbol 480000000300000000000000000000000c000000000000008392b372f45de1f102000000280000001400000000000000070000000000000008000000000000000900000000000000
+symbol-ref 480000000300000000000000000000000c0000000000000096eef90d4d24d66f02000000280000001400000010000000070000000000000008000000000000000900000000000000
 symbol-filled 480000000300000000000000000000000c000000000000008392b372f45de1f102000000280000001400000010000000070000000000000008000000000000000900000000000000
 message 3800000004000100e80300000000000003000000180000000c00000000000000070000000000000008000000000000000900000000000000
 message-no-symbol 2800000004000000e9030000000000000300000004000000ffffffffffffffff0700000000000000
@@ -65,6 +71,30 @@ static OPTION_LEVEL: RecordInfo = RecordInfo {
     ..RecordInfo::of::<[u64; 12]>("h.Option", 1)
 };
 
+/// The tables of the Name with refs of frames.cpp: a stock in the struct, a fixed array of two links in the elements of
+/// the first array; the links name links
+fn name_refs() -> NameRefsOut {
+    let link = RecordId::of("x.Link");
+    let table = |frames, first_level, first_ref, ref_count| NameTable {
+        frames,
+        first_level,
+        level_count: 2,
+        identity: 1,
+        first_ref,
+        ref_count,
+    };
+    let level = |name, size| SymbolLevel { type_id: RecordId::of(name), version: 1, size };
+    NameRefsOut {
+        refs: vec![
+            NameRef { offset: 8, count: 1, dim: -1, table: 0 },
+            NameRef { offset: 24, count: 2, dim: 0, table: 1 },
+        ],
+        tables: vec![table(STOCK_LEVEL.id.0, 0, 0, 0), table(wire::ref_frames_type(link), 2, 0, 1)],
+        table_refs: vec![NameRef { offset: 72, count: 1, dim: -1, table: 1 }],
+        levels: [STOCK_LEVEL.symbol_levels(), vec![level("x.Link", 80), level("x.Node", 72)]].concat(),
+    }
+}
+
 /// The words 7, 8, 9
 fn record() -> Vec<u8> {
     [7u64, 8, 9].iter().flat_map(|word| word.to_le_bytes()).collect()
@@ -83,11 +113,20 @@ fn the_same_bytes_as_cpp() {
     wire::append_name(&mut out, 3, "Books", &info);
     assert_eq!(out, cpp("name"));
     out.clear();
+    wire::append_name_refs(&mut out, 3, "Books", &info, &name_refs());
+    assert_eq!(out, cpp("name-refs"));
+    out.clear();
+    wire::append_name_refs(&mut out, 3, "Books", &info, &NameRefsOut::default());
+    assert_eq!(out, cpp("name"), "no table: no refs");
+    out.clear();
     wire::append_symbol(&mut out, 12, &info, &record()[..20], 0);
     assert_eq!(out, cpp("symbol"));
     out.clear();
     wire::append_symbol(&mut out, 12, &info, &record()[..20], 16);
     assert_eq!(out, cpp("symbol-filled"));
+    out.clear();
+    wire::append_ref_symbol(&mut out, 12, &info, &record()[..20], 16);
+    assert_eq!(out, cpp("symbol-ref"));
     out.clear();
     wire::append_message(&mut out, 1000, 3, 12, &record(), CONFLATED);
     assert_eq!(out, cpp("message"));
@@ -243,6 +282,91 @@ fn a_frame_in_parts() {
         assert!(wire::read_frame(&whole[..cut], &mut offset).unwrap().is_none(), "incomplete at {cut}");
         assert_eq!(offset, 0, "stays at the start of the frame");
     }
+}
+
+fn name_at(bytes: &[u8], at: usize) -> Result<NameView<'_>, WireError> {
+    wire::read_frame(bytes, &mut { at }).unwrap().unwrap().name()
+}
+
+/// The Name frame says the tables of the SymbolIdOf fields; one without them reads as before. As `Wire.NameRefs` of the
+/// C++ nodenative.
+#[test]
+fn name_refs_read() {
+    let refs = name_refs();
+    let mut out = cpp("name-refs");
+    let second = out.len();
+    wire::append_name(&mut out, 4, "Books", &book());
+    let view = name_at(&out, 0).unwrap();
+    assert_eq!((view.text, view.type_name), ("Books", "md.Book"));
+    let read = view.refs;
+    assert_eq!(read.counts, NameRefs { count: 2, tables: 2, table_refs: 1, levels: 4 });
+    assert_eq!([read.field(0), read.field(1)], refs.refs[..]);
+    assert_eq!([read.table(0), read.table(1)], refs.tables[..]);
+    assert_eq!(read.table_field(0), refs.table_refs[0]);
+    assert_eq!(read.levels_of(&read.table(1)), refs.levels[2..]);
+    assert_eq!((0..4).map(|i| read.level(i)).collect::<Vec<_>>(), refs.levels);
+    let older = name_at(&out, second).unwrap();
+    assert_eq!((older.name.name_id, older.refs.counts), (4, NameRefs::default()));
+
+    // Not valid: a field of a table or an array that isn't there, a table without levels, an identity beyond them,
+    // fields of a table past the end, more levels than the frame has, too many of anything
+    let at = 16 + 32 + 16; // the header, the Name, the texts aligned to 8: NameRefs
+    let error = |field: usize, value: &[u8]| {
+        let mut wrong = out.clone();
+        wrong[at + field..][..value.len()].copy_from_slice(value);
+        name_at(&wrong, 0).map(drop).unwrap_err().0
+    };
+    let field = |i: usize, member: usize| size_of::<NameRefs>() + i * size_of::<NameRef>() + member;
+    let tables = field(2, 0);
+    let table = |i: usize, member: usize| tables + i * size_of::<NameTable>() + member;
+    let table_field = table(2, 0);
+    let table_of = offset_of!(NameRef, table);
+    let dim = offset_of!(NameRef, dim);
+    assert_eq!(
+        error(field(0, table_of), &2u32.to_le_bytes()),
+        "Name frame: SymbolIdOf field 0 has table 2 of 2, array -1 of 2"
+    );
+    assert_eq!(
+        error(field(1, dim), &(-2i32).to_le_bytes()),
+        "Name frame: SymbolIdOf field 1 has table 1 of 2, array -2 of 2"
+    );
+    assert_eq!(
+        error(field(1, dim), &2i32.to_le_bytes()),
+        "Name frame: SymbolIdOf field 1 has table 1 of 2, array 2 of 2"
+    );
+    assert!(name_at(&out, 0).is_ok(), "the copies changed, not the frame");
+    let level_count = offset_of!(NameTable, level_count);
+    assert_eq!(
+        error(table(0, level_count), &0u16.to_le_bytes()),
+        "Name frame: table 0 has levels 0 to 0 of 4, identity 1, fields 0 to 0 of 1: from 1 to 16 levels, the identity \
+         one of them"
+    );
+    assert!(error(table(0, level_count), &17u16.to_le_bytes()).contains("levels 0 to 17 of 4"));
+    assert!(error(table(1, level_count), &3u16.to_le_bytes()).contains("table 1 has levels 2 to 5 of 4"));
+    assert!(error(table(0, offset_of!(NameTable, identity)), &2u16.to_le_bytes()).contains("identity 2,"));
+    assert!(
+        error(table(1, offset_of!(NameTable, ref_count)), &2u32.to_le_bytes()).contains("fields 0 to 2 of 1")
+    );
+    assert!(
+        error(table(1, offset_of!(NameTable, first_ref)), &1u32.to_le_bytes()).contains("fields 1 to 2 of 1")
+    );
+    assert_eq!(
+        error(table_field + dim, &8i32.to_le_bytes()),
+        "Name frame: SymbolIdOf field 0 of table 1 has table 1 of 2, array 8 of 8"
+    );
+    assert!(error(table_field + table_of, &2u32.to_le_bytes()).contains("has table 2 of 2, array -1 of 8"));
+    let levels = offset_of!(NameRefs, levels);
+    assert_eq!(
+        error(levels, &5u32.to_le_bytes()),
+        format!("Name frame of {second} bytes, it needs {}", second + 16)
+    );
+    let too_many = "Name frame with 4097 SymbolIdOf fields, 2 tables of 1 fields and 4 levels: at most 4096 fields of \
+                    each, tables, and 16 levels a table";
+    assert_eq!(error(offset_of!(NameRefs, count), &4097u32.to_le_bytes()), too_many);
+    assert!(error(offset_of!(NameRefs, tables), &4097u32.to_le_bytes()).contains(" 4097 tables"));
+    assert!(error(offset_of!(NameRefs, table_refs), &4097u32.to_le_bytes()).contains("of 4097 fields"));
+    assert!(error(levels, &33u32.to_le_bytes()).contains("and 33 levels"), "16 a table");
+    assert!(error(levels, &32u32.to_le_bytes()).starts_with("Name frame of"), "16 a table: the size");
 }
 
 /// A header with a size and a kind, and a body of zeros

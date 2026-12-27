@@ -920,6 +920,50 @@ Medians of the rounds.
 The same within the noise: the rounds differ by -73 to +69 µs. C++ measured the same for its change (PR 67): 1545 µs
 for an announcement of 100k symbols, 1534 before.
 
+### SymbolIdOf fields
+
+[encode.rs](../crates/net/benches/encode.rs) ([SymbolIdOf fields](network.md#symbolidof-fields)), the mirror of
+`net_encode_benchmark` of nodenative: the code of a TcpPublisher and of a UdpSubscriber without their sockets, on their
+threads. The publisher encodes 1000 messages of 32 bytes into a stream of its own, then the subscriber reads these
+frames, and nothing subscribes to what it publishes. The messages are without fields, or with three: two stocks, and
+an option whose symbol names a stock. Each program prints the median of 25 rounds. `bench/encode.sh 7` ran C++
+(`da435d7`, `-O2`), Rust before (`1c782be`) and Rust after in turns, the Rust builds with every function aligned to
+64, 2026-12-25 17:07, load 3.0 (5.2 over 5 minutes: indicative):
+[2026-12-25-i9-9980HK-encode-2.tsv](../bench/results/2026-12-25-i9-9980HK-encode-2.tsv). Medians of the 7 turns, in
+ns per message:
+
+| | Rust before | Rust after | C++ |
+|---|---:|---:|---:|
+| encode, no SymbolIdOf field | 17.5 | 18.4 | 15.3 |
+| read, no SymbolIdOf field | 25.1 | 24.8 | 21.6 |
+| encode, 3 fields | 17.5 | 32.1 | 29.8 |
+| read, 3 fields | 25.3 | 44.6 | 47.1 |
+
+Before, the fields went as they were: the subscriber saw the publisher's IDs. With 3 fields, the publisher checks for
+each one whether its symbol was sent, 4.6 ns a field (C++ 4.8); the subscriber copies the message and looks up each ID,
+6.6 ns a field (C++ 8.5). Without fields, the turns of one program spread over 3 to 4 ns, more than before and after
+differ. Rust's 2 ns more than C++ to encode without fields, and 3.5 to read, were there before this change.
+
+The first run ([2026-12-25-i9-9980HK-encode.tsv](../bench/results/2026-12-25-i9-9980HK-encode.tsv), load 2.8)
+encoded 3 fields in 39.4 ns, against 30.2 for C++. Its code, read in the disassembly: a call of the thread-local getter
+of `RandomState` per message (the table of what a stream sent was made there when missing, with its `HashMap`), and
+128 bytes of array descriptors cleared and copied per message, for messages without arrays. The table is now made where
+the first symbol of a table goes, and a descriptor is read when a field in the elements of its array comes.
+
+The announcement of [announce.rs](../crates/net/benches/announce.rs) ([Symbols of another
+level](#symbols-of-another-level)), before (`1c782be`) and after, aligned builds, in turns, 5 rounds: its first run was
+slower after in 5 rounds of 5, 1850 against 1752 µs
+([2026-12-25-i9-9980HK-symbol-ids-announce.tsv](../bench/results/2026-12-25-i9-9980HK-symbol-ids-announce.tsv)): the
+subscriber computed the part to read for every Symbol frame, also of a known symbol. With a known symbol skipped
+first, as before, 2026-12-25 17:07 to 17:27, load 2.4 to 3.0:
+[2026-12-25-i9-9980HK-symbol-ids-announce-2.tsv](../bench/results/2026-12-25-i9-9980HK-symbol-ids-announce-2.tsv).
+Medians of the rounds: the same within the noise.
+
+| µs an announcement of 10000 known symbols | Before | After | Rounds slower after |
+|---|---:|---:|---:|
+| Median | 1554 | 1538 | 3 of 5 |
+| Fastest | 1424 | 1436 | |
+
 ### UDP recovery
 
 With `recovery`, the UdpPublisher copies each message into its table of latest values, as a TcpPublisher with

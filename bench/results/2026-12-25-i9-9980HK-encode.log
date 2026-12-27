@@ -1,0 +1,21 @@
+16:53 load 6.27: waiting
+16:54 load 4.06: waiting
+16:55 load 3.18: waiting
+16:56 load 3.29: waiting
+16:57 load 3.10: waiting
+2026-12-25 16:58 start, load 2.77 6.62 10.20
+turn 1 of 7, load 2.77
+turn 2 of 7, load 2.77
+turn 3 of 7, load 2.77
+turn 4 of 7, load 2.77
+turn 5 of 7, load 2.77
+turn 6 of 7, load 2.77
+turn 7 of 7, load 2.77
+median of    message   encode (ns)    read (ns)
+rust         plain            17.8         24.3
+rust         refs             39.4         44.6
+rust-before  plain            17.6         24.6
+rust-before  refs             17.6         24.6
+cpp          plain            15.8         21.6
+cpp          refs             30.2           46
+2026-12-25 16:58 end, load 2.77 6.62 10.20
