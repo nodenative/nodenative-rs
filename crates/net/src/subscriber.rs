@@ -16,7 +16,7 @@ use socket2::Socket;
 use tracing::{info, warn};
 
 use crate::decode::{Decoder, Origin, Source};
-use crate::params::{address, one_second, params, refuse_later, require_thread};
+use crate::params::{address, buffer_size, one_second, params, require_thread};
 use crate::publisher::describe;
 use crate::sockets::{connected, tcp_connect};
 use crate::tls::{self, ClientTls};
@@ -40,6 +40,8 @@ struct Params {
     _latency: Option<IgnoredAny>,
     #[serde(rename = "tls", default)]
     _tls: Option<IgnoredAny>,
+    #[serde(rename = "receiveBuffer", default)]
+    _receive_buffer: Option<IgnoredAny>,
     #[serde(default = "one_second", deserialize_with = "duration::deserialize")]
     reconnect: Duration,
     #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
@@ -76,12 +78,15 @@ pub struct TcpSubscriber {
     /// Of its thread: the socket wakes it
     watcher: Watcher,
     address: SocketAddr,
+    /// `receiveBuffer`
+    receive_buffer: Option<usize>,
     tls: Option<ClientTls>,
     reconnect: Duration,
     timeout: Duration,
     snapshot: bool,
     decoder: Decoder,
     state: RefCell<State>,
+    receive_buffer_size: Cell<usize>,
     connections: Cell<u64>,
     snapshots: Cell<u64>,
 }
@@ -135,8 +140,8 @@ impl Node for TcpSubscriber {
         let info = ctx.info().clone();
         require_thread(&info, "publishes from a thread of its own")?;
         let params = params(&info);
-        refuse_later(&params, &["receiveBuffer"])?;
         let address = address(&params, "connect")?;
+        let receive_buffer = buffer_size(&params, "receiveBuffer")?;
         let tls = match params.get("tls") {
             Some(value) => {
                 let connect: String = params.get("connect").expect("address() read it").to()?;
@@ -154,12 +159,14 @@ impl Node for TcpSubscriber {
             name: info.name.clone(),
             watcher: ctx.watcher(),
             address,
+            receive_buffer,
             tls,
             reconnect,
             timeout,
             snapshot,
             decoder,
             state: RefCell::default(),
+            receive_buffer_size: Cell::new(0),
             connections: Cell::new(0),
             snapshots: Cell::new(0),
         })
@@ -217,6 +224,14 @@ impl TcpSubscriber {
     /// connection. From then on, every message it publishes comes.
     pub fn connected(&self) -> bool {
         self.state.borrow().connection.as_ref().is_some_and(|connection| connection.phase == Phase::Connected)
+    }
+
+    /// The receive buffer (SO_RCVBUF) in bytes that the system gave the socket of its latest connection, before it
+    /// connected: `receiveBuffer` (Linux doubles it, up to twice `net.core.rmem_max`), or the system's default. macOS
+    /// rounds it up to a multiple of a segment when TCP connects, and may raise it as data comes. 0 before the first
+    /// attempt.
+    pub fn receive_buffer(&self) -> usize {
+        self.receive_buffer_size.get()
     }
 
     /// Connections made since the start
@@ -360,10 +375,14 @@ impl TcpSubscriber {
     }
 
     fn connect(&self, state: &mut State) {
-        let socket = match tcp_connect(self.address) {
+        let socket = match tcp_connect(self.address, self.receive_buffer) {
             Ok(socket) => socket,
             Err(e) => return self.disconnect(state, &e.to_string()),
         };
+        match socket.recv_buffer_size() {
+            Ok(size) => self.receive_buffer_size.set(size),
+            Err(e) => return self.disconnect(state, &format!("SO_RCVBUF: {e}")),
+        }
         // A socket that connected can write
         let socket = match self.watcher.watch(socket, Interest::Write) {
             Ok(socket) => socket,

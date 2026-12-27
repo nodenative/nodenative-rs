@@ -267,6 +267,21 @@ fn messages_over_udp() {
     b.stop().unwrap();
 }
 
+/// A `sendBuffer` and a `receiveBuffer` of 0 are the system's default, as in C++: macOS refuses a buffer of 0 bytes
+#[test]
+fn buffers_of_0_bytes() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    TO_SEND.store(0, Ordering::Release);
+    let mut b = engine(&subscribing("127.0.0.1:0", 4, ", receiveBuffer: 0"));
+    let port = subscriber(&mut b, |node| node.port());
+    let mut a = engine(&publishing(&format!("127.0.0.1:{port}"), "levels: 3", ", sendBuffer: 0"));
+    send_up_to(&mut a, 100, 110);
+    wait_for("the messages", || counts(&mut b).0 == 110);
+    assert_eq!(counts(&mut b), (110, 0, 0, 0));
+    a.stop().unwrap();
+    b.stop().unwrap();
+}
+
 /// A subscriber that starts after the publisher sent its Names and Symbols gets them in the next announcement: it
 /// starts with the first message it can publish, without gaps
 #[test]

@@ -60,6 +60,11 @@ pub(crate) fn bytes(params: &Value, key: &str, max: usize) -> Result<Option<usiz
     }
 }
 
+/// SO_SNDBUF or SO_RCVBUF in bytes, at most `i32::MAX`; none, or 0, for the system's default
+pub(crate) fn buffer_size(params: &Value, key: &str) -> Result<Option<usize>, ConfigError> {
+    Ok(bytes(params, key, i32::MAX as usize)?.filter(|&size| size > 0))
+}
+
 /// The table of `symbols`, a symbol type of the config, or of the only type of the config derived from it
 pub(crate) fn symbol_store<N: Node>(
     ctx: &NodeContext<'_, N>,

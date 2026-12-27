@@ -379,6 +379,45 @@ fn messages_of_a_newer_version() {
     a.stop().unwrap();
 }
 
+/// `sendBuffer` and `receiveBuffer`: what was asked, or up to twice that (Linux doubles them, up to twice
+/// `net.core.wmem_max` or `rmem_max`, 425984 bytes by default), and not the default. 0 is the default.
+#[test]
+fn buffers() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let about = |size: usize| (250_000..=500_000).contains(&size);
+    let publishing = |params: &str| {
+        engine(
+            2,
+            &format!(
+                "nodes:\n  - {{ type: Feed, name: feed, thread: feed, params: {{ count: 1000 }} }}\n  - {{ type: \
+                 TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Quotes, Books]\
+                 {params} }} }}"
+            ),
+        )
+    };
+    // Connected, the subscriber's connection and the publisher's
+    let buffers = |params: (&str, &str)| {
+        GO.store(false, Ordering::Release);
+        let mut a = publishing(params.0);
+        let port = publisher(&mut a, |node| node.port());
+        let mut b =
+            connected(&mut a, &subscribing(port, "Tally", &format!("{QUOTES_AND_BOOKS}{}", params.1)));
+        wait_for("the quotes", || tally(&mut b).quotes == 1000 && tally(&mut b).books == 100);
+        assert_eq!(tally(&mut b).wrong, 0);
+        let sizes =
+            (publisher(&mut a, |node| node.send_buffer()), subscriber(&mut b, |node| node.receive_buffer()));
+        b.stop().unwrap();
+        a.stop().unwrap();
+        sizes
+    };
+    let asked = buffers((", sendBuffer: 250000", ", receiveBuffer: 250000"));
+    let defaults = buffers(("", ""));
+    for (size, default) in [(asked.0, defaults.0), (asked.1, defaults.1)] {
+        assert!(about(size) && size != default, "{size} bytes, {default} by default");
+    }
+    assert_eq!(buffers((", sendBuffer: 0", ", receiveBuffer: 0")), defaults);
+}
+
 /// `latency`: the publisher measures `send`, the subscriber `publish`, for each message
 /// The sockets wake the threads, whose interval is 10 s: the subscriber connects, the messages come, and the publisher
 /// finds the subscriber gone, each within a second. The test looks after that second, without waking the threads
@@ -1140,11 +1179,23 @@ fn config_errors() {
         "node n, new: a.yaml:3:5: a TcpPublisher sends from a thread of its own, not one that publishes its \
          messages: give the node a thread"
     );
-    let later =
-        node("TcpPublisher", ", thread: out", "listen: 'localhost:0', messages: [Quotes], sendBuffer: 1");
+    let large = "listen: 'localhost:0', messages: [Quotes], sendBuffer: 2147483648";
+    let large = node("TcpPublisher", ", thread: out", large);
+    assert_eq!(
+        config_error(&large),
+        format!(
+            "node n, new: a.yaml:3:{}: sendBuffer: at most 2147483647 bytes",
+            column(&large, "2147483648")
+        )
+    );
+    let later = node(
+        "TcpPublisher",
+        ", thread: out",
+        "listen: 'localhost:0', messages: [Quotes], fullDisruptorReport: 1",
+    );
     assert_eq!(
         config_error(&later),
-        format!("node n, new: a.yaml:3:{}: sendBuffer is not there yet", column(&later, "1 }"))
+        format!("node n, new: a.yaml:3:{}: fullDisruptorReport is not there yet", column(&later, "1 }"))
     );
     let late = node(
         "TcpPublisher",
@@ -1172,11 +1223,26 @@ fn config_errors() {
             column(&default, "true")
         )
     );
-    let later =
-        node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: {}, receiveBuffer: 1");
+    let negative =
+        node("TcpSubscriber", ", thread: net", "connect: 'localhost:9', messages: {}, receiveBuffer: -1");
     assert_eq!(
-        config_error(&later),
-        format!("node n, new: a.yaml:3:{}: receiveBuffer is not there yet", column(&later, "1 }"))
+        config_error(&negative),
+        format!(
+            "node n, new: a.yaml:3:{}: invalid value: integer `-1`, expected u64",
+            column(&negative, "-1")
+        )
+    );
+    let large = node(
+        "TcpSubscriber",
+        ", thread: net",
+        "connect: 'localhost:9', messages: {}, receiveBuffer: 2147483648",
+    );
+    assert_eq!(
+        config_error(&large),
+        format!(
+            "node n, new: a.yaml:3:{}: receiveBuffer: at most 2147483647 bytes",
+            column(&large, "2147483648")
+        )
     );
     let address = node("TcpPublisher", ", thread: out", "listen: 'nowhere', messages: [Quotes]");
     assert!(
