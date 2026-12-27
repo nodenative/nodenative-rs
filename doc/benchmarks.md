@@ -20,7 +20,7 @@ here:
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
-  ConflatedDisruptor node
+  ConflatedDisruptor node; to a thread that sleeps, through a ring or a socket
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
 - [Run them](#run-them)
 
@@ -1381,6 +1381,60 @@ nodenative `da435d7`.
   `lock or` on the stack, the cheaper of the two full barriers of x86 (no `mfence` in the binary). A reader that spins
   or yields costs its publishers nothing: it isn't in the list. The ConflatedDisruptor varies too much between rounds
   (58 to 95 ns before, 75 to 93 after) to see it.
+
+### A thread that watches its sockets
+
+Since 2026-12-27 a thread that sleeps waits in a poller of the system while its nodes watch sockets or poll, and parks
+otherwise ([threads](threads.md#waiting)). The engine bench got two cases: a UDP datagram 3 ms apart to a node on a
+thread that sleeps, which polls its socket every 50 µs, or watches it (the `interval` of its thread is then 1 s: only
+the socket wakes it). C++ has no such case. `engine.sh 5`, C++ and Rust before and after in turns, 100000 messages (3333
+for 3 ms apart), 2026-12-27 16:58 to 17:14, at a load of 3.5 to 22 in the rounds, from other programs: indicative.
+[Results](../bench/results/2026-12-27-i9-9980HK-engine-sockets-3.tsv),
+[log](../bench/results/2026-12-27-i9-9980HK-engine-sockets-3.log). Both Rust builds with `-align-all-functions=6`; C++
+is nodenative `da435d7`. The UDP diagnostic is a scratch build with three more cases, 3 rounds at a load of 4 to 5
+([results](../bench/results/2026-12-27-i9-9980HK-engine-sockets-udp-diagnostic.txt)).
+
+| Latency, µs, median of the rounds | p50 | p99 |
+|---|---:|---:|
+| Disruptor, `sleep`, 3 ms apart, before | 37.6 | 69.6 |
+| Disruptor, `sleep`, 3 ms apart, after (it parks) | 37.7 | 71.3 |
+| UDP, the reader polls every 50 µs, 3 ms apart | 40.7 | 132.5 |
+| UDP, the socket wakes the reader, 3 ms apart | 57.1 | 142.4 |
+| UDP to a reader that is awake, 100 µs apart (diagnostic) | 9.1 | 39.9 |
+| UDP to a reader that spins, 3 ms apart (diagnostic) | 47.7 | 70.8 |
+
+| A reader thread that has nothing to do, for a second | CPU of a core | user | system |
+|---|---:|---:|---:|
+| UDP, the reader polls every 50 µs | 9.7% | 35.5 ms | 66 ms |
+| UDP, the socket wakes the reader | 0.1% | 0.5 ms | 0.5 ms |
+| Disruptor, `sleep` (it parks) | 0.1% | 0.8 ms | 0.2 ms |
+
+| A sleep, µs at p50 ([sleep](../crates/engine/benches/sleep.rs)) | 50 µs | 1 ms |
+|---|---:|---:|
+| parked (`thread::park_timeout`) | 78 | 1509 |
+| in the poller (kqueue) | 65 | 1258 |
+
+- **A watched socket costs nothing while it is quiet: 0.1% of a core.** A reader that polls every 50 µs uses 9.7% of a
+  core, mostly in the system.
+- **The socket wakes the thread 16 µs later than the poller finds the datagram.** Most of the 57 µs is not the thread's:
+  a datagram to a reader that is awake takes 9 µs, but after 3 ms without traffic it takes 47.7 µs even to a reader that
+  spins, through the loopback of macOS. A reader that polls every 50 µs keeps its core awake, and gets the datagram at
+  40.7 µs, for 9.7% of a core.
+- **A thread that watches nothing parks: a publisher wakes it a microsecond sooner.** In the first version, every thread
+  that sleeps waited in its poller: 3 ms apart a message took 38.9 µs against 37.6 before, in each of 5 rounds in turns
+  ([results](../bench/results/2026-12-27-i9-9980HK-engine-sockets-ab.txt), load 3.4 to 12.8). An unpark costs less than
+  a wake through kqueue. Now 37.7 against 37.6.
+- **A thread whose nodes poll waits in its poller: it keeps their interval more closely.** A sleep of 50 µs took 78 µs
+  parked, 65 in kqueue, steady over 3 runs ([results](../bench/results/2026-12-27-i9-9980HK-sleep.txt), load 18 to 23).
+  When the reader that polls parked, its datagram took 52 µs instead of 40 ([second
+  run](../bench/results/2026-12-27-i9-9980HK-engine-sockets-2.tsv)). A sleep of 1 ms takes 1.26 ms in the poller: the
+  pollers of a thread with an `interval` of 1 ms run every 1.26 ms.
+- **The throughput didn't change.** Into a reader that sleeps, through a Disruptor: 46.2 ns a message against 45.4, the
+  median of 5 rounds in turns at a load of 3 to 13
+  ([results](../bench/results/2026-12-27-i9-9980HK-engine-sockets-ab.txt)); 44.0 against 43.4 in the fastest rounds of
+  the run above. Through a ConflatedDisruptor: 84.1 against 100.2, the median of 9 rounds in turns at a load of 3.9
+  ([results](../bench/results/2026-12-27-i9-9980HK-engine-sockets-conflated-ab.txt)), after a run at a load up to 22
+  that had 123.5 against 80.8.
 
 ### ThrottleDisruptor
 

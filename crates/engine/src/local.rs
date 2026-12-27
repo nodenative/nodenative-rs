@@ -26,7 +26,7 @@ use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
-use crate::thread::{Idle, Readers, Sleeper};
+use crate::thread::{Readers, Sleeper};
 
 /// What all threads of an engine see
 pub(crate) struct Shared {
@@ -626,12 +626,12 @@ impl Local {
         any
     }
 
-    /// How long the thread may sleep: until a publisher wakes it, or 50 µs at a time when its nodes poll, since nothing
-    /// wakes it for a socket
-    pub(crate) fn sleep_timeout(&self) -> Option<Duration> {
+    /// How long the thread may sleep: until a publisher, a watched socket or a waker wakes it, or `interval` when its
+    /// nodes poll, for what they don't watch
+    pub(crate) fn sleep_timeout(&self, interval: Duration) -> Option<Duration> {
         let polls = (self.receiving && !self.input_pollers.is_empty())
             || (self.publishing && !self.pollers.is_empty());
-        polls.then_some(Idle::SLEEP)
+        polls.then_some(interval)
     }
 
     /// One turn of the loop of a thread. Returns whether there was something to do.

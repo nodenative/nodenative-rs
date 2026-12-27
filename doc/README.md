@@ -113,7 +113,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | QUIC of the UDP nodes: a connection for each subscriber, the messages in DATAGRAM frames | done |
 | QUIC recovery and snapshot: the latest values on a stream of the connection | done |
 | Threads that sleep until a message wakes them, as `io: libuv` | done |
-| Threads that wait for sockets | next |
+| Threads that wait for sockets: a poller (epoll, kqueue, IOCP), `watch`, wakers, `interval` | done; the network and HTTP nodes don't watch their sockets yet (next) |
 | HTTP server: HTTP/1.1, HTTP/2, HTTP/3, TLS, plugins, routes, roles, URI templates, WebSockets | done |
 | The plugin StaticFile of the HTTP server | done |
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |

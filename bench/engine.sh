@@ -1,6 +1,7 @@
 #!/bin/bash
 # Compares the engines of the Rust and the C++ nodenative: the latency of one message and the throughput, to a node
-# on the same thread and through a Disruptor node to another thread, and the CPU of an idle reader (Rust only).
+# on the same thread and through a Disruptor node to another thread; datagrams to a reader that polls or watches its
+# socket, and the CPU of an idle reader (Rust only).
 # crates/nodenative/benches/engine.rs is the mirror of samples/engine_benchmark.cpp: the same message, cases and
 # tables.
 #

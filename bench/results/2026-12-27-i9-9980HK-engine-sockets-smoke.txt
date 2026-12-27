@@ -1,0 +1,37 @@
+# The UDP cases of the engine bench, smoke runs: `CASE=UDP engine 2000` at 15:35, then `CASE="3 ms apart"
+# engine 2000` at 15:37 (66 messages a case after the warmup: the cases 3 ms apart send fewer). Branch
+# thread-sockets, not aligned. Load 10.7 to 13.2: a C++ test of another session took most of a core. The first run
+# got 7 ms in both UDP cases, the second 42 and 62 us: indicative only.
+
+## 15:35, load 10.67 before, 11.90 after
+Latency of one message, from before publish() to its handler, 2000 messages (ns; a clock read: 64)
+                                                    p50      p99    p99.9      max
+UDP polled, reader thread sleep, 3 ms apart     7065181  7092110  7092110  7092110
+UDP watched, reader thread sleep, 3 ms apart    7046148  7137377  7137377  7137377
+
+Throughput, messages published as fast as possible, 20000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+UDP polled, reader thread sleep, 3 ms apart         8.4     22.7     61.1     1002
+UDP watched, reader thread sleep, 3 ms apart        0.0      0.0      0.1     1003
+
+## 15:37, load 8.53 before
+Latency of one message, from before publish() to its handler, 2000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread sleep, 3 ms apart        39118    74252    74252    74252
+UDP polled, reader thread sleep, 3 ms apart       41597   131103   131103   131103
+UDP watched, reader thread sleep, 3 ms apart      61593   108644   108644   108644
+
+Throughput, messages published as fast as possible, 20000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+
+Idle, the CPU of the process for a second after a message, while the reader has nothing to do
+                                                 % core  user ms   sys ms       ms
+UDP polled, reader thread sleep, 3 ms apart         8.0     29.3     51.7     1008
+UDP watched, reader thread sleep, 3 ms apart        0.1      0.5      0.5     1007
+
+## 17:22, load 15.48 after: `CASE="UDP watched" engine 300` (10 messages after the warmup), a check that the config of the
+## case still parses after a line of the bench was wrapped
+UDP watched, reader thread sleep, 3 ms apart      32695    65817    65817    65817

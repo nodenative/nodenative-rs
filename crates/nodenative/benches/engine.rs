@@ -12,6 +12,8 @@
 //! `CASE=...` runs only the cases that contain the text.
 
 use std::hint::black_box;
+use std::net::UdpSocket;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(unix)]
@@ -20,8 +22,10 @@ use std::time::Instant;
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message, pin_thread,
+    Engine, Interest, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, Watched,
+    message, pin_thread,
 };
+use serde::Deserialize;
 
 /// Nanoseconds of a steady clock
 fn now() -> i64 {
@@ -106,6 +110,62 @@ impl Node for ReaderNode {
     }
 }
 
+/// The port of the socket of the SocketReader of the run
+static PORT: Mutex<Option<u16>> = Mutex::new(None);
+
+#[derive(Deserialize)]
+struct SocketParams {
+    /// The socket wakes the sleeping thread, instead of the poller looking every interval
+    watch: bool,
+}
+
+/// The socket of a SocketReader
+enum Socket {
+    Watched(Watched<UdpSocket>),
+    Polled(UdpSocket),
+}
+
+/// Reads datagrams on its thread: each has the seq and the time of a Tick
+struct SocketReaderNode {
+    socket: Socket,
+    record: Arc<Record>,
+}
+
+impl Node for SocketReaderNode {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let SocketParams { watch } = ctx.params()?;
+        let socket = UdpSocket::bind("127.0.0.1:0")?;
+        socket.set_nonblocking(true)?;
+        *PORT.lock().unwrap() = Some(socket.local_addr()?.port());
+        let socket = if watch {
+            Socket::Watched(ctx.watcher().watch(socket, Interest::Read)?)
+        } else {
+            Socket::Polled(socket)
+        };
+        ctx.poll(Self::read);
+        Ok(Self { socket, record: RECORD.lock().unwrap().clone().expect("the run sets it") })
+    }
+}
+
+impl SocketReaderNode {
+    fn read(&self) -> bool {
+        let socket = match &self.socket {
+            Socket::Watched(socket) => socket,
+            Socket::Polled(socket) => socket,
+        };
+        let mut any = false;
+        let mut bytes = [0; 16];
+        while let Ok(16) = socket.recv(&mut bytes) {
+            let (seq, time) = bytes.split_at(8);
+            let (seq, time) =
+                (u64::from_ne_bytes(seq.try_into().unwrap()), i64::from_ne_bytes(time.try_into().unwrap()));
+            self.record.on_tick(&TickMsg { time, seq, price: 0, qty: 0 });
+            any = true;
+        }
+        any
+    }
+}
+
 /// The node between the threads
 #[derive(Clone, Copy)]
 enum Bus {
@@ -114,6 +174,10 @@ enum Bus {
     Throttle,
     /// A ConflatedDisruptor: the reader gets the latest message of each symbol, and the last one always
     Conflated,
+    /// No node: datagrams to a socket of the reader, which the thread watches, or the reader polls every 50 µs
+    Udp {
+        watched: bool,
+    },
 }
 
 struct Run {
@@ -134,6 +198,38 @@ impl Run {
     const fn apart(name: &'static str, wait: &'static str, pause: i64) -> Self {
         Self { name, wait: Some(wait), bus: Bus::Disruptor, pause }
     }
+
+    /// Datagrams 3 ms apart to a thread that sleeps: it sleeps between them
+    const fn udp(name: &'static str, watched: bool) -> Self {
+        Self { name, wait: Some("sleep"), bus: Bus::Udp { watched }, pause: 3_000_000 }
+    }
+}
+
+/// Sends the messages of a run: publishes a Tick, or sends a datagram to the socket of the reader
+enum Sender {
+    Feed(Rc<FeedNode>),
+    Udp(UdpSocket),
+}
+
+impl Sender {
+    fn new(run: &Run, feed: Rc<FeedNode>) -> Self {
+        let Bus::Udp { .. } = run.bus else { return Self::Feed(feed) };
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(("127.0.0.1", PORT.lock().unwrap().expect("the reader bound it"))).unwrap();
+        Self::Udp(socket)
+    }
+
+    fn send(&self, seq: u64, time: i64) {
+        match self {
+            Self::Feed(feed) => feed.publish(seq, time),
+            Self::Udp(socket) => {
+                let mut bytes = [0; 16];
+                bytes[..8].copy_from_slice(&seq.to_ne_bytes());
+                bytes[8..].copy_from_slice(&time.to_ne_bytes());
+                socket.send(&bytes).unwrap();
+            }
+        }
+    }
 }
 
 fn config(run: &Run, reader_cpu: Option<usize>) -> String {
@@ -143,6 +239,16 @@ fn config(run: &Run, reader_cpu: Option<usize>) -> String {
             "{yaml}nodes:\n  - {{ name: feed, type: Feed }}\n  - {{ name: sink, type: Reader }}\n"
         );
     };
+    let cpu = reader_cpu.map_or(String::new(), |cpu| format!(", cpu: {cpu}"));
+    if let Bus::Udp { watched } = run.bus {
+        // Watched, only the socket wakes the thread
+        let interval = if watched { ", interval: 1s" } else { "" };
+        return format!(
+            "{yaml}threads: [{{ name: reader, wait: {wait}{cpu}{interval} }}]\nnodes:\n  \
+             - {{ name: feed, type: Feed }}\n  \
+             - {{ name: reader, type: SocketReader, thread: reader, params: {{ watch: {watched} }} }}\n"
+        );
+    }
     let bus = match run.bus {
         Bus::Disruptor => "{ name: bus, type: Disruptor, params: { capacity: 4096, messages: [Ticks] } }",
         Bus::Throttle => {
@@ -151,8 +257,8 @@ fn config(run: &Run, reader_cpu: Option<usize>) -> String {
         Bus::Conflated => {
             "{ name: bus, type: ConflatedDisruptor, params: { symbols: main, messages: [Ticks] } }"
         }
+        Bus::Udp { .. } => unreachable!("above"),
     };
-    let cpu = reader_cpu.map_or(String::new(), |cpu| format!(", cpu: {cpu}"));
     format!(
         "{yaml}threads: [{{ name: reader, wait: {wait}{cpu} }}]\nnodes:\n  - {bus}\n  - {{ name: feed, type: Feed }}\n  - \
          {{ name: reader, type: Reader, thread: reader }}\n"
@@ -165,6 +271,7 @@ fn start(run: &Run, record: &Arc<Record>, reader_cpu: Option<usize>) -> (Engine,
     let mut registry = Registry::new();
     registry.add_message::<TickMsg>().unwrap();
     registry.add_node::<FeedNode>("Feed").unwrap().add_node::<ReaderNode>("Reader").unwrap();
+    registry.add_node::<SocketReaderNode>("SocketReader").unwrap();
     let mut engine = Engine::new(registry);
     engine.configure(&parse_yaml(&config(run, reader_cpu), "benchmark.yaml").unwrap()).unwrap();
     engine.start().unwrap();
@@ -184,13 +291,14 @@ fn latency(run: &Run, count: u64, reader_cpu: Option<usize>) {
     let warmup = count / 10;
     let record = Arc::new(Record::new((warmup + count) as usize));
     let (mut engine, feed) = start(run, &record, reader_cpu);
+    let sender = Sender::new(run, feed);
     for seq in 0..warmup + count {
-        feed.publish(seq, now());
+        sender.send(seq, now());
         record.wait_for(seq);
         let until = now() + run.pause;
         while run.pause > 0 && now() < until {}
     }
-    drop(feed);
+    drop(sender);
     engine.stop().unwrap();
     let mut sorted: Vec<i64> =
         record.latencies[warmup as usize..].iter().map(|latency| latency.load(Ordering::Relaxed)).collect();
@@ -258,12 +366,13 @@ fn cpu_time() -> (i64, i64) {
 fn idle(run: &Run, reader_cpu: Option<usize>) {
     let record = Arc::new(Record::new(1));
     let (mut engine, feed) = start(run, &record, reader_cpu);
-    feed.publish(0, now());
+    let sender = Sender::new(run, feed);
+    sender.send(0, now());
     record.wait_for(0);
     let (start, (user, system)) = (now(), cpu_time());
     std::thread::sleep(Duration::from_secs(1));
     let (end, (user_end, system_end)) = (now(), cpu_time());
-    drop(feed);
+    drop(sender);
     engine.stop().unwrap();
     let (user, system) = ((user_end - user) as f64 / 1e3, (system_end - system) as f64 / 1e3);
     let wall = (end - start) as f64 / 1e6;
@@ -313,6 +422,8 @@ fn main() {
         Run::apart("Disruptor, reader thread spin, 100 us apart", "spin", 100_000),
         Run::apart("Disruptor, reader thread sleep, 100 us apart", "sleep", 100_000),
         Run::apart("Disruptor, reader thread sleep, 3 ms apart", "sleep", 3_000_000),
+        Run::udp("UDP polled, reader thread sleep, 3 ms apart", false),
+        Run::udp("UDP watched, reader thread sleep, 3 ms apart", true),
     ];
     let chosen = |run: &&Run| std::env::var("CASE").map_or(true, |case| run.name.contains(&case));
     println!(
@@ -334,9 +445,16 @@ fn main() {
             "\nIdle, the CPU of the process for a second after a message, while the reader has nothing to do"
         );
         println!("{:<46} {:>8} {:>8} {:>8} {:>8}", "", "% core", "user ms", "sys ms", "ms");
-        let disruptor =
-            |run: &&Run| run.wait.is_some() && run.pause == 0 && matches!(run.bus, Bus::Disruptor);
-        for run in runs.iter().filter(chosen).filter(disruptor) {
+        // The UDP runs too: the reader sleeps, and polls its socket or is woken by it
+        let idle_runs = |run: &&Run| {
+            run.wait.is_some()
+                && match run.bus {
+                    Bus::Disruptor => run.pause == 0,
+                    Bus::Udp { .. } => true,
+                    Bus::Throttle | Bus::Conflated => false,
+                }
+        };
+        for run in runs.iter().filter(chosen).filter(idle_runs) {
             idle(run, reader_cpu);
         }
     }
