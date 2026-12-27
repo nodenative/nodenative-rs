@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nodenative_config::duration;
 use nodenative_core::latency::format_nanos;
-use nodenative_engine::{Node, NodeContext, NodeResult};
+use nodenative_engine::{Interest, Node, NodeContext, NodeResult, Watched, Watcher};
 use rustls::ClientConnection;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -73,6 +73,8 @@ fn five_seconds() -> Duration {
 /// name and symbol. `snapshots()` counts those received; without one in 5 seconds, it says why.
 pub struct TcpSubscriber {
     name: String,
+    /// Of its thread: the socket wakes it
+    watcher: Watcher,
     address: SocketAddr,
     tls: Option<ClientTls>,
     reconnect: Duration,
@@ -92,7 +94,9 @@ struct State {
 }
 
 struct Connection {
-    socket: Socket,
+    socket: Watched<Socket>,
+    /// What the socket wakes the thread for
+    interest: Interest,
     phase: Phase,
     tls: Option<Box<ClientConnection>>,
     /// Aligned to 8, as the records in it
@@ -148,6 +152,7 @@ impl Node for TcpSubscriber {
         ctx.poll(Self::step);
         Ok(Self {
             name: info.name.clone(),
+            watcher: ctx.watcher(),
             address,
             tls,
             reconnect,
@@ -224,8 +229,21 @@ impl TcpSubscriber {
         self.snapshots.get()
     }
 
-    /// One turn of its thread: connects when it is time, and publishes the frames that are there
+    /// One turn of its thread: connects when it is time, and publishes the frames that are there. Then the socket
+    /// wakes the thread for what the connection waits for.
     fn step(&self) -> bool {
+        let busy = self.turn();
+        let mut state = self.state.borrow_mut();
+        if let Some(connection) = &mut state.connection
+            && let Err(e) = connection.watch()
+        {
+            self.disconnect(&mut state, &format!("can't watch the socket: {e}"));
+            return true;
+        }
+        busy
+    }
+
+    fn turn(&self) -> bool {
         let mut state = self.state.borrow_mut();
         let state = &mut *state; // its fields borrowed apart
         let now = Instant::now();
@@ -333,6 +351,11 @@ impl TcpSubscriber {
             Ok(socket) => socket,
             Err(e) => return self.disconnect(state, &e.to_string()),
         };
+        // A socket that connected can write
+        let socket = match self.watcher.watch(socket, Interest::Write) {
+            Ok(socket) => socket,
+            Err(e) => return self.disconnect(state, &format!("can't watch the socket: {e}")),
+        };
         let tls = match &self.tls {
             Some(ClientTls { config, server_name }) => {
                 match ClientConnection::new(config.clone(), server_name.clone()) {
@@ -344,6 +367,7 @@ impl TcpSubscriber {
         };
         state.connection = Some(Connection {
             socket,
+            interest: Interest::Write,
             phase: Phase::Connecting,
             tls,
             buffer: vec![0; BUFFER / 8],
@@ -372,7 +396,7 @@ impl TcpSubscriber {
         }
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut connection.buffer);
         let read = match &mut connection.tls {
-            None => (&connection.socket).read(&mut bytes[connection.filled..]),
+            None => (&*connection.socket).read(&mut bytes[connection.filled..]),
             Some(tls) => read_tls(tls, &connection.socket, &mut bytes[connection.filled..]),
         };
         let count = match read {
@@ -416,6 +440,23 @@ impl TcpSubscriber {
 }
 
 impl Connection {
+    /// The socket wakes the thread when it can write, while TCP connects, or something waits to be sent (the request
+    /// of the latest values, TLS); and when it can read, once connected
+    fn watch(&mut self) -> std::io::Result<()> {
+        let sending = matches!(self.request, Request::ToSend(_))
+            || self.tls.as_ref().is_some_and(|tls| tls.wants_write());
+        let interest = match self.phase {
+            Phase::Connecting => Interest::Write,
+            _ if sending => Interest::ReadWrite,
+            _ => Interest::Read,
+        };
+        if interest != self.interest {
+            self.socket.set_interest(interest)?;
+            self.interest = interest;
+        }
+        Ok(())
+    }
+
     /// Sends what is left of the request of the latest values, as much as the socket takes; with TLS, rustls keeps it
     /// until the handshake ends. Once all of it went, it waits for a run of them that ends after `runs`.
     fn send_request(&mut self, now: Instant, runs: u64) -> std::io::Result<()> {
@@ -424,7 +465,7 @@ impl Connection {
             Some(tls) => tls.writer().write_all(rest)?,
             None => {
                 while !rest.is_empty() {
-                    match (&self.socket).write(rest) {
+                    match (&*self.socket).write(rest) {
                         Ok(0) => return Err(ErrorKind::WriteZero.into()),
                         Ok(count) => drop(rest.drain(..count)),
                         Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),

@@ -1,0 +1,220 @@
+# B1: before dd1eeee, after net-watch, and a variant of after that calls watch() only on busy steps (a probe, not kept),
+# aligned builds, in turns, the order rotated each round, 6 rounds. Relay tls and plain (spinning), send tcp-burst.
+# Columns: side, then the bench's own: relay case round fastest median p99 (µs); send: case, ns per message.
+# round 1 before load { 2.42 3.28 4.94 }
+before	rust	tls	1	14.9	25.0	110.0
+before	rust	tls	2	14.9	25.0	109.7
+before	rust	tls	3	14.9	25.4	107.3
+before	rust	tls	4	14.8	24.7	108.8
+before	rust	tls	5	14.9	25.1	99.9
+before	rust	plain	1	12.3	21.6	94.7
+before	rust	plain	2	12.7	20.6	90.9
+before	rust	plain	3	12.5	20.4	90.1
+before	rust	plain	4	12.6	20.7	87.5
+before	rust	plain	5	12.6	22.0	98.0
+before	tcp-burst: 5000000 messages of 1000 symbols	39.90
+# round 1 after load { 2.79 3.34 4.96 }
+after	rust	tls	1	15.0	25.3	105.5
+after	rust	tls	2	15.4	26.1	122.7
+after	rust	tls	3	15.1	25.5	104.9
+after	rust	tls	4	15.2	25.1	106.7
+after	rust	tls	5	15.0	25.5	103.5
+after	rust	plain	1	12.7	22.4	105.3
+after	rust	plain	2	12.8	22.4	107.3
+after	rust	plain	3	12.7	22.0	111.4
+after	rust	plain	4	12.7	21.0	90.9
+after	rust	plain	5	12.8	21.9	97.7
+after	tcp-burst: 5000000 messages of 1000 symbols	44.47
+# round 1 variant load { 3.28 3.43 4.97 }
+variant	rust	tls	1	15.2	25.5	100.3
+variant	rust	tls	2	15.4	25.5	104.0
+variant	rust	tls	3	15.7	26.3	105.0
+variant	rust	tls	4	15.5	26.0	112.7
+variant	rust	tls	5	15.4	25.6	106.3
+variant	rust	plain	1	12.7	22.2	90.2
+variant	rust	plain	2	12.8	21.8	90.8
+variant	rust	plain	3	12.6	20.5	79.8
+variant	rust	plain	4	12.6	20.9	90.7
+variant	rust	plain	5	12.7	22.2	99.0
+variant	tcp-burst: 5000000 messages of 1000 symbols	42.10
+# round 2 after load { 4.14 3.60 5.02 }
+after	rust	tls	1	15.3	25.5	105.2
+after	rust	tls	2	15.4	25.5	97.8
+after	rust	tls	3	15.3	25.7	108.2
+after	rust	tls	4	15.3	25.8	95.2
+after	rust	tls	5	15.4	25.1	92.0
+after	rust	plain	1	12.6	20.4	90.7
+after	rust	plain	2	12.6	21.9	91.6
+after	rust	plain	3	12.5	21.0	94.9
+after	rust	plain	4	12.4	20.7	89.4
+after	rust	plain	5	13.0	21.9	94.2
+after	tcp-burst: 5000000 messages of 1000 symbols	41.52
+# round 2 variant load { 4.21 3.63 5.02 }
+variant	rust	tls	1	15.2	25.5	105.7
+variant	rust	tls	2	15.3	25.8	92.4
+variant	rust	tls	3	15.3	26.3	97.4
+variant	rust	tls	4	15.3	25.8	96.2
+variant	rust	tls	5	15.2	25.5	96.7
+variant	rust	plain	1	12.5	21.2	74.7
+variant	rust	plain	2	12.7	22.0	85.8
+variant	rust	plain	3	12.5	21.1	89.1
+variant	rust	plain	4	12.9	21.1	92.9
+variant	rust	plain	5	12.6	21.5	88.6
+variant	tcp-burst: 5000000 messages of 1000 symbols	47.07
+# round 2 before load { 4.27 3.65 5.02 }
+before	rust	tls	1	14.8	25.4	96.1
+before	rust	tls	2	15.0	25.1	97.7
+before	rust	tls	3	15.0	24.9	93.4
+before	rust	tls	4	15.0	25.1	92.8
+before	rust	tls	5	15.0	25.2	85.1
+before	rust	plain	1	12.0	21.1	78.8
+before	rust	plain	2	13.4	22.3	81.1
+before	rust	plain	3	12.6	21.4	85.6
+before	rust	plain	4	12.2	20.9	86.1
+before	rust	plain	5	12.4	21.1	88.9
+before	tcp-burst: 5000000 messages of 1000 symbols	47.25
+# round 3 variant load { 4.61 3.74 5.04 }
+variant	rust	tls	1	15.2	26.6	109.6
+variant	rust	tls	2	15.5	25.8	92.1
+variant	rust	tls	3	15.3	26.1	84.4
+variant	rust	tls	4	15.3	26.6	113.3
+variant	rust	tls	5	15.5	26.3	108.6
+variant	rust	plain	1	13.2	22.5	88.0
+variant	rust	plain	2	13.5	22.5	95.0
+variant	rust	plain	3	12.5	21.6	89.5
+variant	rust	plain	4	12.8	21.5	89.8
+variant	rust	plain	5	12.6	21.4	87.5
+variant	tcp-burst: 5000000 messages of 1000 symbols	41.03
+# round 3 before load { 4.72 3.78 5.04 }
+before	rust	tls	1	15.0	25.7	102.4
+before	rust	tls	2	14.8	25.6	87.3
+before	rust	tls	3	15.1	25.5	99.8
+before	rust	tls	4	14.8	25.6	89.5
+before	rust	tls	5	14.9	25.2	92.4
+before	rust	plain	1	12.5	21.1	85.7
+before	rust	plain	2	12.6	21.7	86.7
+before	rust	plain	3	12.4	20.5	74.8
+before	rust	plain	4	12.9	21.4	88.2
+before	rust	plain	5	12.4	21.0	70.8
+before	tcp-burst: 5000000 messages of 1000 symbols	41.31
+# round 3 after load { 4.74 3.80 5.04 }
+after	rust	tls	1	15.2	26.1	109.4
+after	rust	tls	2	15.3	26.1	93.8
+after	rust	tls	3	14.8	25.7	84.7
+after	rust	tls	4	15.0	25.6	91.1
+after	rust	tls	5	17.3	27.6	66.6
+after	rust	plain	1	14.4	22.8	64.7
+after	rust	plain	2	14.2	22.9	63.5
+after	rust	plain	3	13.4	21.3	93.6
+after	rust	plain	4	12.5	21.0	88.6
+after	rust	plain	5	12.7	21.8	89.3
+after	tcp-burst: 5000000 messages of 1000 symbols	43.43
+# round 4 before load { 4.76 3.82 5.04 }
+before	rust	tls	1	14.8	25.3	96.3
+before	rust	tls	2	15.0	25.3	98.1
+before	rust	tls	3	15.0	25.4	94.3
+before	rust	tls	4	14.8	24.9	97.3
+before	rust	tls	5	15.1	25.9	74.4
+before	rust	plain	1	14.4	23.0	65.0
+before	rust	plain	2	14.2	22.5	62.7
+before	rust	plain	3	13.3	21.7	100.0
+before	rust	plain	4	12.9	21.9	92.4
+before	rust	plain	5	12.9	21.4	79.8
+before	tcp-burst: 5000000 messages of 1000 symbols	40.11
+# round 4 after load { 5.25 3.96 5.08 }
+after	rust	tls	1	15.0	25.9	87.3
+after	rust	tls	2	15.3	25.7	104.4
+after	rust	tls	3	15.3	25.6	96.3
+after	rust	tls	4	15.3	25.6	97.3
+after	rust	tls	5	17.2	27.6	71.6
+after	rust	plain	1	14.4	23.1	65.7
+after	rust	plain	2	14.6	23.2	65.5
+after	rust	plain	3	13.5	23.0	68.6
+after	rust	plain	4	12.4	22.6	78.3
+after	rust	plain	5	12.5	21.9	108.4
+after	tcp-burst: 5000000 messages of 1000 symbols	41.98
+# round 4 variant load { 5.23 3.97 5.07 }
+variant	rust	tls	1	15.5	25.8	96.3
+variant	rust	tls	2	15.4	26.5	92.0
+variant	rust	tls	3	15.3	26.5	110.3
+variant	rust	tls	4	17.2	27.5	74.6
+variant	rust	tls	5	17.3	27.6	78.5
+variant	rust	plain	1	14.5	23.0	63.1
+variant	rust	plain	2	14.4	23.2	67.6
+variant	rust	plain	3	12.7	22.8	67.9
+variant	rust	plain	4	12.8	22.2	92.9
+variant	rust	plain	5	12.9	22.7	87.2
+variant	tcp-burst: 5000000 messages of 1000 symbols	44.22
+# round 5 after load { 5.37 4.02 5.09 }
+after	rust	tls	1	15.3	25.6	93.6
+after	rust	tls	2	15.3	26.3	105.8
+after	rust	tls	3	15.3	26.0	100.1
+after	rust	tls	4	15.2	26.2	79.8
+after	rust	tls	5	17.2	27.9	68.0
+after	rust	plain	1	14.5	23.5	66.5
+after	rust	plain	2	14.6	23.2	65.0
+after	rust	plain	3	13.0	22.2	77.6
+after	rust	plain	4	12.8	22.9	86.2
+after	rust	plain	5	12.8	23.1	97.8
+after	tcp-burst: 5000000 messages of 1000 symbols	42.52
+# round 5 variant load { 5.42 4.06 5.09 }
+variant	rust	tls	1	15.4	25.6	102.0
+variant	rust	tls	2	15.2	26.1	88.5
+variant	rust	tls	3	17.3	27.8	68.1
+variant	rust	tls	4	17.5	27.7	64.0
+variant	rust	tls	5	17.2	27.8	66.7
+variant	rust	plain	1	12.9	23.5	72.0
+variant	rust	plain	2	12.7	22.1	80.6
+variant	rust	plain	3	12.7	22.2	89.8
+variant	rust	plain	4	13.0	22.6	83.5
+variant	rust	plain	5	12.7	22.2	82.4
+variant	tcp-burst: 5000000 messages of 1000 symbols	43.88
+# round 5 before load { 5.68 4.15 5.11 }
+before	rust	tls	1	15.1	25.5	94.0
+before	rust	tls	2	14.9	27.1	75.7
+before	rust	tls	3	17.0	27.3	69.0
+before	rust	tls	4	16.9	27.4	66.7
+before	rust	tls	5	15.1	25.5	81.3
+before	rust	plain	1	12.4	22.2	85.7
+before	rust	plain	2	12.6	21.9	90.7
+before	rust	plain	3	12.8	21.1	77.3
+before	rust	plain	4	12.7	21.6	83.1
+before	rust	plain	5	12.7	22.2	70.1
+before	tcp-burst: 5000000 messages of 1000 symbols	43.50
+# round 6 variant load { 5.62 4.17 5.11 }
+variant	rust	tls	1	17.2	27.7	65.5
+variant	rust	tls	2	15.4	26.7	78.9
+variant	rust	tls	3	15.6	26.1	93.9
+variant	rust	tls	4	15.2	26.1	98.3
+variant	rust	tls	5	15.5	25.9	96.4
+variant	rust	plain	1	12.9	22.5	71.6
+variant	rust	plain	2	14.4	23.1	73.6
+variant	rust	plain	3	14.5	23.3	71.9
+variant	rust	plain	4	14.3	23.2	66.6
+variant	rust	plain	5	14.3	23.3	65.7
+variant	tcp-burst: 5000000 messages of 1000 symbols	43.01
+# round 6 before load { 5.57 4.18 5.11 }
+before	rust	tls	1	14.9	25.5	102.6
+before	rust	tls	2	15.1	26.1	105.5
+before	rust	tls	3	15.0	26.2	117.0
+before	rust	tls	4	14.9	25.9	100.3
+before	rust	tls	5	16.2	27.3	66.6
+before	rust	plain	1	14.4	22.6	64.2
+before	rust	plain	2	14.4	22.9	67.1
+before	rust	plain	3	14.5	23.0	64.9
+before	rust	plain	4	12.9	21.9	78.6
+before	rust	plain	5	12.6	21.6	98.1
+before	tcp-burst: 5000000 messages of 1000 symbols	47.36
+# round 6 after load { 5.61 4.21 5.12 }
+after	rust	tls	1	15.3	26.2	88.9
+after	rust	tls	2	15.5	25.6	98.9
+after	rust	tls	3	15.6	26.6	85.1
+after	rust	tls	4	17.2	27.7	65.6
+after	rust	tls	5	17.3	27.8	66.1
+after	rust	plain	1	14.4	23.1	63.0
+after	rust	plain	2	14.4	23.3	68.9
+after	rust	plain	3	13.0	22.8	75.9
+after	rust	plain	4	12.8	22.1	89.8
+after	rust	plain	5	12.8	21.4	87.1
+after	tcp-burst: 5000000 messages of 1000 symbols	45.43
+# end load { 5.66 4.27 5.12 }

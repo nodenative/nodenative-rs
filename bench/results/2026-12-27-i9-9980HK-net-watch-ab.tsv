@@ -1,0 +1,244 @@
+# B1 A/B: before dd1eeee, after net-watch (the TCP nodes watch their sockets), aligned builds (-align-all-functions=6),
+# in turns, the order swapped each round. Relay: sleep (Rust and the C++ relay at da435d7), plain, tls; send: tcp, tcp-burst.
+# Columns: side, then the bench's own: relay case round fastest median p99 (µs); send: case, median p99 mean outliers (ns), or ns per message.
+# round 1 before load { 2.64 6.55 8.45 }
+before	relay	case	round	fastest	median	p99
+before	rust	sleep	1	392.3	1979.3	2684.5
+before	cpp	sleep	1	66.2	807.2	1458.9
+before	rust	sleep	2	94.8	2119.1	2675.4
+before	cpp	sleep	2	81.8	819.7	1444.6
+before	rust	sleep	3	99.0	2045.6	2681.0
+before	cpp	sleep	3	79.5	758.7	1455.8
+before	rust	sleep	4	285.5	2077.3	2672.4
+before	cpp	sleep	4	86.4	869.9	1443.2
+before	rust	sleep	5	243.4	1986.2	2682.1
+before	cpp	sleep	5	74.5	783.7	1433.8
+before	rust	plain	1	12.6	20.5	89.0
+before	rust	plain	2	13.0	20.7	92.8
+before	rust	plain	3	12.6	21.1	101.1
+before	rust	plain	4	12.3	21.0	105.3
+before	rust	plain	5	12.7	21.3	108.9
+before	rust	tls	1	14.9	24.7	107.2
+before	rust	tls	2	15.2	25.9	105.2
+before	rust	tls	3	15.0	24.9	95.8
+before	rust	tls	4	14.9	25.0	104.3
+before	rust	tls	5	14.7	24.9	103.6
+before	tcp: 200000 messages, one every 10 µs	3293	18980	3694	21
+before	tcp-burst: 5000000 messages of 1000 symbols	40.67
+# round 1 after load { 3.13 5.89 8.06 }
+after	relay	case	round	fastest	median	p99
+after	rust	sleep	1	63.7	192.7	247.5
+after	cpp	sleep	1	55.9	209.9	270.1
+after	rust	sleep	2	62.9	192.8	246.2
+after	cpp	sleep	2	60.4	211.5	273.4
+after	rust	sleep	3	48.3	194.3	249.8
+after	cpp	sleep	3	59.2	163.0	272.2
+after	rust	sleep	4	64.4	187.2	253.2
+after	cpp	sleep	4	53.9	200.0	270.6
+after	rust	sleep	5	54.6	193.4	252.3
+after	cpp	sleep	5	47.7	208.5	274.5
+after	rust	plain	1	12.7	21.2	94.6
+after	rust	plain	2	12.8	21.3	88.9
+after	rust	plain	3	12.8	21.1	94.7
+after	rust	plain	4	12.9	22.3	98.9
+after	rust	plain	5	12.8	21.6	95.0
+after	rust	tls	1	15.1	25.4	103.4
+after	rust	tls	2	15.1	25.7	99.8
+after	rust	tls	3	15.1	25.7	105.5
+after	rust	tls	4	15.5	25.6	132.1
+after	rust	tls	5	15.2	25.4	103.7
+after	tcp: 200000 messages, one every 10 µs	3285	19939	3780	66
+after	tcp-burst: 5000000 messages of 1000 symbols	46.00
+# round 2 after load { 3.15 5.48 7.79 }
+after	relay	case	round	fastest	median	p99
+after	rust	sleep	1	56.0	191.9	248.3
+after	cpp	sleep	1	57.4	144.9	268.9
+after	rust	sleep	2	59.7	194.0	254.9
+after	cpp	sleep	2	52.0	199.9	269.1
+after	rust	sleep	3	54.0	190.7	251.7
+after	cpp	sleep	3	54.1	204.3	268.1
+after	rust	sleep	4	65.8	194.6	248.7
+after	cpp	sleep	4	64.4	207.5	271.5
+after	rust	sleep	5	59.7	181.0	247.8
+after	cpp	sleep	5	61.9	195.2	273.3
+after	rust	plain	1	12.7	21.0	97.5
+after	rust	plain	2	12.7	21.8	100.6
+after	rust	plain	3	12.5	21.0	92.7
+after	rust	plain	4	13.1	20.9	95.7
+after	rust	plain	5	12.4	20.9	88.0
+after	rust	tls	1	15.0	25.6	108.3
+after	rust	tls	2	15.0	25.5	103.0
+after	rust	tls	3	15.0	24.8	98.3
+after	rust	tls	4	14.9	25.3	102.1
+after	rust	tls	5	15.2	25.5	108.8
+after	tcp: 200000 messages, one every 10 µs	3203	18617	3633	39
+after	tcp-burst: 5000000 messages of 1000 symbols	42.90
+# round 2 before load { 3.31 5.17 7.55 }
+before	relay	case	round	fastest	median	p99
+before	rust	sleep	1	306.5	1890.2	2674.2
+before	cpp	sleep	1	75.5	787.1	1445.7
+before	rust	sleep	2	144.7	2088.4	2675.9
+before	cpp	sleep	2	74.4	882.5	1466.2
+before	rust	sleep	3	169.1	2058.7	2671.4
+before	cpp	sleep	3	64.2	789.6	1453.6
+before	rust	sleep	4	167.1	2133.0	2686.6
+before	cpp	sleep	4	63.5	853.0	1441.3
+before	rust	sleep	5	354.5	2015.8	2659.3
+before	cpp	sleep	5	59.7	851.4	1478.5
+before	rust	plain	1	12.8	21.2	92.0
+before	rust	plain	2	12.9	22.0	100.2
+before	rust	plain	3	12.6	21.2	93.5
+before	rust	plain	4	12.6	20.9	90.6
+before	rust	plain	5	12.7	21.1	92.2
+before	rust	tls	1	15.0	24.9	97.5
+before	rust	tls	2	15.2	25.1	106.2
+before	rust	tls	3	15.4	25.2	105.5
+before	rust	tls	4	15.5	25.2	102.4
+before	rust	tls	5	15.1	25.4	100.3
+before	tcp: 200000 messages, one every 10 µs	3296	18592	3705	30
+before	tcp-burst: 5000000 messages of 1000 symbols	42.37
+# round 3 before load { 3.29 4.79 7.23 }
+before	relay	case	round	fastest	median	p99
+before	rust	sleep	1	168.7	2003.5	2677.8
+before	cpp	sleep	1	81.1	852.5	1439.6
+before	rust	sleep	2	127.8	2053.8	2672.5
+before	cpp	sleep	2	77.8	1014.8	1479.4
+before	rust	sleep	3	174.2	2026.2	2684.9
+before	cpp	sleep	3	91.5	1018.6	1453.6
+before	rust	sleep	4	325.3	2094.2	2653.7
+before	cpp	sleep	4	73.7	861.7	1450.4
+before	rust	sleep	5	91.5	1979.4	2662.3
+before	cpp	sleep	5	82.2	993.3	1476.8
+before	rust	plain	1	12.6	20.8	91.4
+before	rust	plain	2	12.7	21.3	96.3
+before	rust	plain	3	12.6	21.7	91.1
+before	rust	plain	4	12.7	21.0	95.6
+before	rust	plain	5	12.4	21.1	86.7
+before	rust	tls	1	15.3	25.0	100.0
+before	rust	tls	2	15.0	24.9	103.2
+before	rust	tls	3	15.1	24.9	108.9
+before	rust	tls	4	15.1	25.1	99.6
+before	rust	tls	5	15.2	25.4	100.9
+before	tcp: 200000 messages, one every 10 µs	3283	17962	3687	29
+before	tcp-burst: 5000000 messages of 1000 symbols	41.41
+# round 3 after load { 3.02 4.43 6.93 }
+after	relay	case	round	fastest	median	p99
+after	rust	sleep	1	52.7	192.5	255.8
+after	cpp	sleep	1	60.4	187.0	266.4
+after	rust	sleep	2	62.8	172.9	264.6
+after	cpp	sleep	2	60.8	198.8	267.1
+after	rust	sleep	3	60.0	194.4	248.1
+after	cpp	sleep	3	50.3	196.7	262.4
+after	rust	sleep	4	51.8	190.7	251.6
+after	cpp	sleep	4	53.9	196.1	272.8
+after	rust	sleep	5	52.9	190.6	250.4
+after	cpp	sleep	5	58.5	169.4	267.3
+after	rust	plain	1	13.0	21.8	95.9
+after	rust	plain	2	12.8	21.3	97.0
+after	rust	plain	3	12.9	21.3	103.4
+after	rust	plain	4	12.6	22.3	108.9
+after	rust	plain	5	12.5	21.5	112.6
+after	rust	tls	1	15.2	25.4	105.8
+after	rust	tls	2	15.1	25.8	106.0
+after	rust	tls	3	15.4	26.0	103.4
+after	rust	tls	4	15.4	25.5	101.5
+after	rust	tls	5	15.0	25.6	105.8
+after	tcp: 200000 messages, one every 10 µs	3169	14859	3579	30
+after	tcp-burst: 5000000 messages of 1000 symbols	48.63
+# round 4 after load { 3.59 4.36 6.76 }
+after	relay	case	round	fastest	median	p99
+after	rust	sleep	1	55.3	191.8	247.6
+after	cpp	sleep	1	54.0	202.9	271.7
+after	rust	sleep	2	51.9	193.1	256.6
+after	cpp	sleep	2	52.4	189.7	265.6
+after	rust	sleep	3	51.5	191.0	253.8
+after	cpp	sleep	3	57.6	135.9	264.0
+after	rust	sleep	4	57.6	187.9	245.0
+after	cpp	sleep	4	51.0	207.3	265.4
+after	rust	sleep	5	50.1	192.5	247.4
+after	cpp	sleep	5	52.5	203.5	270.4
+after	rust	plain	1	12.8	21.0	94.1
+after	rust	plain	2	12.8	21.9	97.4
+after	rust	plain	3	12.6	20.8	98.3
+after	rust	plain	4	12.7	20.7	88.1
+after	rust	plain	5	13.0	21.3	103.0
+after	rust	tls	1	15.2	25.7	99.1
+after	rust	tls	2	15.2	25.5	106.9
+after	rust	tls	3	15.3	25.4	98.4
+after	rust	tls	4	15.2	25.7	103.4
+after	rust	tls	5	15.5	25.8	107.4
+after	tcp: 200000 messages, one every 10 µs	3391	18770	3740	17
+after	tcp-burst: 5000000 messages of 1000 symbols	40.79
+# round 4 before load { 3.88 4.30 6.59 }
+before	relay	case	round	fastest	median	p99
+before	rust	sleep	1	129.5	2111.9	2677.7
+before	cpp	sleep	1	70.7	895.9	1434.9
+before	rust	sleep	2	94.1	2110.0	2677.3
+before	cpp	sleep	2	54.0	895.0	1428.5
+before	rust	sleep	3	364.8	2090.9	2688.0
+before	cpp	sleep	3	58.9	804.7	1429.5
+before	rust	sleep	4	105.0	2045.0	2679.0
+before	cpp	sleep	4	82.4	798.0	1439.7
+before	rust	sleep	5	140.5	1949.0	2665.8
+before	cpp	sleep	5	60.7	890.8	1462.1
+before	rust	plain	1	12.6	20.8	88.0
+before	rust	plain	2	12.6	21.5	98.2
+before	rust	plain	3	12.7	20.8	94.6
+before	rust	plain	4	12.6	21.4	92.8
+before	rust	plain	5	12.3	21.4	96.0
+before	rust	tls	1	15.1	25.1	102.8
+before	rust	tls	2	15.2	25.1	99.5
+before	rust	tls	3	15.2	25.1	103.9
+before	rust	tls	4	15.1	25.1	106.1
+before	rust	tls	5	14.8	25.0	100.0
+before	tcp: 200000 messages, one every 10 µs	3453	21234	3905	26
+before	tcp-burst: 5000000 messages of 1000 symbols	40.42
+# round 5 before load { 3.31 4.03 6.33 }
+before	relay	case	round	fastest	median	p99
+before	rust	sleep	1	183.3	2036.5	2660.4
+before	cpp	sleep	1	52.6	802.1	1442.3
+before	rust	sleep	2	162.6	2036.3	2673.1
+before	cpp	sleep	2	75.7	826.0	1466.5
+before	rust	sleep	3	263.6	1942.0	2658.3
+before	cpp	sleep	3	86.7	908.9	1421.8
+before	rust	sleep	4	164.0	2075.4	2679.3
+before	cpp	sleep	4	68.5	875.1	1441.9
+before	rust	sleep	5	157.2	2054.0	2673.3
+before	cpp	sleep	5	74.5	774.5	1437.3
+before	rust	plain	1	12.6	21.2	92.5
+before	rust	plain	2	12.7	21.2	95.8
+before	rust	plain	3	12.5	14.8	67.4
+before	rust	plain	4	12.5	20.4	91.4
+before	rust	plain	5	12.7	20.8	91.0
+before	rust	tls	1	15.0	25.1	116.1
+before	rust	tls	2	15.2	25.1	100.4
+before	rust	tls	3	15.2	25.7	115.0
+before	rust	tls	4	14.9	25.4	108.2
+before	rust	tls	5	15.0	25.1	99.0
+before	tcp: 200000 messages, one every 10 µs	3436	21680	3878	31
+before	tcp-burst: 5000000 messages of 1000 symbols	46.64
+# round 5 after load { 3.36 3.88 6.10 }
+after	relay	case	round	fastest	median	p99
+after	rust	sleep	1	51.7	187.5	251.5
+after	cpp	sleep	1	53.7	189.5	265.8
+after	rust	sleep	2	51.9	192.5	254.4
+after	cpp	sleep	2	54.2	208.8	263.4
+after	rust	sleep	3	58.0	193.5	242.5
+after	cpp	sleep	3	56.1	201.7	275.0
+after	rust	sleep	4	54.4	181.0	245.6
+after	cpp	sleep	4	56.9	145.0	254.8
+after	rust	sleep	5	53.1	192.0	248.3
+after	cpp	sleep	5	58.6	188.7	264.2
+after	rust	plain	1	12.6	21.2	99.5
+after	rust	plain	2	12.9	21.4	98.9
+after	rust	plain	3	12.6	21.2	92.2
+after	rust	plain	4	12.5	21.6	98.9
+after	rust	plain	5	13.0	21.4	94.5
+after	rust	tls	1	15.4	25.8	109.4
+after	rust	tls	2	15.3	25.6	99.5
+after	rust	tls	3	15.2	25.5	105.2
+after	rust	tls	4	15.8	25.0	95.6
+after	rust	tls	5	15.5	25.6	104.7
+after	tcp: 200000 messages, one every 10 µs	3365	15719	3709	29
+after	tcp-burst: 5000000 messages of 1000 symbols	48.17
+# end load { 3.34 3.76 5.94 }
