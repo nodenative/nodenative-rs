@@ -101,7 +101,14 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     serial
 }
 
+/// With DuckDB, for the queries of SQL
 fn registry() -> Registry {
+    let mut registry = registry_without_duckdb();
+    nodenative::duckdb::add_to(&mut registry).unwrap();
+    registry
+}
+
+fn registry_without_duckdb() -> Registry {
     let mut registry = Registry::new();
     add_nodes(&mut registry).unwrap();
     registry.add_message::<OrderMsg>().unwrap().add_message::<QuoteMsg>().unwrap();
@@ -127,7 +134,11 @@ fn engine(config: &str, symbols: &[&str]) -> Engine {
 
 /// The error of a config, at its configuration or its start
 fn error(config: &str) -> String {
-    let mut engine = Engine::new(registry());
+    error_in(registry(), config)
+}
+
+fn error_in(registry: Registry, config: &str) -> String {
+    let mut engine = Engine::new(registry);
     match engine.configure(&parse_yaml(config, "a.yaml").unwrap()) {
         Err(error) => error.to_string(),
         Ok(()) => engine.start().err().map_or_else(|| "no error".into(), |error| error.to_string()),
@@ -870,9 +881,9 @@ fn errors_of_table() {
             "unknown key limit in a query of SQL: sql, params",
         ),
         (
-            "{type: Table, queries: {a: {sql: 'SELECT 1'}}}",
-            "'SELECT",
-            "sql is not there yet: it needs DuckDB",
+            "{type: Table, queries: {a: {sql: 'SELECT 1', params: [[x]]}}}",
+            "[x]",
+            "invalid type: sequence, expected a string",
         ),
         (
             "{type: Table, querys: {a: t}}",
@@ -887,4 +898,94 @@ fn errors_of_table() {
         error(&config("{type: Table, queries: {a: t, b: {table: t, key: a, columns: a}}}")),
         "no error"
     );
+    let sql = "{type: Table, queries: {a: {sql: 'SELECT $1', params: x}}}";
+    assert_eq!(error(&config(sql)), "no error");
+    let need = "sql needs DuckDB: a registry with its database, from nodenative::duckdb::add_to() or \
+                Registry::collect() with the feature duckdb of nodenative";
+    assert_eq!(error_in(registry_without_duckdb(), &config(sql)), at(sql, "'SELECT", need));
+}
+
+/// The plugin Table with SQL: the parameters of a request are the values of `$1`, `$2`..., never SQL; the files of a
+/// query are relative to the folder of the config
+#[test]
+fn table_plugin_sql() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("nn-http-sql-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticks.csv"), "venue,tick\nXNYS,0.01\nXLON,0.5\n").unwrap();
+    let config = r#"
+tables:
+  - name: fees
+    rows:
+      - { venue: XNYS, tier: 1, fee: 0.25 }
+      - { venue: XNYS, tier: 2, fee: 0.5 }
+      - { venue: XLON, tier: 1, fee: 1.5 }
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      threads: 2
+      listeners: [{ http: '127.0.0.1:0' }]
+      plugins:
+        - type: Table
+          path: /ref
+          queries:
+            fees:
+              sql: SELECT tier, fee FROM fees WHERE venue = $1 AND tier >= $2 ORDER BY tier
+              params: [venue, tier]
+            count: { sql: SELECT count(*) AS n FROM fees }
+            venue: { sql: SELECT DISTINCT venue FROM fees WHERE venue = $1, params: venue }
+            ticks: { sql: "SELECT * FROM read_csv('ticks.csv') ORDER BY venue" }
+            types:
+              sql: >-
+                SELECT NULL::INTEGER AS none, true AS yes, 'nan'::DOUBLE AS nan,
+                TIMESTAMP '2025-12-20 10:00:00' AS at, INTERVAL 1500 MILLISECONDS AS window, 'it''s' AS text
+            two: { sql: "SELECT $1 AS a, $2 AS b", params: a }
+"#;
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, &dir.join("a.yaml").to_string_lossy()).unwrap()).unwrap();
+    engine.start().unwrap();
+    let web = address(&mut engine, 0);
+    let xnys = r#"[{"tier":1,"fee":0.25},{"tier":2,"fee":0.5}]"#;
+    expect(get(web, "/ref/fees?venue=XNYS&tier=1"), 200, xnys);
+    expect(get(web, "/ref/fees?tier=2&venue=XNYS"), 200, r#"[{"tier":2,"fee":0.5}]"#);
+    expect(get(web, "/ref/fees?venue=it%27s&tier=1"), 200, "[]");
+    // A value that isn't a number: not SQL
+    let refused = get(web, "/ref/fees?venue=XNYS&tier=0%20OR%201%3D1");
+    assert_eq!(refused.status.as_u16(), 400, "{}", refused.body);
+    assert!(
+        refused.body.starts_with(r#"{"error":"#) && refused.body.contains("0 OR 1=1"),
+        "{}",
+        refused.body
+    );
+    expect(get(web, "/ref/fees?venue=XNYS"), 400, r#"{"error":"the query fees needs the parameter tier"}"#);
+    expect(get(web, "/ref/count"), 200, r#"[{"n":3}]"#);
+    expect(get(web, "/ref/venue?venue=XLON"), 200, r#"[{"venue":"XLON"}]"#);
+    expect(get(web, "/ref/ticks"), 200, r#"[{"venue":"XLON","tick":0.5},{"venue":"XNYS","tick":0.01}]"#);
+    expect(
+        get(web, "/ref/types"),
+        200,
+        r#"[{"none":null,"yes":true,"nan":null,"at":"2025-12-20T10:00:00Z","window":"1.5s","text":"it's"}]"#,
+    );
+    expect(
+        get(web, "/ref/two?a=1"),
+        400,
+        r#"{"error":"the query has 2 parameters, and 1 values are given"}"#,
+    );
+    expect(get(web, "/ref/nope"), 404, r#"{"error":"no query nope here"}"#);
+    // Clients at once: one query at a time, each its answer
+    let clients: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    expect(get(web, "/ref/fees?venue=XNYS&tier=1"), 200, xnys);
+                }
+            })
+        })
+        .collect();
+    for client in clients {
+        client.join().unwrap();
+    }
+    engine.stop().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

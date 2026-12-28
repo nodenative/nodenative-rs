@@ -683,7 +683,9 @@ fn queries_without_a_database() {
 
 #[test]
 fn one_database_in_a_registry() {
+    assert!(!Registry::new().has_table_database());
     let mut registry = with_names();
+    assert!(registry.has_table_database());
     registry.set_table_database::<Names>().unwrap();
     let error = registry.set_table_database::<Closed>().unwrap_err();
     assert_eq!(error.to_string(), "two table databases, tables::Names and tables::Closed");
