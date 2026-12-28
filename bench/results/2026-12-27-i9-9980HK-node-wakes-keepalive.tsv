@@ -1,0 +1,74 @@
+# round 1 before keepalive no load { 2.10 2.18 3.31 }
+before	no	rust	post	1	97.7	215.8	426.5
+before	no	rust	post	2	105.8	196.3	441.8
+before	no	rust	post	3	98.1	214.4	451.4
+before	no	rust	post	4	107.9	189.8	421.0
+before	no	rust	post	5	102.9	183.9	397.2
+# round 1 before keepalive yes load { 2.34 2.25 3.30 }
+before	yes	rust	post	1	80.9	154.7	380.8
+before	yes	rust	post	2	80.2	153.7	375.4
+before	yes	rust	post	3	81.6	161.9	415.6
+before	yes	rust	post	4	84.7	182.0	407.4
+before	yes	rust	post	5	84.5	177.6	405.3
+# round 1 after keepalive no load { 2.19 2.21 3.26 }
+after	no	rust	post	1	116.6	325.9	576.8
+after	no	rust	post	2	113.9	329.3	576.1
+after	no	rust	post	3	110.5	301.2	586.8
+after	no	rust	post	4	99.8	344.3	575.4
+after	no	rust	post	5	124.8	225.6	574.8
+# round 1 after keepalive yes load { 2.39 2.26 3.25 }
+after	yes	rust	post	1	80.9	156.3	341.1
+after	yes	rust	post	2	86.2	161.3	364.0
+after	yes	rust	post	3	82.7	163.9	349.6
+after	yes	rust	post	4	80.3	165.5	358.2
+after	yes	rust	post	5	80.8	163.4	359.8
+# round 2 before keepalive no load { 2.73 2.35 3.25 }
+before	no	rust	post	1	98.7	191.2	403.3
+before	no	rust	post	2	100.7	202.8	412.1
+before	no	rust	post	3	99.0	193.7	412.6
+before	no	rust	post	4	89.6	199.0	420.1
+before	no	rust	post	5	96.2	201.8	412.3
+# round 2 before keepalive yes load { 2.33 2.29 3.20 }
+before	yes	rust	post	1	77.9	151.2	388.3
+before	yes	rust	post	2	76.2	141.5	352.1
+before	yes	rust	post	3	78.5	149.3	371.5
+before	yes	rust	post	4	75.6	145.2	350.6
+before	yes	rust	post	5	75.0	149.7	374.2
+# round 2 after keepalive no load { 2.27 2.28 3.17 }
+after	no	rust	post	1	102.1	458.7	581.8
+after	no	rust	post	2	106.9	466.6	578.4
+after	no	rust	post	3	105.9	459.5	589.2
+after	no	rust	post	4	97.8	349.0	577.3
+after	no	rust	post	5	101.0	462.3	576.4
+# round 2 after keepalive yes load { 2.69 2.38 3.18 }
+after	yes	rust	post	1	78.4	172.6	360.7
+after	yes	rust	post	2	81.1	167.7	364.0
+after	yes	rust	post	3	74.6	163.0	347.7
+after	yes	rust	post	4	82.6	164.7	342.0
+after	yes	rust	post	5	79.8	167.0	361.3
+# round 3 before keepalive no load { 2.05 2.25 3.11 }
+before	no	rust	post	1	89.7	205.0	442.0
+before	no	rust	post	2	105.6	200.0	417.7
+before	no	rust	post	3	104.8	202.7	404.7
+before	no	rust	post	4	100.5	197.3	415.0
+before	no	rust	post	5	96.7	192.9	403.7
+# round 3 before keepalive yes load { 1.66 2.14 3.04 }
+before	yes	rust	post	1	73.6	150.4	362.2
+before	yes	rust	post	2	76.6	149.5	360.4
+before	yes	rust	post	3	74.6	147.2	356.4
+before	yes	rust	post	4	76.0	143.3	354.5
+before	yes	rust	post	5	75.2	143.9	349.3
+# round 3 after keepalive no load { 1.54 2.08 3.00 }
+after	no	rust	post	1	106.3	459.4	588.8
+after	no	rust	post	2	107.1	331.7	572.3
+after	no	rust	post	3	106.3	464.9	576.5
+after	no	rust	post	4	113.1	454.7	572.1
+after	no	rust	post	5	107.0	458.0	580.2
+# round 3 after keepalive yes load { 1.70 2.07 2.96 }
+after	yes	rust	post	1	86.2	162.2	343.9
+after	yes	rust	post	2	77.5	161.9	333.0
+after	yes	rust	post	3	83.4	157.8	361.3
+after	yes	rust	post	4	80.7	160.0	367.6
+after	yes	rust	post	5	79.7	161.5	354.5
+# end load { 1.43 1.98 2.91 }
+exit 0

@@ -20,7 +20,8 @@ here:
   [over UDP and QUIC](#udp-and-quic-nodes-that-watch-their-sockets), and the [timers](#timers-of-the-nodes) of idle
   nodes
 - [URI templates](#uri-templates): matching the path of an HTTP request
-- [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers
+- [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers; a
+  [POST through a thread that sleeps](#a-post-through-a-thread-that-sleeps)
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
   ConflatedDisruptor node; to a thread that sleeps, through a ring or a socket
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
@@ -1208,6 +1209,15 @@ the rounds: [2026-12-27-i9-9980HK-node-timers-ab.tsv](../bench/results/2026-12-2
   one came back: before, the threads woke every millisecond meanwhile, now they sleep until the message comes, which
   wakes them as before. Some rounds had a p99 of 6 to 7 ms, or a p50 of 3 to 6 ms, in both builds and with the C++
   relay too: the medians of the rounds leave them out.
+- **With the default interval, 50 µs, the same round trip takes twice as long as before.** The relay polls every
+  millisecond, as C++; at 50 µs, the threads of before found the message within 68 µs, without a wake, and kept the
+  cores of the laptop out of their deep sleep. A diagnostic, relay.rs with `wait: sleep` and the default interval,
+  Rust only, before (`93d6ba3`) and after, aligned, in turns, 5 rounds, 2026-12-27 22:32 to 22:42, load 2.8 to 7.0,
+  another program used two cores meanwhile: indicative
+  ([results](../bench/results/2026-12-27-i9-9980HK-node-timers-relay-default-interval.tsv)). At p50, over TCP 61 µs
+  before, 133 after; over UDP 69 and 127; over QUIC 103 and 159; after slower in 5 of 5 rounds each. Polling every
+  50 µs costs 5% of a core for each thread whose nodes poll; a thread that must answer fast after a pause spins or
+  yields.
 - **Through threads that spin, no code changed, and the difference is noise.** A thread that spins never sleeps, so it
   never asks its nodes for their timers. The first run found the after build 0.4 to 1.3 µs slower at p50, in 3 or 4 of
   5 rounds, and in 4 of the 5 it ran at the higher load. A second run of these cases alone, 7 rounds, 2026-12-27 21:21
@@ -1383,6 +1393,49 @@ Medians in µs; C++ in the turns of each.
 is left is system time: 1.4 µs more a request, in how tokio and hyper use the sockets and kqueue. The fastest
 round trip of a small file is still about 1 µs behind, 2.5 in `h2c`. The first try, only the allocations, measured
 with `ps`, showed nothing: its steps are below what `ps` can see ([2026-12-22-i9-9980HK-http-cpu-lighter.tsv](../bench/results/2026-12-22-i9-9980HK-http-cpu-lighter.tsv)).
+
+### A POST through a thread that sleeps
+
+Since 2026-12-27 the HTTP plugins that work on the node's thread, MsgPublisher and MsgSubscriber, say when they have
+work ([http](http.md#writing-a-plugin)): a request or the ring wakes the thread, which no longer wakes every
+`interval` to look. So do the MsgPrinter and the LatencyMonitor ([nodes](nodes.md#pollers)). The bench `idle` got the
+case `http`: an HttpServer with a MsgPublisher, and one with a MsgSubscriber of its messages, each on a thread that
+sleeps with the default interval of 50 µs, idle for 2 s. `round_trip` got the case `post`: a POST of a message to a
+MsgPublisher whose node is on a thread that sleeps (`threads: [{ name: web }]`, the defaults; libuv in C++), 3 ms after
+the last answer, 100 requests of warmup, then 1000. Before (`3ab9fef`, the timers of the nodes) and after, aligned
+builds, in turns, the order swapped each round, 5 rounds, 2026-12-27 21:57 to 22:10, load 1.5 to 3.4 at the start of
+the programs. C++ is nodenative `da435d7`. Medians of the rounds:
+[2026-12-27-i9-9980HK-node-wakes-ab.tsv](../bench/results/2026-12-27-i9-9980HK-node-wakes-ab.tsv).
+
+| Idle HTTP plugins, in a second | Wakes of the MsgPublisher's thread | Of the MsgSubscriber's | CPU of the process |
+|---|---:|---:|---:|
+| Before | 14858 | 14859 | 96 ms |
+| After | 0 | 0 | 0.0 ms |
+
+| Round trip, µs | Before: fastest / p50 / p99 | After | Rounds slower after, p50 |
+|---|---:|---:|---:|
+| `post`, the Rust server | 101 / 200 / 420 | 111 / 292 / 574 | 5 of 5 |
+| `post`, the C++ server | 81 / 180 / 427 | 80 / 183 / 426 | 3 of 5 |
+| `h1`, a GET of a file, the Rust server | 46.8 / 50.8 / 160 | 46.6 / 52.2 / 157 | 2 of 5 |
+
+| `post`, the Rust server, µs p50 / p99 | Alone | Next to a process that wakes every 50 µs |
+|---|---:|---:|
+| Before | 199 / 415 | 149 / 372 |
+| After | 459 / 577 | 163 / 358 |
+
+- **Idle, the threads of the HTTP plugins sleep: 0 wakes instead of 15000 a second each, and no CPU instead of 96 ms a
+  second.**
+- **A POST after 3 ms without one takes 90 µs more at p50, because the machine sleeps deeper.** Before, the node's
+  thread woke every 68 µs to look for requests, which kept the cores of the laptop out of their deep sleep: every
+  thread that a request wakes, the client's, the server's, the node's, woke sooner. A diagnostic, both builds alone and
+  next to a Python process that sleeps 50 µs in a loop, in turns, 3 rounds, 22:11 to 22:16, load 1.4 to 2.3
+  ([results](../bench/results/2026-12-27-i9-9980HK-node-wakes-keepalive.tsv)): next to it, after takes 163 µs, and
+  before 149: the wake costs 14 µs more than the look every 68 µs did; alone, after takes 326 to 459 µs, before 196
+  to 200. A machine with other work doesn't sleep that deep; on an idle one, a thread that must answer
+  fast after a pause has `wait: yield` or `spin` ([threads](threads.md#waiting)), and uses a core.
+- **The C++ server takes 180 µs, in the same rounds.** Its loop thread publishes the request itself; the Rust server's
+  threads are tokio's, and hand the request to the node's thread, then take the answer back: two more wakes.
+- **A GET doesn't change**: a StaticFile has no poller.
 
 ## Engine
 
@@ -1683,13 +1736,14 @@ cargo bench -p nodenative-channel --bench lvc_local    # Push or pull
 cargo bench -p nodenative-core --bench symbols         # Symbols
 cargo bench -p nodenative-core --bench latency         # Latency
 cargo bench -p nodenative-net --bench relay            # TCP relay; CASE=plain, symbols, tls or udp
-cargo bench -p nodenative-net --bench idle             # Timers of the nodes; CASE=none, tcp, udp or quic
+cargo bench -p nodenative-net --bench idle             # Idle nodes; CASE=none, tcp, udp, quic or http
 cargo bench -p nodenative-net --bench announce         # An announcement of the symbols
 cargo bench -p nodenative-net --bench announcing       # Messages during an announcement; CASE=announcing or quiet
 cargo bench -p nodenative-net --bench send             # The stage send and bursts; CASE=tcp-burst-conflate...
 cargo bench -p nodenative-net --bench snapshot         # Snapshots; ROUNDS=30, 50 by default
 cargo bench -p nodenative-http --bench uri_template    # URI templates
-cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2 or h3
+cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2, h3
+                                                       # or post
 cargo bench -p nodenative --bench engine -- 100000     # Engine: messages; `-- 100000 2 3` pins to CPUs 2, 3
 cargo bench -p nodenative --bench tokio                # Tokio
 ```

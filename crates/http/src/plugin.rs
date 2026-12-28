@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nodenative_config::{Kind, Value};
 use nodenative_engine::{NodeContext, NodeResult};
@@ -74,8 +75,12 @@ pub trait HttpPlugin: Send + Sync + 'static {
     }
 }
 
-/// A function a plugin runs on the node's thread
-pub(crate) type Poller = Box<dyn Fn() -> bool>;
+/// A function a plugin runs on the node's thread, and when it has work next if the plugin knows
+pub(crate) struct Poller {
+    pub poll: Box<dyn Fn() -> bool>,
+    /// `None`: the thread calls `poll` every `interval` while it sleeps
+    pub due: Option<Box<dyn Fn() -> Option<Instant>>>,
+}
 
 /// What a plugin gets when it is created: its entry, and the node's context
 pub struct PluginContext<'a, 'b> {
@@ -141,9 +146,23 @@ impl<'a, 'b> PluginContext<'a, 'b> {
     /// Calls `poll` again and again on the node's thread, from the end of the start until the server closed, also
     /// while it waits for the requests that run: for what only that thread may do, e.g. publish what the requests
     /// bring. The routes run on the threads of the server, and send it the work. It returns whether it did something,
-    /// and must not block.
+    /// and must not block. While the thread sleeps, it calls `poll` every `interval`: [`poll_due`](Self::poll_due)
+    /// for a plugin that knows when it has work.
     pub fn poll(&mut self, poll: impl Fn() -> bool + 'static) {
-        self.pollers.push(Box::new(poll));
+        self.pollers.push(Poller { poll: Box::new(poll), due: None });
+    }
+
+    /// The same, for a plugin that knows when it has work, as
+    /// [`NodeContext::poll_due`](nodenative_engine::NodeContext::poll_due): when the routes wake the thread with the
+    /// node's [`waker`](nodenative_engine::NodeContext::waker) after they sent the work, when the node's ring gets a
+    /// message, and at the time that `due` gives (`None`: no timer). A thread that sleeps calls `poll` then, and not
+    /// every `interval`.
+    pub fn poll_due(
+        &mut self,
+        poll: impl Fn() -> bool + 'static,
+        due: impl Fn() -> Option<Instant> + 'static,
+    ) {
+        self.pollers.push(Poller { poll: Box::new(poll), due: Some(Box::new(due)) });
     }
 
     /// A key the plugin didn't read, if any

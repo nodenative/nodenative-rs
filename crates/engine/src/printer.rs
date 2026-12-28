@@ -90,7 +90,8 @@ impl Node for MsgPrinter {
         };
         // Prints the names of the symbols of its table, and the messages about no symbol
         let ring = ctx.ring(messages, capacity, MsgSymbols::table_or_any(symbols.as_ref()))?;
-        ctx.poll(Self::step);
+        // The publishers of the ring wake the thread: no timer
+        ctx.poll_due(Self::step, |_| None);
         Ok(Self {
             name: info.name.clone(),
             format,

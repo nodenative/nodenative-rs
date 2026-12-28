@@ -1,0 +1,5 @@
+# idle with its CPU column for Unix only (Windows prints -), a check that it runs: the case none, then stopped
+case	round	publisher wakes/s	subscriber wakes/s	cpu ms/s
+none	1	0	0	0.0
+none	2	0	0	0.0
+none	3	0	0	0.0
