@@ -6,10 +6,11 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version, header};
 use http_body_util::BodyExt;
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Frame, SizeHint};
+use parking_lot::Mutex;
 use rustls::pki_types::CertificateDer;
 
 use crate::certificate::PeerCertificate;
@@ -140,6 +141,8 @@ pub(crate) struct Connection {
     pub server: Option<ServerLink>,
     /// The first of `certificates`, read once for the requests of the connection
     pub peer: OnceLock<Option<PeerCertificate>>,
+    /// HTTP/1.1: the user that the connection keeps for its next requests
+    pub kept: Mutex<Option<Principal>>,
 }
 
 /// A request with its whole body, as the routes see it. A route takes it, and gives it back to let the next routes
@@ -153,6 +156,8 @@ pub struct Request {
     path_start: usize,
     values: UriValue,
     principal: Option<Principal>,
+    /// For the response of the next plugins
+    response_headers: HeaderMap,
 }
 
 impl Request {
@@ -166,13 +171,23 @@ impl Request {
             certificates: None,
             server: None,
             peer: OnceLock::new(),
+            kept: Mutex::new(None),
         });
         Self::with_connection(request, connection)
     }
 
     pub(crate) fn with_connection(request: http::Request<Bytes>, connection: Arc<Connection>) -> Self {
         let (head, body) = request.into_parts();
-        Self { head, body, connection, path_start: 0, values: UriValue::default(), principal: None }
+        let values = UriValue::default();
+        Self {
+            head,
+            body,
+            connection,
+            path_start: 0,
+            values,
+            principal: None,
+            response_headers: HeaderMap::new(),
+        }
     }
 
     pub fn method(&self) -> &Method {
@@ -264,6 +279,30 @@ impl Request {
     /// Sets the user of the request, for the next plugins: their `roles` let it through, or not
     pub fn set_principal(&mut self, principal: Principal) {
         self.principal = Some(principal);
+    }
+
+    /// HTTP/1.1: a user that the connection keeps for its next requests, as an authentication of the connection
+    /// (Negotiate) asks; `None` forgets it. Ignored on HTTP/2 and HTTP/3, whose requests share their connection.
+    pub fn keep_principal(&self, principal: Option<Principal>) {
+        if self.version() <= Version::HTTP_11 {
+            *self.connection.kept.lock() = principal;
+        }
+    }
+
+    /// The user that the connection keeps: [`keep_principal`](Self::keep_principal)
+    pub fn kept_principal(&self) -> Option<Principal> {
+        self.connection.kept.lock().clone()
+    }
+
+    /// A header for the response of the next plugins, whichever answers, also with 401, 403 or 404: e.g. the token of
+    /// the server that ends a handshake of Negotiate. A plugin that answers sets the headers of its own response.
+    pub fn add_response_header(&mut self, name: HeaderName, value: HeaderValue) {
+        self.response_headers.append(name, value);
+    }
+
+    /// The headers of [`add_response_header`](Self::add_response_header), which the request no longer has
+    pub(crate) fn take_response_headers(&mut self) -> HeaderMap {
+        std::mem::take(&mut self.response_headers)
     }
 
     /// The address of the client

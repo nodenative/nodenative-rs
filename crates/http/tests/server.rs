@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{Method, StatusCode, Version};
+use http::{HeaderName, HeaderValue, Method, StatusCode, Version};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use nodenative::config::parse_yaml;
@@ -275,7 +275,47 @@ impl HttpPlugin for Polling {
     }
 }
 
-nodenative::http::register_http_plugin!(Hello, Trace, Answer, Auth, Faulty, BadRoute, Polling);
+/// Adds `x-tag` to the response of the next plugins, `a` then `b` for a request that comes through two of it
+struct Tag;
+
+impl HttpPlugin for Tag {
+    fn new(_: &mut PluginContext<'_, '_>) -> NodeResult<Self> {
+        Ok(Self)
+    }
+
+    fn routes(self: Arc<Self>, routes: &mut Routes) -> NodeResult {
+        routes.any("/", |mut request: Request| async move {
+            let tag = if request.path().starts_with("/again") { "b" } else { "a" };
+            request.add_response_header(HeaderName::from_static("x-tag"), HeaderValue::from_static(tag));
+            request
+        })?;
+        Ok(())
+    }
+}
+
+nodenative::http::register_http_plugin!(Hello, Trace, Answer, Auth, Faulty, BadRoute, Polling, Tag);
+
+/// The headers that a plugin adds go on the response of the next ones, whichever answers: 200, 401, 404
+#[test]
+fn headers_for_the_response_of_the_next_plugins() {
+    let mut engine = engine(&format!(
+        "{HTTP}, plugins: [{{ type: Tag }}, {{ type: Tag, path: /x }}, {{ type: Hello }}, {{ type: Hello, path: \
+         /admin, roles: [admin] }}]"
+    ));
+    let web = address(&mut engine, 0);
+    let tags = |path: &str| {
+        let reply = send(web, false, "GET", path, &[], "");
+        let tags: Vec<_> =
+            reply.headers.get_all("x-tag").iter().map(|tag| tag.to_str().unwrap().to_owned()).collect();
+        (reply.status, tags.join(","))
+    };
+    assert_eq!(tags("/hello/ann"), (StatusCode::OK, "a".into()));
+    assert_eq!(tags("/admin/hello/ann"), (StatusCode::UNAUTHORIZED, "a".into()));
+    assert_eq!(tags("/nothing"), (StatusCode::NOT_FOUND, "a".into()));
+    // Two plugins: both headers, in their order
+    assert_eq!(tags("/x/again"), (StatusCode::NOT_FOUND, "a,b".into()));
+    engine.stop().unwrap();
+}
 
 #[test]
 fn hello_over_http1_and_http2() {
@@ -778,6 +818,7 @@ fn plugins_and_formats_of_a_registry() {
         [
             "BasicAuth",
             "Greeter",
+            "KerberosAuth",
             "Lvc",
             "MsgPublisher",
             "MsgSubscriber",
@@ -798,6 +839,7 @@ fn plugins_and_formats_of_a_registry() {
             "BasicAuth",
             "Faulty",
             "Hello",
+            "KerberosAuth",
             "Lvc",
             "MsgPublisher",
             "MsgSubscriber",
@@ -807,6 +849,7 @@ fn plugins_and_formats_of_a_registry() {
             "StaticFile",
             "Symbols",
             "Table",
+            "Tag",
             "TokenAuth",
             "Trace"
         ]
@@ -909,8 +952,8 @@ fn config_errors() {
     check(
         &format!("{HTTP}, plugins: [{{ type: Nope }}]"),
         "Nope",
-        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, Lvc, MsgPublisher, MsgSubscriber, \
-         OAuth, Polling, SslAuth, StaticFile, Symbols, Table, TokenAuth, Trace",
+        "unknown HTTP plugin Nope: Answer, Auth, BadRoute, BasicAuth, Faulty, Hello, KerberosAuth, Lvc, MsgPublisher, \
+         MsgSubscriber, OAuth, Polling, SslAuth, StaticFile, Symbols, Table, Tag, TokenAuth, Trace",
     );
     check(
         &format!("{HTTP}, plugins: [{{ type: Hello, path: api }}]"),

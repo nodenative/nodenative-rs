@@ -36,6 +36,16 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Without the runner feature
         run: cargo check -p nodenative --no-default-features --locked
+      - name: KerberosAuth, with the GSSAPI and a KDC of MIT Kerberos
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install krb5
+          else
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libkrb5-dev krb5-kdc krb5-admin-server
+          fi
+          cargo test -p nodenative-http --features gssapi --locked --test kerberos
       - name: Benchmarks build
         run: cargo bench --workspace --no-run --locked
 
@@ -50,6 +60,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy of KerberosAuth, with the GSSAPI of MIT Kerberos
+        run: |
+          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libkrb5-dev
+          cargo clippy -p nodenative-http --all-targets --features gssapi --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -Dwarnings

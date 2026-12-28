@@ -111,6 +111,7 @@ async fn serve(incoming: quinn::Incoming, shared: Arc<Shared>, server: ServerLin
         certificates,
         server: Some(server),
         peer: OnceLock::new(),
+        kept: parking_lot::Mutex::new(None),
     });
     let mut h3: H3Connection = match h3::server::builder()
         .enable_extended_connect(true)

@@ -12,6 +12,8 @@ default = ["runner", "net", "http"]
 runner = ["nodenative-engine/runner"]
 net = ["dep:nodenative-net"]
 http = ["dep:nodenative-http"]
+# KerberosAuth in the HttpServer: the GSSAPI of MIT Kerberos (doc/http.md)
+gssapi = ["http", "nodenative-http/gssapi"]
 
 [dependencies]
 nodenative-channel.workspace = true
