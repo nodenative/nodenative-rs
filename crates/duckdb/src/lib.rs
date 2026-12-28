@@ -18,18 +18,23 @@
 //! Other types (a list, a struct, a blob...) are refused: a query casts them, to VARCHAR for example.
 //!
 //! [`add_to`] makes it the database of an engine's queries, and of its `sql` and `parquet` tables, as
-//! `Registry::collect` does when a program names this crate (`use nodenative_duckdb as _;`).
+//! `Registry::collect` does when a program names this crate (`use nodenative_duckdb as _;`). It registers the node
+//! [`DuckDbPublisher`] too, which writes messages into the tables of that database.
 
 mod append;
 mod ffi;
+mod publisher;
 mod result;
 
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use nodenative_core::table::Table;
 use nodenative_engine::{Registry, RegistryError, TableDatabase};
+
+pub use publisher::{DuckDbCounters, DuckDbPublisher};
 
 /// What can go wrong with a [`Database`]: each error names the table, the column or the row
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -86,9 +91,9 @@ pub enum DuckError {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Database {
-    // Dropped in this order: the connection before its database
+    // Dropped in this order: the connection before its database, which other connections may share
     connection: ffi::Connection,
-    _database: ffi::Db,
+    database: Arc<ffi::Db>,
 }
 
 // SAFETY: a database of DuckDB and its connection may be used by any thread, one at a time: the methods take
@@ -104,8 +109,14 @@ impl fmt::Debug for Database {
 impl Database {
     /// An empty database, in memory
     pub fn new() -> Result<Self, DuckError> {
-        let database = ffi::Db::open()?;
-        Ok(Self { connection: ffi::Connection::new(&database)?, _database: database })
+        let database = Arc::new(ffi::Db::open()?);
+        Ok(Self { connection: ffi::Connection::new(&database)?, database })
+    }
+
+    /// Another connection to the same database, for another thread: it sees the same tables, and what the other
+    /// commits
+    pub fn connect(&self) -> Result<Self, DuckError> {
+        Ok(Self { connection: ffi::Connection::new(&self.database)?, database: self.database.clone() })
     }
 
     /// Adds a table, by its name: one of this name is replaced. A table without columns is not added: DuckDB has none.
@@ -163,9 +174,10 @@ impl TableDatabase for Database {
 }
 
 nodenative_engine::register_table_database!(Database);
+nodenative_engine::register_node!(DuckDbPublisher);
 
 /// Makes [`Database`] the database of the engines of a registry: of `Engine::query()`, and of the `sql` and `parquet`
-/// tables
+/// tables; and adds the node type [`DuckDbPublisher`]
 pub fn add_to(registry: &mut Registry) -> Result<&mut Registry, RegistryError> {
-    registry.set_table_database::<Database>()
+    registry.set_table_database::<Database>()?.add_node::<DuckDbPublisher>("DuckDbPublisher")
 }

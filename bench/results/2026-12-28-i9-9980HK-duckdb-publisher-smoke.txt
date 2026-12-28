@@ -1,0 +1,51 @@
+smoke: ROUNDS=1, the cases 4096 and latency, of crates/duckdb/benches/publisher.rs and of
+samples/duckdb_publisher_benchmark.cpp (nodenative c29085d, out/cmake)
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+start: 20:43  up 11 days, 23:13, 2 users, load averages: 25.09 13.24 10.66
+=== rust CASE=4096
+round 1  batch 4096      1073.6 ns per row     4397584 ns per batch  (24 batches)
+round 1  latest 4096     2804.2 ns per row    11486095 ns per batch  (24 batches)
+
+median of 1 rounds (min, max)
+batch 4096      1073.6 ns per row (1073.6, 1073.6)     4397584 ns per batch
+latest 4096     2804.2 ns per row (2804.2, 2804.2)    11486095 ns per batch
+written 196608 rows, 48 commits, 0 failed
+=== cpp 4096
+20:43:59.931690 INFO     engine       starting 2 nodes
+20:43:59.931692 INFO     engine       thread db (libuv)
+20:43:59.932641 INFO     engine       message Positions (bench.Trade v1): published by source; subscribed by toDuck
+20:43:59.932642 INFO     engine       message Trades (bench.Trade v1): published by source; subscribed by toDuck
+20:43:59.933558 INFO     toDuck       duckdb publisher toDuck: Trades -> trades (append), Positions -> positions (latest); thread db, 8192 slots of 80 bytes
+20:44:00.128143 INFO     toDuck       duckdb publisher toDuck: Trades -> trades (append), Positions -> positions (latest); thread db
+20:44:00.128250 INFO     engine       started
+round 1  batch 4096      1264.2 ns per row     5177969 ns per batch  (24 batches)
+round 1  latest 4096     3043.5 ns per row    12466151 ns per batch  (24 batches)
+
+median of 1 rounds (min, max)
+batch 4096      1264.2 ns per row (1264.2, 1264.2)     5177969 ns per batch
+latest 4096     3043.5 ns per row (3043.5, 3043.5)    12466151 ns per batch
+written 196608 rows, 48 commits, 0 failed
+20:44:00.613471 INFO     engine       stopping
+20:44:00.613763 INFO     engine       stopped
+=== rust CASE=latency
+round 1  latency      p50   1434407 ns  p99   1946633 ns
+
+median of 1 rounds (min, max)
+latency      p50   1434407 ns (1434407, 1434407)  p99   1946633 ns
+written 2000 rows, 2000 commits, 0 failed
+=== cpp latency
+20:44:04.324219 INFO     engine       starting 2 nodes
+20:44:04.324224 INFO     engine       thread db (libuv)
+20:44:04.324820 INFO     engine       message Positions (bench.Trade v1): published by source; subscribed by toDuck
+20:44:04.324820 INFO     engine       message Trades (bench.Trade v1): published by source; subscribed by toDuck
+20:44:04.325570 INFO     toDuck       duckdb publisher toDuck: Trades -> trades (append), Positions -> positions (latest); thread db, 8192 slots of 80 bytes
+20:44:04.376468 INFO     toDuck       duckdb publisher toDuck: Trades -> trades (append), Positions -> positions (latest); thread db
+20:44:04.376689 INFO     engine       started
+round 1  latency      p50   1586239 ns  p99   2054228 ns
+
+median of 1 rounds (min, max)
+latency      p50   1586239 ns (1586239, 1586239)  p99   2054228 ns
+written 2000 rows, 2000 commits, 0 failed
+20:44:08.163912 INFO     engine       stopping
+20:44:08.164158 INFO     engine       stopped
+end: 20:44  up 11 days, 23:13, 2 users, load averages: 22.85 13.15 10.66

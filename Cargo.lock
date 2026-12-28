@@ -914,11 +914,14 @@ dependencies = [
 name = "nodenative-duckdb"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "libduckdb-sys",
  "nodenative-config",
  "nodenative-core",
  "nodenative-engine",
+ "serde",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

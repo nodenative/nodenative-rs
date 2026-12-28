@@ -1,0 +1,5 @@
+program	turn	case	ns_per_row	ns_per_batch
+rust	1	latency p50	1435041	
+rust	1	latency p99	1937479	
+cpp	1	latency p50	1608950	
+cpp	1	latency p99	2998318	

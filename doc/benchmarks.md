@@ -12,7 +12,7 @@ here:
   cells; [push or pull](#push-or-pull): one thread's table fed by a ring, against a cycle cache
 - [Symbols](#symbols): finding and adding symbols in a table
 - [Tables](#tables): a table of reference data loaded from a CSV, its cells read, its rows as records, and
-  [records into a table](#records-into-a-table)
+  [records into a table](#records-into-a-table); [messages into DuckDB](#duckdb-publisher)
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
@@ -907,6 +907,51 @@ against 304.8 in C++, query 279.7 against 230.1. The probe of the texts is in
   64 KiB. The check stays: DuckDB's texts are UTF-8 only if every writer of the C API wrote UTF-8, and in Rust a `&str`
   that is not UTF-8 is undefined behaviour.
 - **Most of the time is DuckDB's**, in both programs: the scan of its result, and the copies of its strings.
+
+### DuckDB publisher
+
+The DuckDbPublisher node writes trades of 12 columns from its ring into a table of the engine's DuckDB, and commits
+them ([DuckDB](duckdb.md#publisher)). `batch N` is N trades put in the ring while the node's thread is held, then the
+time until `written()` has them (`append`). `latest N` is the same into a table of `latest` with N symbols, through
+`INSERT ... ON CONFLICT DO UPDATE`. `latency` is one trade, then the next once it is written, 200 µs apart. The Rust
+side is [publisher.rs](../crates/duckdb/benches/publisher.rs) of `nodenative-duckdb`. The C++ side is
+`samples/duckdb_publisher_benchmark.cpp`, built with DuckDB 2.0.1, nodenative `c29085d` (no change to the node since).
+The C++ trade has a `bool`; the Rust one a `u8` in its place, since records have no bool. `bench/duckdb_publisher.sh 3`
+ran them in turns, 3 rounds a turn; the table has the medians of the turns:
+
+| Case | C++, per row | Rust, per row | C++, per batch | Rust, per batch |
+|---|---:|---:|---:|---:|
+| batch 1 | 718.7 µs | 718.8 µs | 0.72 ms | 0.72 ms |
+| batch 16 | 45.3 µs | 44.5 µs | 0.72 ms | 0.71 ms |
+| batch 256 | 3.20 µs | 3.19 µs | 0.82 ms | 0.82 ms |
+| batch 4096 | 583 ns | 534 ns | 2.39 ms | 2.19 ms |
+| latest 16, alone | 180.4 µs | 177.7 µs | 2.89 ms | 2.84 ms |
+| latest 256, alone | 13.8 µs | 13.7 µs | 3.55 ms | 3.49 ms |
+| latest 4096, alone | 1.29 µs | 1.28 µs | 5.29 ms | 5.25 ms |
+| latency, alone: p50 | 0.85 ms | 0.82 ms | | |
+| latency, alone: p99 | 1.43 ms | 1.37 ms | | |
+
+2026-12-28 20:58 to 21:40. The load was 5.2, 2.9 and 3.4 at the turns of the first run, 4.4 to 3.1 in the others:
+indicative. The raw results are in [bench/results](../bench/results):
+
+- [2026-12-28-i9-9980HK-duckdb-publisher.tsv](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher.tsv): all the
+  cases;
+- [2026-12-28-i9-9980HK-duckdb-publisher-latest.tsv](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-latest.tsv):
+  `CASE=latest`;
+- [2026-12-28-i9-9980HK-duckdb-publisher-pause.txt](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-pause.txt):
+  the latency alone, 3 turns.
+
+- **The two programs cost the same.** A commit costs DuckDB about 0.7 ms whatever the size of the batch, and about
+  3 ms with `latest`. The node's own work is a small part, in both languages.
+- **The first run had Rust faster** in `latest 4096` (1.36 against 1.73 µs a row) and in the latency (0.74 against
+  1.13 ms). That run gives C++ its `copy` cases too, which Rust doesn't have yet: each round writes 102400 trades into
+  the table, copies them into a file and deletes them. Run alone, `latest` and the latency cost the same in both:
+  the table has those. Its `batch` rows come from the first run, `copy` and all.
+- **A thread that sleeps costs about 60 µs here.** 200 µs apart, the Rust thread is still awake: `wait: sleep` sleeps
+  after a millisecond without work. The C++ one sleeps at once. With 2 ms apart (`PAUSE_US=2000`), the Rust thread
+  sleeps too: its p50 is 0.88 ms against 0.82 ms, and its p99 1.57 against 1.37 ms.
+- **DuckDB is for the history and the queries, not for the path of the messages.** The node is on a thread of its
+  own, and its batches grow under load: a batch of 4096 rows takes the time of 3 commits of one row.
 
 ## Latency
 

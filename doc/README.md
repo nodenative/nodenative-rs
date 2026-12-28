@@ -22,7 +22,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Tables](tables.md) | Reference data from CSV, JSON or the config, in typed columns, for nodes of any thread |
-| [DuckDB](duckdb.md) | Tables in a database of DuckDB, and SQL over them, whose results are tables |
+| [DuckDB](duckdb.md) | Tables in a database of DuckDB, and SQL over them, whose results are tables; the DuckDbPublisher node, messages into its tables |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
 | [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON, messages streamed to browsers |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
@@ -135,7 +135,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Records into a table: the columns of their type (`RecordSchema`), renamed, of other types, and paths through arrays and symbols (`FieldPath`) | done |
 | DuckDB: tables in, query results out as tables, by chunks of columns (`nodenative-duckdb`) | done |
 | DuckDB in the engine: its tables, `sql` and `parquet` tables, `Engine::query()`, `Queries` for the nodes | done |
-| The DuckDbPublisher node: messages into DuckDB, by the columns of a `RecordSchema`, and its files | next |
+| The DuckDbPublisher node: messages into DuckDB, by the columns of a `RecordSchema`, `append` and `latest` | done |
+| The files of the DuckDbPublisher: its tables rolled into Parquet, CSV or JSON | next |
 | JSON Schema of the config, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).

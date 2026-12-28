@@ -1,0 +1,20 @@
+start: 20:58  up 11 days, 23:27, 2 users, load averages: 8.07 18.40 17.13
+building
+turn 1 of 3, load 5.16
+turn 2 of 3, load 2.86
+turn 3 of 3, load 3.42
+load 2.96 at the end
+median of             cpp         rust rust/cpp   (ns per row; latency: ns)
+batch 1          718704.0     718813.0     1.00
+batch 16          45288.1      44500.4     0.98
+batch 256          3198.5       3187.6     1.00
+batch 4096          582.5        533.7     0.92
+latest 16        192994.9     186274.3     0.97
+latest 256        15195.6      13843.3     0.91
+latest 4096        1727.4       1363.5     0.79
+latency p50     1131153.0     735775.0     0.65
+latency p99     2617396.0    1794605.0     0.69
+copy parquet        412.2          0.0     0.00
+copy csv            697.4          0.0     0.00
+copy json           842.2          0.0     0.00
+end: 21:31  up 12 days, 0 sec, 2 users, load averages: 2.96 3.15 4.56

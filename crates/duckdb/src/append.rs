@@ -6,7 +6,7 @@ use libduckdb_sys as sys;
 use nodenative_core::table::{ColumnType, Kept, Table};
 
 use crate::DuckError;
-use crate::ffi::{Chunk, ColumnMut, Connection, c_text, vector_size};
+use crate::ffi::{Appender, Chunk, ColumnMut, Connection, c_text, vector_size};
 
 /// `text` in quotes, those inside doubled: an identifier with `"`, a literal with `'`
 pub(crate) fn sql_quoted(text: &str, quote: char) -> String {
@@ -36,7 +36,7 @@ pub(crate) fn sql_type(column_type: ColumnType) -> &'static str {
 }
 
 /// The id of [`sql_type`]
-fn type_id(column_type: ColumnType) -> sys::duckdb_type {
+pub(crate) fn type_id(column_type: ColumnType) -> sys::duckdb_type {
     match column_type {
         ColumnType::Bool => sys::DUCKDB_TYPE_DUCKDB_TYPE_BOOLEAN,
         ColumnType::Int => sys::DUCKDB_TYPE_DUCKDB_TYPE_BIGINT,
@@ -65,11 +65,22 @@ pub(crate) fn add(connection: &mut Connection, table: &Table) -> Result<(), Duck
     create.push(')');
     let create = c_text(&create, || format!("a column name of table {}", table.name()))?;
     connection.query(&create).map_err(fail)?;
-    let mut appender = connection.appender(&name).map_err(fail)?;
-    // By chunks of columns: the cells of the types that DuckDB keeps as the table does are copied as they are
+    // SAFETY: the appender is dropped in this function, before the connection that it borrows
+    let mut appender = unsafe { connection.appender(None, None, &name) }.map_err(fail)?;
+    append_rows(&mut appender, table, &mut chunk_of(table)).map_err(fail)?;
+    appender.close().map_err(fail)
+}
+
+/// An empty chunk of the types of the columns of a table, in DuckDB
+pub(crate) fn chunk_of(table: &Table) -> Chunk {
     let types: Vec<sys::duckdb_type> =
         table.columns().iter().map(|column| type_id(column.column_type())).collect();
-    let mut chunk = Chunk::new(&types);
+    Chunk::new(&types)
+}
+
+/// Appends the rows of a table, by chunks of columns: the cells of the types that DuckDB keeps as the table does are
+/// copied as they are. `chunk`: from [`chunk_of`] a table of the same columns. Gives the error of DuckDB.
+pub(crate) fn append_rows(appender: &mut Appender, table: &Table, chunk: &mut Chunk) -> Result<(), String> {
     let capacity = vector_size();
     assert_eq!(capacity % 64, 0, "a chunk of whole words of bits: {capacity} rows");
     for first in (0..table.len()).step_by(capacity) {
@@ -79,9 +90,9 @@ pub(crate) fn add(connection: &mut Connection, table: &Table) -> Result<(), Duck
             fill(table, column, first, rows, chunk.column_mut(column));
         }
         chunk.set_len(rows);
-        appender.append(&chunk).map_err(fail)?;
+        appender.append(chunk)?;
     }
-    appender.close().map_err(fail)
+    Ok(())
 }
 
 /// The cells of a column in the type it keeps

@@ -118,6 +118,13 @@ impl Queries {
     pub fn query(&self, sql: &str, dir: &Path, params: &[&str]) -> Result<Table, EngineError> {
         self.0.query(sql, dir, params)
     }
+
+    /// Calls `f` with the database of the queries, which it opens if no query did, under the lock of the queries: for
+    /// a node that writes into the database by its own means, such as a connection of its own to DuckDB. The type of
+    /// the database is that of the registry: `(database as &mut dyn Any).downcast_mut::<Database>()`.
+    pub fn with_database<R>(&self, f: impl FnOnce(&mut dyn TableDatabase) -> R) -> Result<R, EngineError> {
+        self.0.with_database(f)
+    }
 }
 
 impl Shared {
@@ -172,12 +179,20 @@ impl Shared {
 
     /// See [`Engine::query`](crate::Engine::query)
     pub(crate) fn query(&self, sql: &str, dir: &Path, params: &[&str]) -> Result<Table, EngineError> {
+        self.with_database(|database| database.query(sql, dir, params))?.map_err(EngineError::Database)
+    }
+
+    /// See [`Queries::with_database`]
+    pub(crate) fn with_database<R>(
+        &self,
+        f: impl FnOnce(&mut dyn TableDatabase) -> R,
+    ) -> Result<R, EngineError> {
         let mut database = self.database.lock();
         let database = match &mut *database {
             Some(database) => database,
             empty @ None => empty.insert(self.open_database()?),
         };
-        database.query(sql, dir, params).map_err(EngineError::Database)
+        Ok(f(database.as_mut()))
     }
 
     /// The database of the registry, with the tables; the caller holds the lock of `database`
