@@ -95,11 +95,12 @@ fn value() {
     assert_eq!(fill.stock.id, SymbolId(2));
     assert_eq!(format!("{:?}", fill.stock), "SymbolIdOf(#2)");
 
-    // From bytes it is their value, as the other fields: an older version without the field leaves 0
+    // From bytes it is their value, as the other fields; an older version without the field gives it its default
     let mut converted = FillMsg::zeroed();
     let older = std::mem::offset_of!(FillMsg, stock) as u32;
     FillMsg::INFO.convert_from(older, 1, bytemuck::bytes_of(&fill), bytemuck::bytes_of_mut(&mut converted));
-    assert_eq!((converted.qty, converted.stock), (3, Ref::new(SymbolId(0))));
+    assert_eq!((converted.qty, converted.stock), (3, Ref::default()));
+    assert_eq!((converted.option, converted.legs), (SymbolIdOf::default(), [Ref::default(); 2]));
 
     let field = &FillMsg::INFO.fields[1];
     assert_eq!((field.name, field.size, field.count), ("stock", 8, 1));

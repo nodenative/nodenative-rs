@@ -39,6 +39,8 @@ pub use symbol::{
 pub mod __private {
     pub use bytemuck;
 
+    pub use crate::record::defaults::{defaults, from_bytes, nonzero, to_bytes};
+
     pub trait Layout {
         const INFO: &'static crate::RecordInfo;
     }

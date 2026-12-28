@@ -142,6 +142,10 @@ pub struct RecordInfo {
     pub key: Option<SymbolKey>,
     /// A message with `upgrade()`, called after a conversion from an older version
     pub upgrade: Option<Upgrade>,
+    /// A message: the bytes of its struct with the defaults of its fields, which a record converted from an older
+    /// version gets in the fields that the older version doesn't have ([`Fields::defaults`]). `None`: 0, as for a
+    /// symbol, whose fields that its table hasn't filled stay 0.
+    pub defaults: Option<&'static [u8]>,
 }
 
 impl RecordInfo {
@@ -161,6 +165,7 @@ impl RecordInfo {
             identity: None,
             key: None,
             upgrade: None,
+            defaults: None,
         }
     }
 
@@ -179,6 +184,15 @@ impl RecordInfo {
 
     pub const fn with_upgrade(mut self, upgrade: Upgrade) -> Self {
         self.upgrade = Some(upgrade);
+        self
+    }
+
+    /// The defaults of the fields of a message, the bytes of its struct ([`Fields::defaults`])
+    pub const fn with_defaults(mut self, defaults: Option<&'static [u8]>) -> Self {
+        if let Some(defaults) = defaults {
+            assert!(defaults.len() == self.size as usize, "the defaults of the fields of the struct");
+        }
+        self.defaults = defaults;
         self
     }
 
@@ -292,8 +306,9 @@ impl RecordInfo {
     }
 
     /// Copies a record that [`check_received`](Self::check_received) accepted, written by a struct of `from_size`
-    /// bytes, in this layout: fields it doesn't have are 0, those it has in addition are dropped, arrays are compacted.
-    /// Then, if `from_version` is older, the `upgrade()` of this type sets its new fields, with the arrays in place.
+    /// bytes, in this layout: fields it doesn't have get their [`defaults`](Self::defaults) (those of the elements of
+    /// the arrays too), those it has in addition are dropped, arrays are compacted. Then, if `from_version` is older,
+    /// the `upgrade()` of this type sets its new fields, with the arrays in place.
     /// `out` has at least [`required_size`](Self::required_size) with the counts of its arrays, and is aligned to 8 if
     /// the type has `upgrade()`: it panics otherwise. Returns the size.
     #[inline]

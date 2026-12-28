@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 using namespace native::engine;
@@ -47,6 +48,23 @@ struct UpOrderV2Msg {
   uint32_t _pad1;
   void upgrade(uint32_t) { flags = 1; }
 };
+struct DefOrderMsg {
+  NN_MSG("trading.DefOrder", 1)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+};
+// The conversion copies the default of the new field, where it writes 0 for OrderV2Msg
+struct DefOrderV2Msg {
+  NN_MSG("trading.DefOrder", 2)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t flags = 1;
+  uint32_t _pad1;
+};
 struct Level {
   int64_t price;
   uint32_t qty;
@@ -57,6 +75,14 @@ struct LevelV2 {
   uint32_t qty;
   uint32_t _pad0;
   uint32_t orders;
+  uint32_t _pad1;
+};
+// LevelV2 whose new field has a default
+struct DefLevelV2 {
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t orders = 1;
   uint32_t _pad1;
 };
 struct Trade {
@@ -75,15 +101,27 @@ struct BookV2Msg {
   uint64_t seq;
   uint64_t flags;
 };
+// BookV2Msg whose levels have a default in their new field, in a dispatcher of its own
+struct DefBookV2Msg {
+  NN_VMSG("md.Book", 2, (DefLevelV2, levels), (Trade, trades))
+  uint64_t instrumentId;
+  uint64_t seq;
+  uint64_t flags;
+};
 
 // What std::hint::black_box does: the compiler must assume that the value is read, and memory with it
 template <typename T> inline void blackBox(const T &value) { asm volatile("" : : "r"(&value) : "memory"); }
 
 struct Node {
   uint64_t sum = 0;
+  uint32_t defaulted = 0; // the field with a default of the last converted message
   void onOrder(SymbolId symbol, const OrderMsg &order) { sum += order.orderId + symbol; }
   void onOrderV2(SymbolId symbol, const OrderV2Msg &order) { sum += order.orderId + symbol + order.flags; }
   void onUpOrderV2(SymbolId symbol, const UpOrderV2Msg &order) { sum += order.orderId + symbol + order.flags; }
+  void onDefOrderV2(SymbolId symbol, const DefOrderV2Msg &order) {
+    sum += order.orderId + symbol + order.flags;
+    defaulted = order.flags;
+  }
   void onBook(SymbolId symbol, const BookMsg &book) {
     uint64_t prices = 0;
     for (const Level &level : book.levels()) {
@@ -98,7 +136,23 @@ struct Node {
     }
     sum += prices + symbol;
   }
+  void onDefBookV2(SymbolId symbol, const DefBookV2Msg &book) {
+    uint64_t prices = 0;
+    for (const DefLevelV2 &level : book.levels()) {
+      prices += uint64_t(level.price);
+    }
+    sum += prices + symbol;
+    defaulted = book.levels()[0].orders;
+  }
 };
+
+// Stops the program if a converted message didn't get the default of its new field
+void checkDefault(const Node &node, const char *what) {
+  if (node.defaulted != 1) {
+    std::fprintf(stderr, "%s: %u, not the default 1\n", what, node.defaulted);
+    std::exit(1);
+  }
+}
 
 // A node that carries the messages for others (the runtime form): it may be newer than the publisher, and gets its
 // messages converted, with upgrade()
@@ -181,6 +235,20 @@ void upgradedOrder() {
   blackBox(node);
 }
 
+void defaultedOrder() {
+  Dispatcher dispatcher("DefOrders", msgInfo<DefOrderV2Msg>());
+  Node node;
+  carry<DefOrderV2Msg, &Node::onDefOrderV2>(dispatcher, node);
+  const Publisher publisher = dispatcher.publisher<DefOrderMsg, NoSymbol>();
+  dispatcher.start();
+  DefOrderMsg order{};
+  order.orderId = 1;
+  publisher.publish(0, order);
+  checkDefault(node, "the new field");
+  publishOrders<DefOrderMsg>("order v1 to a v2 subscriber, the new field has a default (copy)", publisher);
+  blackBox(node);
+}
+
 struct ForwardNode : Node {
   Publisher next;
   void onForward(SymbolId symbol, const OrderMsg &order) {
@@ -209,13 +277,14 @@ void chain() {
   blackBox(last);
 }
 
-void books(const char *name, bool bothVersions) {
+// A book to a v1 subscriber, and to a v2 one that OnV2 reads with bothVersions
+template <typename V2, void (Node::*OnV2)(SymbolId, const V2 &)> void books(const char *name, bool bothVersions) {
   const uint32_t capacities[] = {64, 256};
-  Dispatcher dispatcher("Book", msgInfo<BookV2Msg>(), capacities);
+  Dispatcher dispatcher("Book", msgInfo<V2>(), capacities);
   Node node;
   dispatcher.subscribe<BookMsg, NoSymbol, &Node::onBook>(node);
   if (bothVersions) {
-    carry<BookV2Msg, &Node::onBookV2>(dispatcher, node);
+    carry<V2, OnV2>(dispatcher, node);
   }
   const Publisher publisher = dispatcher.publisher<BookMsg, NoSymbol>();
   dispatcher.start();
@@ -224,6 +293,10 @@ void books(const char *name, bool bothVersions) {
     Level *level = book->levels().push();
     level->price = price;
     level->qty = 1;
+  }
+  if constexpr (std::is_same_v<V2, DefBookV2Msg>) {
+    publisher.publish(0, *book);
+    checkDefault(node, "the new field of the levels");
   }
   measure(name, [&](uint64_t i) {
     book->seq = i;
@@ -244,6 +317,9 @@ int main() {
   chain();
   convertedOrder();
   upgradedOrder();
-  books("book of 10 levels, 1 subscriber", false);
-  books("book v1, a v1 and a v2 subscriber (copy)", true);
+  defaultedOrder();
+  books<BookV2Msg, &Node::onBookV2>("book of 10 levels, 1 subscriber", false);
+  books<BookV2Msg, &Node::onBookV2>("book v1, a v1 and a v2 subscriber (copy)", true);
+  books<DefBookV2Msg, &Node::onDefBookV2>(
+      "book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)", true);
 }

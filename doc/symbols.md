@@ -131,9 +131,9 @@ assert_eq!(json, r#"{"order_id":7,"risk_flow":"slow"}"#);
 ```
 
 - `SymbolIdOf<T>` is 8 bytes: the ID of the symbol, in `id`. It is made from a `SymbolId` (`SymbolIdOf::new(id)`),
-  and compared with another of its type. `SymbolId::UNDEFINED` by default; a record made from bytes has their value,
-  as its other fields: 0 in a field that an older version of the message doesn't have, or in a zeroed record. A symbol
-  can name its own table.
+  and compared with another of its type. `SymbolId::UNDEFINED` by default, also in a field that an older version of the
+  message doesn't have, when the message is converted ([versions](records.md#versions)); a record made from bytes has
+  their value, as its other fields: 0 in a zeroed record. A symbol can name its own table.
 - The symbol is in the table of `T`, or in the only table of a type derived from `T`, as for `symbol_table::<T>()`.
   Its fields are filled once ([filling the levels](#filling-the-levels)): other parameters are another symbol, and the
   messages sent before keep naming the first one.

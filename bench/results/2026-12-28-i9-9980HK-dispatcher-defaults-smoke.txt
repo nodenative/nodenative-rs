@@ -1,0 +1,9 @@
+# Smoke runs of the two new cases, a check that they run and that the converted messages get the defaults.
+# Between 10:40 and 10:53; the load was not taken at the runs: 13.4 at 10:37, 4.5 at 10:53 (another session ran its
+# tests). Not in the tables.
+# Rust: CASE=default cargo bench -p nodenative --bench dispatcher (record-defaults, before the struct copy was inline)
+order v1 to a v2 subscriber, the new field has a default (copy)	23.67	23.96	25.54
+book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	97.05	121.85	132.50
+# C++: bench/cpp/dispatcher.cpp at -O2 against nodenative 0886f25, CASE=default
+order v1 to a v2 subscriber, the new field has a default (copy)	13.16	14.01	22.99
+book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	89.03	110.85	152.96

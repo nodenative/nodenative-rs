@@ -131,6 +131,64 @@ three more values on the stack across the copy, 19 instructions. C++ picks the `
 starts, to skip the compare; here it would make each subscriber of the route 32 bytes instead of 24, which every publish
 reads. [All rounds](../bench/results/2026-12-25-i9-9980HK-dispatcher-upgrade-direct.tsv).
 
+### Defaults of new fields
+
+A field that an older version doesn't have gets its default when a record is converted
+([versions](records.md#versions)): the conversion copies it from the bytes of `T::DEFAULT`, where it wrote 0, and the
+new fields of the elements of an array from those of the element. A type whose defaults are all 0 keeps the fill with
+0. Two new cases: an order whose new field has a default, and a book whose levels have one in their new field. Median
+of 9 rounds of each in turns, both builds with every function aligned to 64 bytes, in ns:
+
+| Case | Before (`f36d9d4`) | After | Spread of the rounds, after |
+|---|---:|---:|---:|
+| order, no subscriber | 2.63 | 2.63 | 2.40 to 3.07 |
+| order, 1 subscriber | 4.67 | 4.65 | 3.81 to 5.78 |
+| order, 4 subscribers | 8.43 | 8.47 | 8.09 to 10.38 |
+| order, 16 subscribers | 25.41 | 24.28 | 23.76 to 25.42 |
+| order through a chain of 3 nodes | 14.32 | 13.05 | 12.71 to 16.09 |
+| order v1 to a v2 subscriber (copy) | 16.26 | 15.16 | 13.95 to 17.96 |
+| order v1 to a v2 subscriber with upgrade() (copy) | 16.95 | 15.66 | 14.84 to 17.48 |
+| order v1 to a v2 subscriber, the new field has a default (copy) | | 15.26 | 14.60 to 16.39 |
+| book of 10 levels, 1 subscriber | 13.94 | 13.04 | 12.42 to 13.62 |
+| book v1, a v1 and a v2 subscriber (copy) | 70.27 | 70.32 | 67.83 to 71.96 |
+| book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy) | | 76.74 | 74.78 to 85.72 |
+
+The load was 3.0 to 3.3: indicative. A copy is 1.1 ns faster, and 1.3 ns with `upgrade()`, in 8 and 9 rounds of 9: the
+struct is now copied inline, and the arrays in a function of their own (`convert_arrays`), as C++ does since its
+defaults. The first design kept the whole conversion in one function, which `publish_converted` calls: the copy of a
+default cost 3 ns more than a fill with 0, a third call (`memcpy`, `memcpy`, `bzero`), and the copy with `upgrade()` 2.4
+ns more ([its run](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults.tsv)). Now a default costs what a 0 costs.
+The cases without a copy run the code of before; their differences go both ways from run to run.
+
+The levels' defaults cost 6.4 ns for 10 levels, against the same book without them: a second loop over the elements,
+which copies the 8 bytes of the new field into each. By index, with a bounds check in each turn, it took 10 to 12 ns;
+over `chunks_exact_mut`, which checks the bounds once, 5 to 6; out of line, 8
+([the loops](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults-tails.tsv)). Filling each element from the
+defaults before copying the older fields took 20 ns: a loop that writes the 24 bytes of each element, in place of one
+`bzero` of the array
+([the designs](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults-elements.tsv)). The bench keeps the functions
+of main for the cases of before: a generic `books()` made the book of 1 subscriber 1 ns slower, with the library of
+either build ([three builds](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults-bench-file.tsv)).
+
+The ring of a Disruptor node copies each record with `compact()`, the same conversion in the same version: its struct
+copy is inline now too, and skips the fill of an empty padding. The `engine` bench shows no change, inside the spread of
+its rounds ([its run](../bench/results/2026-12-28-i9-9980HK-engine-defaults-ab.txt)).
+[All rounds](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults-final.tsv).
+
+Against the C++ nodenative at `0886f25`, which has the same defaults (`compare.sh 5`, load 2.8 at the start, 9.6 at the
+end: indicative), in ns, C++ `-O2` and LTO, then Rust and Rust LTO:
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| order v1 to a v2 subscriber (copy) | 14.4 | 14.1 | 15.9 | 14.9 |
+| order v1 to a v2 subscriber, the new field has a default (copy) | 14.9 | 14.3 | 15.9 | 16.2 |
+| book v1, a v1 and a v2 subscriber (copy) | 97.9 | 97.2 | 70.2 | 76.3 |
+| book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy) | 104.6 | 94.8 | 78.2 | 78.9 |
+
+A copy was 2.5 ns slower in Rust in the table above, 1 ns here. C++ copies the defaults of each element with a
+`memcpy`, Rust with a loop made for their size.
+[All rounds](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults-cpp0886f25.tsv).
+
 ### Instructions
 
 They don't depend on the load of the machine. For one `publish()` with the loop of the benchmark, counted with the
