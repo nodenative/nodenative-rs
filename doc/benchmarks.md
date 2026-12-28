@@ -189,6 +189,43 @@ A copy was 2.5 ns slower in Rust in the table above, 1 ns here. C++ copies the d
 `memcpy`, Rust with a loop made for their size.
 [All rounds](../bench/results/2026-12-28-i9-9980HK-dispatcher-defaults-cpp0886f25.tsv).
 
+### Records that the engine makes
+
+The records that the engine makes get the defaults of their fields too: `boxed()`, `init_record()`, a JSON text, a row
+of a table ([records](records.md#versions)). That is a copy where there was a fill with 0, outside of a publish. A new
+case builds a book of 10 levels for each publish, `clear()`, then `push()` of each level, as the C++ bench does since
+the same change (nodenative#97).
+
+`push()` set the bytes after the element to 0, for a record whose elements are larger, of a newer version: a `bzero`
+call for each element, of 0 bytes in a record of its own version. It now copies the element alone when the stride is
+its size, a copy of a size known when it compiles, two moves for a level. Its two bounds checks went too: `push()`
+checks that the count is below the capacity, and the array has the bytes of the capacity
+(`get_unchecked_mut`, with its `SAFETY`). Median of 7 rounds in turns, the three builds aligned, in ns:
+
+| Case | Before | A copy of a known size | And no bounds check |
+|---|---:|---:|---:|
+| book of 10 levels, 1 subscriber | 13.39 | 14.82 | 15.31 |
+| book v1, a v1 and a v2 subscriber (copy) | 72.89 | 71.92 | 73.35 |
+| book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy) | 81.85 | 80.66 | 79.31 |
+| book of 10 levels built for each publish, 1 subscriber | 54.37 | 34.23 | 29.23 |
+
+The load was 2.9 to 3.3: indicative. The book built for each publish is 25 ns faster, in each round: 2.5 ns for each
+level ([the run](../bench/results/2026-12-28-i9-9980HK-dispatcher-push-ab.tsv)). The book of 1 subscriber has no
+`push()` in its loop, and was 1.4 ns slower in each round: the loop moved in its cache lines. With the loops aligned to
+64 bytes too (`-align-loops=64`), before and the final code take 15.22 and 15.07 ns, and the built book 57.41 and 30.59
+([that run](../bench/results/2026-12-28-i9-9980HK-dispatcher-push-loops-ab.tsv), load 2.7 to 3.0).
+
+Against the C++ nodenative at `0886f25`, whose `push()` copies `E{}` since #97 (`compare.sh 5`, load 3.0 at the start,
+3.6 at the end: indicative), in ns:
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| book of 10 levels, 1 subscriber | 11.0 | 10.6 | 11.8 | 13.7 |
+| book of 10 levels built for each publish, 1 subscriber | 29.3 | 28.3 | 28.7 | 29.2 |
+
+Building the book costs the same in both: 18 ns for 10 levels in C++ and 17 in Rust, against the book that is already
+built. [All rounds](../bench/results/2026-12-28-i9-9980HK-dispatcher-built-cpp0886f25.tsv).
+
 ### Instructions
 
 They don't depend on the load of the machine. For one `publish()` with the loop of the benchmark, counted with the

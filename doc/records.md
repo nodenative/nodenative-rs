@@ -88,6 +88,9 @@ assert_eq!((order.qty, order.flags), (0, 1));
   `SymbolIdOf`. `impl Default` can return `Self::DEFAULT`.
 - A field whose name starts with `_` has no text form, and is 0 in `T::DEFAULT` without a `#[default(...)]`, also a
   `SymbolIdOf`.
+- The records that the engine makes get the defaults too: `T::boxed()`, `RecordInfo::init_record`, the keys that a
+  JSON text doesn't have (`from_json`, the HTTP MsgPublisher plugin), a null cell of a table (`RowReader`).
+  `ArrayMut::push` takes the element: `Level { price: 10, ..Level::DEFAULT }`.
 - The defaults are those of the reader's version, as `upgrade()` is. Symbols are not converted this way: the fields
   that a table hasn't filled yet stay 0 ([filling the levels](symbols.md#filling-the-levels)). The macros refuse a
   default in a symbol:
@@ -124,6 +127,7 @@ struct OrderV2Msg {
 | Defaults that are all 0 | Copied from `T{}` | `RecordInfo::defaults` is `None`: the new fields are filled with 0, as before |
 | A `SymbolIdOf` field whose name starts with `_` | `UndefinedSymbol` | 0: the macros give the defaults of the fields with a text form |
 | A default in a symbol | Allowed, not used by its table | Refused by the macros |
+| A new element | `push()` gives it `E{}` | `push(element)` takes it: `..E::DEFAULT` |
 
 ## Flex
 

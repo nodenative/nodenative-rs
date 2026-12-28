@@ -702,9 +702,14 @@ fn read_elements(
         return fail(path, format!("{} elements, the capacity is {}", values.len(), dim.capacity));
     }
     let elements = info.arrays[k].fields;
+    let defaults = info.element_defaults(k).unwrap_or_default();
     for (i, value) in values.iter().enumerate() {
         let at = dim.offset as usize + i * dim.elem_size as usize;
-        record[at..at + dim.elem_size as usize].fill(0);
+        // The defaults that the element's version has, 0 in the fields of a newer one
+        let (known, newer) =
+            record[at..at + dim.elem_size as usize].split_at_mut(defaults.len().min(dim.elem_size as usize));
+        known.copy_from_slice(&defaults[..known.len()]);
+        newer.fill(0);
         let path = format!("{path}[{i}]");
         let Value::Object(members) = value else {
             return fail(&path, format!("{} is not an object", value.describe()));
@@ -766,20 +771,23 @@ fn read_object(
     Ok(())
 }
 
-/// Zeroes the struct, but keeps the places and capacities of its arrays, empty
+/// Gives the struct the defaults of its fields ([`RecordInfo::set_defaults`]), but keeps the places and capacities of
+/// its arrays, empty
 fn clear(info: &RecordInfo, record: &mut [u8]) {
     let dims: Vec<Dim> = (0..info.arrays.len()).map(|k| info.dim(record, k)).collect();
-    record[..info.size as usize].fill(0);
+    info.set_defaults(record);
     for (k, dim) in dims.into_iter().enumerate() {
         let at = info.dims_offset as usize + k * size_of::<Dim>();
         record[at..at + size_of::<Dim>()].copy_from_slice(bytemuck::bytes_of(&Dim { count: 0, ..dim }));
     }
 }
 
-/// Reads a record from JSON. Every field is set: those missing are 0, and fields whose name starts with `_` too. The
-/// arrays of the record keep their capacity: their elements are read up to it. Times and durations are texts, or
-/// nanoseconds. A [`SymbolIdOf`](crate::SymbolIdOf) is an ID, the text of a symbol of `tables` (looked up, never
-/// added), or `null` for none. Keys that are not fields are refused. Panics for bytes that are not a record of `info`.
+/// Reads a record from JSON. Every field is set: those missing get their defaults, in the struct and in the elements
+/// ([`RecordInfo::set_defaults`], [`RecordInfo::element_defaults`]: 0 in a symbol), and fields whose name starts with
+/// `_` too. The arrays of the record keep their capacity: their elements are read up to it. Times and durations are
+/// texts, or nanoseconds. A [`SymbolIdOf`](crate::SymbolIdOf) is an ID, the text of a symbol of `tables` (looked up,
+/// never added), or `null` for none. Keys that are not fields are refused. Panics for bytes that are not a record of
+/// `info`.
 pub fn from_json(
     info: &RecordInfo,
     json: &str,

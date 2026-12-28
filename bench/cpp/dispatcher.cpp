@@ -307,6 +307,31 @@ template <typename V2, void (Node::*OnV2)(SymbolId, const V2 &)> void books(cons
   blackBox(node);
 }
 
+// A book of 10 levels built for each publish: clear(), then push() and two fields for each level, to a subscriber of
+// its version
+void builtBooks() {
+  const uint32_t capacities[] = {64, 256};
+  Dispatcher dispatcher("Book", msgInfo<BookMsg>(), capacities);
+  Node node;
+  dispatcher.subscribe<BookMsg, NoSymbol, &Node::onBook>(node);
+  const Publisher publisher = dispatcher.publisher<BookMsg, NoSymbol>();
+  dispatcher.start();
+  MsgBuffer<BookMsg> book(64, 256);
+  measure("book of 10 levels built for each publish, 1 subscriber", [&](uint64_t i) {
+    book.clear();
+    book->seq = i;
+    for (uint32_t k = 0; k < 10; ++k) {
+      Level *level = book->levels().push();
+      level->price = int64_t(i + k);
+      level->qty = k;
+    }
+    blackBox(*book);
+    const PublishResult result = publisher.publish(i & 63, *book);
+    blackBox(result);
+  });
+  blackBox(node);
+}
+
 } // namespace
 
 int main() {
@@ -322,4 +347,5 @@ int main() {
   books<BookV2Msg, &Node::onBookV2>("book v1, a v1 and a v2 subscriber (copy)", true);
   books<DefBookV2Msg, &Node::onDefBookV2>(
       "book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)", true);
+  builtBooks();
 }

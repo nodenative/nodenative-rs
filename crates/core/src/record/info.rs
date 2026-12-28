@@ -233,13 +233,34 @@ impl RecordInfo {
         usize::try_from(size).ok()
     }
 
-    /// Zeroes a record and places its arrays, empty, with these capacities: a buffer to read a record into, e.g. with
+    /// Gives the struct of a record, its first [`size`](Self::size) bytes, the defaults of its fields:
+    /// [`defaults`](Self::defaults), else 0. Panics for a record shorter than the struct.
+    #[inline]
+    pub fn set_defaults(&self, record: &mut [u8]) {
+        let record = &mut record[..self.size as usize];
+        match self.defaults {
+            Some(defaults) => record.copy_from_slice(defaults),
+            None => record.fill(0),
+        }
+    }
+
+    /// The defaults of the elements of the array `k`, as [`defaults`](Self::defaults) are those of the struct
+    /// ([`Fields::defaults`] of the element): `None` for a symbol, whose fields that its table hasn't filled stay 0.
+    /// Panics for an array that the type doesn't have.
+    #[inline]
+    pub fn element_defaults(&self, k: usize) -> Option<&'static [u8]> {
+        if self.identity.is_some() { None } else { self.arrays[k].fields.defaults }
+    }
+
+    /// Gives a record the defaults of its fields ([`set_defaults`](Self::set_defaults)), 0 after the struct, and
+    /// places its arrays, empty, with these capacities: a buffer to read a record into, e.g. with
     /// [`from_json`](crate::text::from_json). Panics for another number of capacities, or a buffer smaller than
     /// [`required_size`](Self::required_size).
     pub fn init_record(&self, record: &mut [u8], capacities: &[u32]) {
         let size = self.required_size(capacities).expect("a capacity for each array, below 4 GB");
         assert!(record.len() >= size, "{} bytes, a record {self} needs {size}", record.len());
-        record.fill(0);
+        self.set_defaults(record);
+        record[self.size as usize..].fill(0);
         let mut offset = self.size.next_multiple_of(8);
         for (k, (array, &capacity)) in self.arrays.iter().zip(capacities).enumerate() {
             let dim = Dim { offset, count: 0, capacity, elem_size: array.elem_size };
