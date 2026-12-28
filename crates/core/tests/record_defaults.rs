@@ -1,13 +1,15 @@
-//! The defaults of the fields that an older version doesn't have
+//! The defaults of the fields that an older version doesn't have, and of the records that the engine makes
 
 extern crate nodenative_core as nodenative;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use bytemuck::Zeroable;
+use nodenative::table::parse_csv;
 use nodenative::{
     Dispatcher, Flex, MainSymbol, MsgSymbols, NoSymbol, RawRecord, Record, SymbolId, SymbolIdOf, element,
-    message, symbol,
+    message, symbol, text,
 };
 
 #[symbol("defaults.Risk", version = 1)]
@@ -273,4 +275,114 @@ fn a_subscriber_of_a_newer_version_gets_the_defaults() {
     let expected =
         OrderV2Msg { order_id: 4, price: 2, qty: 5, notional: 10, upgraded_flags: 1, ..OrderV2Msg::DEFAULT };
     assert_eq!(*seen.borrow(), [expected]);
+}
+
+/// A symbol with arrays: its elements have no defaults either
+#[symbol("defaults.Ladder", version = 1, arrays(levels: Level))]
+struct LadderSym {
+    #[parent]
+    h: MainSymbol,
+}
+
+#[symbol("defaults.Ladder", version = 2, arrays(levels: LevelV2))]
+struct LadderV2Sym {
+    #[parent]
+    h: MainSymbol,
+}
+
+/// The bytes of a record of `info` with these capacities, made by `init_record` in memory of other values
+fn made(info: &nodenative::RecordInfo, capacities: &[u32]) -> Vec<u64> {
+    let mut words = vec![u64::MAX; info.required_size(capacities).unwrap() / 8];
+    info.init_record(bytemuck::cast_slice_mut(&mut words), capacities);
+    words
+}
+
+#[test]
+fn the_records_that_the_engine_makes_get_the_defaults() {
+    let mut depth = DepthV2Msg::boxed(4);
+    assert_eq!((depth.seq, depth.source, depth.array_mut(DepthV2Msg::LEVELS).capacity()), (0, 9, 4));
+
+    let order = made(OrderV2Msg::INFO, &[]);
+    assert_eq!(*bytemuck::from_bytes::<OrderV2Msg>(bytemuck::cast_slice(&order)), OrderV2Msg::DEFAULT);
+    let mut words = made(<Flex<DepthV2Msg>>::INFO, &[2]);
+    let depth = Flex::<DepthV2Msg>::from_bytes_mut(bytemuck::cast_slice_mut(&mut words));
+    assert_eq!((depth.source, depth.array_mut(DepthV2Msg::LEVELS).capacity()), (9, 2));
+    assert!(words[size_of::<DepthV2Msg>() / 8..].iter().all(|&word| word == 0), "0 after the struct");
+
+    // A symbol has none: 0
+    let option = made(OptionSym::INFO, &[]);
+    assert!(option.iter().all(|&word| word == 0));
+    assert_eq!(<Flex<LadderV2Sym>>::INFO.element_defaults(0), None);
+    assert_eq!(<Flex<DepthV2Msg>>::INFO.element_defaults(0), Some(bytemuck::bytes_of(&LEVEL)));
+}
+
+#[test]
+fn the_keys_that_a_json_text_doesnt_have_get_their_defaults() {
+    let mut order = OrderV2Msg { flags: 3, qty: 4, ..OrderV2Msg::DEFAULT };
+    text::from_json(
+        OrderV2Msg::INFO,
+        r#"{"order_id": 4, "price": 2}"#,
+        bytemuck::bytes_of_mut(&mut order),
+        None,
+    )
+    .unwrap();
+    assert_eq!(order, OrderV2Msg { order_id: 4, price: 2, ..OrderV2Msg::DEFAULT }, "over other values");
+
+    let json = r#"{"seq": 1, "levels": [{"price": 10}, {"price": 11, "orders": 2}]}"#;
+    let info = <Flex<DepthV2Msg>>::INFO;
+    let mut words = made(info, &[4]);
+    words[std::mem::offset_of!(DepthV2Msg, source) / 8] = 5;
+    text::from_json(info, json, bytemuck::cast_slice_mut(&mut words), None).unwrap();
+    let depth = Flex::<DepthV2Msg>::from_bytes_mut(bytemuck::cast_slice_mut(&mut words));
+    assert_eq!((depth.seq, depth.source), (1, 9));
+    let levels: Vec<LevelV2> = depth.array(DepthV2Msg::LEVELS).iter().copied().collect();
+    assert_eq!(
+        levels,
+        [LevelV2 { price: 10, ..LEVEL }, LevelV2 { price: 11, orders: 2, ..LEVEL }],
+        "in the elements"
+    );
+
+    // A symbol: 0, in its elements too
+    let mut option = OptionSym::zeroed();
+    text::from_json(OptionSym::INFO, r#"{"h": {"name": "X"}}"#, bytemuck::bytes_of_mut(&mut option), None)
+        .unwrap();
+    assert_eq!(option.underlying.id, SymbolId(0));
+    let info = <Flex<LadderV2Sym>>::INFO;
+    let mut words = made(info, &[1]);
+    words[size_of::<LadderV2Sym>() / 8..].fill(u64::MAX); // the element of a JSON text read before
+    text::from_json(
+        info,
+        r#"{"h": {"name": "L"}, "levels": [{"price": 1}]}"#,
+        bytemuck::cast_slice_mut(&mut words),
+        None,
+    )
+    .unwrap();
+    let ladder = Flex::<LadderV2Sym>::from_bytes_mut(bytemuck::cast_slice_mut(&mut words));
+    let level = ladder.array(LadderV2Sym::LEVELS)[0];
+    assert_eq!((level.price, level.orders, level.risk.id), (1, 0, SymbolId(0)));
+}
+
+#[test]
+fn a_null_cell_leaves_the_default() {
+    let table = parse_csv("small", "a,b,c\n1,,3\n", b',', "small.csv").unwrap();
+    let rows: Vec<SmallV2Msg> = table.rows().unwrap();
+    assert_eq!((rows[0].a, rows[0].b, rows[0].c), (1, 2, 3));
+}
+
+#[test]
+fn the_elements_of_a_symbol_are_converted_without_defaults() {
+    let mut ladder = LadderSym::boxed(2);
+    ladder.h = MainSymbol::new("L").unwrap();
+    ladder.array_mut(LadderSym::LEVELS).push(Level { price: 4 }).unwrap();
+    let info = <Flex<LadderV2Sym>>::INFO;
+    let mut out = vec![0_u64; 32];
+    let size = info.convert_from(
+        <Flex<LadderSym>>::INFO.size,
+        1,
+        ladder.raw().bytes(),
+        bytemuck::cast_slice_mut(&mut out),
+    );
+    let newer = Flex::<LadderV2Sym>::from_bytes_mut(&mut bytemuck::cast_slice_mut(&mut out)[..size]);
+    let level = newer.array(LadderV2Sym::LEVELS)[0];
+    assert_eq!((level.price, level.orders, level.risk.id), (4, 0, SymbolId(0)));
 }

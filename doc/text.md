@@ -82,8 +82,10 @@ assert_eq!(quote.to_csv(), "2025-12-20T10:00:00.5Z,1.5s,XNAS,12345,-2,100,200");
 
 ## Reading
 
-`read_json` and `read_csv` set every field of a record: those missing are 0, padding too. A record with arrays keeps
-their places and capacities: its elements are read up to them. `from_json` and `from_csv` make a record without arrays.
+`read_json` and `read_csv` set every field of a record: those that a JSON text doesn't have get their defaults
+([versions](records.md#versions)), in the struct and in the elements of its arrays, padding is 0. A symbol has no
+defaults: its fields are 0 there. A CSV line has every field. A record with arrays keeps their places and capacities:
+its elements are read up to them. `from_json` and `from_csv` make a record without arrays.
 
 ```rust
 use nodenative::{Flex, Record, element, message};

@@ -1,0 +1,61 @@
+# dispatcher bench CASE=book, before = engine-defaults with push() filling the bytes after E, after = a copy of
+# the size of E when the stride is E's, unchecked = after without the bounds checks; both -align-all-functions=6 -align-loops=64
+# load before: 12:25  up 11 days, 14:54, 2 users, load averages: 2.71 3.85 4.17
+round	build	case	fastest_ns	median_ns	p99_ns
+1	before-loops	book of 10 levels, 1 subscriber	14.70	14.93	29.73
+1	before-loops	book v1, a v1 and a v2 subscriber (copy)	66.34	71.12	114.35
+1	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	72.01	81.06	128.70
+1	before-loops	book of 10 levels built for each publish, 1 subscriber	51.64	56.72	84.15
+1	unchecked-loops	book of 10 levels, 1 subscriber	14.70	14.72	28.25
+1	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	66.03	74.01	116.62
+1	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.31	80.78	135.34
+1	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	27.94	28.98	56.03
+2	before-loops	book of 10 levels, 1 subscriber	14.81	15.22	29.18
+2	before-loops	book v1, a v1 and a v2 subscriber (copy)	67.30	73.53	126.98
+2	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.59	79.13	115.56
+2	before-loops	book of 10 levels built for each publish, 1 subscriber	50.44	55.47	98.09
+2	unchecked-loops	book of 10 levels, 1 subscriber	15.04	15.79	22.79
+2	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	66.46	86.54	104.35
+2	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.64	76.89	114.96
+2	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	27.98	33.38	56.35
+3	before-loops	book of 10 levels, 1 subscriber	14.81	16.68	26.86
+3	before-loops	book v1, a v1 and a v2 subscriber (copy)	66.84	80.19	122.88
+3	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	71.84	91.38	101.94
+3	before-loops	book of 10 levels built for each publish, 1 subscriber	53.54	66.46	84.38
+3	unchecked-loops	book of 10 levels, 1 subscriber	14.38	15.05	28.47
+3	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	65.05	72.74	110.13
+3	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.23	79.99	136.88
+3	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	27.98	33.06	55.63
+4	before-loops	book of 10 levels, 1 subscriber	14.70	14.91	24.08
+4	before-loops	book v1, a v1 and a v2 subscriber (copy)	65.59	72.38	126.20
+4	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.95	80.43	104.60
+4	before-loops	book of 10 levels built for each publish, 1 subscriber	51.12	56.41	89.22
+4	unchecked-loops	book of 10 levels, 1 subscriber	14.38	15.05	26.76
+4	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	66.96	74.34	115.02
+4	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.51	78.96	108.49
+4	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	27.78	30.18	50.96
+5	before-loops	book of 10 levels, 1 subscriber	14.70	15.22	30.04
+5	before-loops	book v1, a v1 and a v2 subscriber (copy)	65.70	75.17	121.22
+5	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	71.66	79.79	117.75
+5	before-loops	book of 10 levels built for each publish, 1 subscriber	53.54	59.38	104.30
+5	unchecked-loops	book of 10 levels, 1 subscriber	15.04	15.07	30.07
+5	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	68.56	76.19	135.66
+5	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	73.65	81.82	123.17
+5	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	28.91	30.59	59.66
+6	before-loops	book of 10 levels, 1 subscriber	15.19	17.64	34.94
+6	before-loops	book v1, a v1 and a v2 subscriber (copy)	68.73	75.23	107.76
+6	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	73.77	81.79	146.67
+6	before-loops	book of 10 levels built for each publish, 1 subscriber	53.54	59.19	101.47
+6	unchecked-loops	book of 10 levels, 1 subscriber	15.04	15.15	30.63
+6	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	68.80	75.18	112.56
+6	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	74.13	83.21	136.66
+6	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	28.63	30.45	55.83
+7	before-loops	book of 10 levels, 1 subscriber	15.04	15.23	31.76
+7	before-loops	book v1, a v1 and a v2 subscriber (copy)	67.75	76.06	120.33
+7	before-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	73.35	80.88	137.01
+7	before-loops	book of 10 levels built for each publish, 1 subscriber	53.53	57.41	90.08
+7	unchecked-loops	book of 10 levels, 1 subscriber	15.04	15.08	29.37
+7	unchecked-loops	book v1, a v1 and a v2 subscriber (copy)	69.49	76.95	117.35
+7	unchecked-loops	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	73.34	81.55	125.06
+7	unchecked-loops	book of 10 levels built for each publish, 1 subscriber	28.70	34.37	57.71
+# load after: 12:25  up 11 days, 14:55, 2 users, load averages: 2.98 3.78 4.13

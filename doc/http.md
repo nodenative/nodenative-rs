@@ -127,7 +127,8 @@ nodes:
 | `symbols` | | The symbol type of the paths. Without it, the messages have no symbol. |
 
 `POST /publish/Orders/AAPL`, or `POST /publish/Orders` without symbol, has the JSON of a message as its body, or an
-array of them. Missing fields are 0. Every message is read before any is published: one that is wrong publishes none.
+array of them. Missing fields get their defaults ([versions](records.md#versions)), else 0. Every message is read
+before any is published: one that is wrong publishes none.
 
 | Answer | When |
 |---|---|

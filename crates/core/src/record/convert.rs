@@ -95,8 +95,10 @@ fn convert_arrays(to: &RecordInfo, record: &[u8], out: &mut [u8], mut offset: us
         } else {
             target.fill(0);
             copy(from_elem.min(to_elem), count, (source, from_elem), (target, to_elem));
+            // The elements of a symbol have none (RecordInfo::element_defaults)
             if let Some(defaults) = array.fields.defaults
                 && from_elem < to_elem
+                && to.identity.is_none()
             {
                 fill_tails(&defaults[from_elem..to_elem], from_elem, count, target, to_elem);
             }

@@ -92,8 +92,9 @@ assert_eq!(limits.to_text(1, limits.find("max").unwrap()), "50");
 `table.rows::<T>()` reads the rows into records, with a `RowReader`. Each field comes from the column of its name in a
 CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its parents also go without the name of the parent's
 field: `name` for `h.name`, also for a parent of a parent. The cell is converted to the type of the field: a text is
-parsed as in a CSV, and a number must fit. A null cell leaves 0. Columns without a field are ignored; a field without a
-column is an error. Records with arrays are refused.
+parsed as in a CSV, and a number must fit. A null cell leaves the default of the field: 0 in a symbol, which has no
+defaults ([versions](records.md#versions)), `SymbolId::UNDEFINED` in a `SymbolIdOf`. Columns without a field are
+ignored; a field without a column is an error. Records with arrays are refused.
 
 ```rust
 use nodenative::config::parse_yaml;

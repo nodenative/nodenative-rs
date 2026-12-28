@@ -1,0 +1,241 @@
+bench	program	case	fastest	median	p99
+dispatcher	cpp-lto	order, no subscriber	5.02	5.02	5.49
+dispatcher	cpp-lto	order, 1 subscriber	5.30	6.36	6.58
+dispatcher	cpp-lto	order, 4 subscribers	9.47	10.03	10.91
+dispatcher	cpp-lto	order, 16 subscribers	27.09	28.01	30.80
+dispatcher	cpp-lto	order through a chain of 3 nodes	15.32	16.22	18.66
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	16.31	20.06	21.84
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	16.71	19.71	22.37
+dispatcher	cpp-lto	order v1 to a v2 subscriber, the new field has a default (copy)	15.61	16.16	21.70
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	11.70	12.26	13.47
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	83.08	94.98	145.03
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	79.88	89.68	141.43
+dispatcher	cpp-lto	book of 10 levels built for each publish, 1 subscriber	27.33	28.18	50.29
+dispatcher	rust	order, no subscriber	2.67	3.25	5.94
+dispatcher	rust	order, 1 subscriber	4.38	4.48	9.66
+dispatcher	rust	order, 4 subscribers	8.72	9.12	15.78
+dispatcher	rust	order, 16 subscribers	27.02	28.96	45.46
+dispatcher	rust	order through a chain of 3 nodes	14.45	14.92	26.94
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.56	17.27	36.43
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	16.81	18.82	29.46
+dispatcher	rust	order v1 to a v2 subscriber, the new field has a default (copy)	15.04	16.16	23.95
+dispatcher	rust	book of 10 levels, 1 subscriber	10.54	11.80	20.21
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	63.27	71.79	112.32
+dispatcher	rust	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	65.78	76.46	90.84
+dispatcher	rust	book of 10 levels built for each publish, 1 subscriber	24.92	26.17	47.86
+dispatcher	rust-lto	order, no subscriber	2.45	2.45	6.46
+dispatcher	rust-lto	order, 1 subscriber	3.79	3.88	6.08
+dispatcher	rust-lto	order, 4 subscribers	8.20	8.91	19.57
+dispatcher	rust-lto	order, 16 subscribers	23.53	25.78	43.89
+dispatcher	rust-lto	order through a chain of 3 nodes	13.17	13.94	23.35
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	13.51	14.13	25.01
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	15.25	16.48	35.07
+dispatcher	rust-lto	order v1 to a v2 subscriber, the new field has a default (copy)	14.58	15.39	18.72
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	12.89	13.59	23.82
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	64.28	71.34	95.65
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	69.95	77.55	123.79
+dispatcher	rust-lto	book of 10 levels built for each publish, 1 subscriber	26.46	29.15	45.32
+dispatcher	cpp	order, no subscriber	2.83	2.84	7.63
+dispatcher	cpp	order, 1 subscriber	4.03	4.31	10.79
+dispatcher	cpp	order, 4 subscribers	8.72	8.92	13.97
+dispatcher	cpp	order, 16 subscribers	27.46	28.92	58.35
+dispatcher	cpp	order through a chain of 3 nodes	12.04	12.60	21.79
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	11.77	13.08	23.07
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	12.20	13.21	25.16
+dispatcher	cpp	order v1 to a v2 subscriber, the new field has a default (copy)	11.57	15.01	28.00
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.94	11.76	14.24
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	91.30	101.78	172.18
+dispatcher	cpp	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	90.88	102.12	154.07
+dispatcher	cpp	book of 10 levels built for each publish, 1 subscriber	24.95	26.37	39.78
+dispatcher	rust	order, no subscriber	2.67	2.68	6.25
+dispatcher	rust	order, 1 subscriber	4.27	4.45	8.80
+dispatcher	rust	order, 4 subscribers	8.72	9.47	19.26
+dispatcher	rust	order, 16 subscribers	26.45	28.33	41.99
+dispatcher	rust	order through a chain of 3 nodes	14.48	15.76	33.67
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.56	16.38	26.01
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	16.89	18.42	30.00
+dispatcher	rust	order v1 to a v2 subscriber, the new field has a default (copy)	15.36	16.06	31.84
+dispatcher	rust	book of 10 levels, 1 subscriber	11.15	13.96	26.74
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	63.40	71.94	94.91
+dispatcher	rust	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	66.61	74.02	107.04
+dispatcher	rust	book of 10 levels built for each publish, 1 subscriber	25.10	25.66	47.41
+dispatcher	rust-lto	order, no subscriber	2.40	2.40	7.74
+dispatcher	rust-lto	order, 1 subscriber	4.18	5.15	13.33
+dispatcher	rust-lto	order, 4 subscribers	8.83	9.42	12.09
+dispatcher	rust-lto	order, 16 subscribers	23.54	25.78	45.59
+dispatcher	rust-lto	order through a chain of 3 nodes	13.47	14.27	24.94
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	13.51	14.80	30.09
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	15.25	17.42	29.59
+dispatcher	rust-lto	order v1 to a v2 subscriber, the new field has a default (copy)	13.95	14.93	26.52
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.13	13.39	29.80
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	63.81	71.80	114.06
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	68.57	76.29	98.57
+dispatcher	rust-lto	book of 10 levels built for each publish, 1 subscriber	26.45	28.38	49.15
+dispatcher	cpp	order, no subscriber	2.83	2.84	5.86
+dispatcher	cpp	order, 1 subscriber	4.22	4.52	6.38
+dispatcher	cpp	order, 4 subscribers	8.91	10.85	22.36
+dispatcher	cpp	order, 16 subscribers	37.33	41.96	67.62
+dispatcher	cpp	order through a chain of 3 nodes	12.25	14.24	21.57
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	12.45	16.19	22.54
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	12.76	15.70	19.72
+dispatcher	cpp	order v1 to a v2 subscriber, the new field has a default (copy)	12.08	13.91	25.23
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.94	11.00	21.46
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	90.55	103.44	140.40
+dispatcher	cpp	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	92.97	101.78	162.64
+dispatcher	cpp	book of 10 levels built for each publish, 1 subscriber	24.66	26.94	51.50
+dispatcher	cpp-lto	order, no subscriber	3.50	4.08	5.01
+dispatcher	cpp-lto	order, 1 subscriber	4.24	5.04	8.40
+dispatcher	cpp-lto	order, 4 subscribers	7.80	9.76	12.89
+dispatcher	cpp-lto	order, 16 subscribers	21.70	27.15	29.87
+dispatcher	cpp-lto	order through a chain of 3 nodes	12.25	13.19	21.59
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	12.70	13.21	25.63
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	13.10	13.46	25.77
+dispatcher	cpp-lto	order v1 to a v2 subscriber, the new field has a default (copy)	12.34	15.74	31.27
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	9.36	10.50	18.16
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	82.37	91.65	134.29
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	79.69	88.62	134.60
+dispatcher	cpp-lto	book of 10 levels built for each publish, 1 subscriber	26.83	27.59	49.43
+dispatcher	rust-lto	order, no subscriber	2.35	2.45	5.12
+dispatcher	rust-lto	order, 1 subscriber	3.79	3.79	7.85
+dispatcher	rust-lto	order, 4 subscribers	8.06	8.65	17.97
+dispatcher	rust-lto	order, 16 subscribers	23.53	25.04	43.17
+dispatcher	rust-lto	order through a chain of 3 nodes	13.64	17.43	21.43
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	13.81	17.27	31.16
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	15.59	16.86	27.64
+dispatcher	rust-lto	order v1 to a v2 subscriber, the new field has a default (copy)	14.21	15.49	25.36
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.17	13.69	25.62
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	63.85	75.44	111.82
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	69.45	79.16	115.04
+dispatcher	rust-lto	book of 10 levels built for each publish, 1 subscriber	27.09	31.96	45.80
+dispatcher	cpp	order, no subscriber	2.90	3.51	6.81
+dispatcher	cpp	order, 1 subscriber	4.12	4.31	10.83
+dispatcher	cpp	order, 4 subscribers	8.91	9.58	17.92
+dispatcher	cpp	order, 16 subscribers	28.07	30.08	53.26
+dispatcher	cpp	order through a chain of 3 nodes	12.00	12.30	27.20
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	11.81	13.03	24.61
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	12.20	12.70	25.20
+dispatcher	cpp	order v1 to a v2 subscriber, the new field has a default (copy)	11.80	12.25	20.88
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.46	10.60	20.62
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	90.87	114.42	170.93
+dispatcher	cpp	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	92.80	113.70	143.82
+dispatcher	cpp	book of 10 levels built for each publish, 1 subscriber	26.19	31.86	42.54
+dispatcher	cpp-lto	order, no subscriber	3.34	4.07	4.71
+dispatcher	cpp-lto	order, 1 subscriber	4.23	4.28	10.73
+dispatcher	cpp-lto	order, 4 subscribers	7.76	8.02	17.40
+dispatcher	cpp-lto	order, 16 subscribers	21.64	27.22	33.64
+dispatcher	cpp-lto	order through a chain of 3 nodes	12.26	13.26	25.61
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	13.00	13.66	26.40
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	13.37	13.88	24.49
+dispatcher	cpp-lto	order v1 to a v2 subscriber, the new field has a default (copy)	12.52	14.52	19.09
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	9.57	11.04	15.23
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	84.72	101.32	146.22
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	80.83	97.44	144.69
+dispatcher	cpp-lto	book of 10 levels built for each publish, 1 subscriber	27.43	30.53	56.92
+dispatcher	rust	order, no subscriber	2.87	2.87	5.55
+dispatcher	rust	order, 1 subscriber	4.41	4.74	6.75
+dispatcher	rust	order, 4 subscribers	8.72	9.10	19.13
+dispatcher	rust	order, 16 subscribers	27.02	29.60	42.38
+dispatcher	rust	order through a chain of 3 nodes	14.45	14.51	31.46
+dispatcher	rust	order v1 to a v2 subscriber (copy)	16.26	17.69	25.07
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	17.00	18.00	34.05
+dispatcher	rust	order v1 to a v2 subscriber, the new field has a default (copy)	15.35	15.71	33.64
+dispatcher	rust	book of 10 levels, 1 subscriber	11.01	11.54	22.70
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	63.19	71.04	113.34
+dispatcher	rust	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	66.42	76.30	112.94
+dispatcher	rust	book of 10 levels built for each publish, 1 subscriber	25.50	28.72	51.72
+dispatcher	cpp	order, no subscriber	2.96	2.96	5.87
+dispatcher	cpp	order, 1 subscriber	4.12	4.45	8.74
+dispatcher	cpp	order, 4 subscribers	8.91	9.58	17.57
+dispatcher	cpp	order, 16 subscribers	28.07	29.62	54.08
+dispatcher	cpp	order through a chain of 3 nodes	12.54	13.16	27.95
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	12.31	14.69	19.99
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	12.48	13.21	22.66
+dispatcher	cpp	order v1 to a v2 subscriber, the new field has a default (copy)	11.81	13.87	22.83
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.69	11.83	25.38
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	96.39	108.65	171.20
+dispatcher	cpp	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	99.04	114.67	169.63
+dispatcher	cpp	book of 10 levels built for each publish, 1 subscriber	26.15	33.92	264.24
+dispatcher	cpp-lto	order, no subscriber	3.86	4.43	7.64
+dispatcher	cpp-lto	order, 1 subscriber	4.33	5.62	10.18
+dispatcher	cpp-lto	order, 4 subscribers	7.98	8.59	14.06
+dispatcher	cpp-lto	order, 16 subscribers	21.63	25.80	45.83
+dispatcher	cpp-lto	order through a chain of 3 nodes	13.14	13.81	17.23
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	11.91	19.65	49.68
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	13.56	13.89	26.91
+dispatcher	cpp-lto	order v1 to a v2 subscriber, the new field has a default (copy)	12.52	13.42	20.53
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	9.36	10.59	23.00
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	83.70	93.06	132.53
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	80.39	91.68	138.43
+dispatcher	cpp-lto	book of 10 levels built for each publish, 1 subscriber	36.10	37.25	39.90
+dispatcher	rust	order, no subscriber	3.34	3.35	4.09
+dispatcher	rust	order, 1 subscriber	5.49	5.64	6.46
+dispatcher	rust	order, 4 subscribers	11.14	11.59	21.94
+dispatcher	rust	order, 16 subscribers	27.62	33.09	41.93
+dispatcher	rust	order through a chain of 3 nodes	14.77	14.83	29.54
+dispatcher	rust	order v1 to a v2 subscriber (copy)	15.90	17.73	33.45
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	17.38	18.23	40.72
+dispatcher	rust	order v1 to a v2 subscriber, the new field has a default (copy)	16.06	19.35	40.69
+dispatcher	rust	book of 10 levels, 1 subscriber	11.26	11.83	23.45
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	65.69	74.07	122.98
+dispatcher	rust	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	69.48	86.49	120.25
+dispatcher	rust	book of 10 levels built for each publish, 1 subscriber	25.97	30.83	42.36
+dispatcher	rust-lto	order, no subscriber	3.07	3.07	3.93
+dispatcher	rust-lto	order, 1 subscriber	4.74	4.75	7.38
+dispatcher	rust-lto	order, 4 subscribers	8.34	10.31	15.76
+dispatcher	rust-lto	order, 16 subscribers	24.06	26.29	43.38
+dispatcher	rust-lto	order through a chain of 3 nodes	13.46	14.96	30.12
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	14.12	14.46	26.65
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	15.25	17.42	28.46
+dispatcher	rust-lto	order v1 to a v2 subscriber, the new field has a default (copy)	14.09	16.07	27.06
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	14.56	17.07	20.24
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	63.85	72.50	110.15
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	69.68	76.24	113.59
+dispatcher	rust-lto	book of 10 levels built for each publish, 1 subscriber	25.93	28.09	53.24
+dispatcher	cpp-lto	order, no subscriber	3.96	4.18	4.78
+dispatcher	cpp-lto	order, 1 subscriber	4.54	4.56	7.55
+dispatcher	cpp-lto	order, 4 subscribers	7.80	8.20	15.08
+dispatcher	cpp-lto	order, 16 subscribers	22.14	24.10	42.68
+dispatcher	cpp-lto	order through a chain of 3 nodes	12.25	12.54	22.52
+dispatcher	cpp-lto	order v1 to a v2 subscriber (copy)	12.70	13.15	24.74
+dispatcher	cpp-lto	order v1 to a v2 subscriber with upgrade() (copy)	13.42	16.83	32.53
+dispatcher	cpp-lto	order v1 to a v2 subscriber, the new field has a default (copy)	12.48	13.39	25.72
+dispatcher	cpp-lto	book of 10 levels, 1 subscriber	9.36	10.05	22.83
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber (copy)	80.85	91.61	130.48
+dispatcher	cpp-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	79.92	90.56	137.58
+dispatcher	cpp-lto	book of 10 levels built for each publish, 1 subscriber	27.45	28.26	50.96
+dispatcher	rust	order, no subscriber	2.67	2.68	7.25
+dispatcher	rust	order, 1 subscriber	4.38	4.47	11.33
+dispatcher	rust	order, 4 subscribers	8.91	9.03	17.69
+dispatcher	rust	order, 16 subscribers	27.02	27.70	50.24
+dispatcher	rust	order through a chain of 3 nodes	14.49	15.89	32.58
+dispatcher	rust	order v1 to a v2 subscriber (copy)	16.26	16.49	25.97
+dispatcher	rust	order v1 to a v2 subscriber with upgrade() (copy)	17.54	18.23	32.90
+dispatcher	rust	order v1 to a v2 subscriber, the new field has a default (copy)	15.71	16.83	36.80
+dispatcher	rust	book of 10 levels, 1 subscriber	11.27	14.08	36.26
+dispatcher	rust	book v1, a v1 and a v2 subscriber (copy)	64.09	70.15	109.11
+dispatcher	rust	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	67.05	79.35	161.89
+dispatcher	rust	book of 10 levels built for each publish, 1 subscriber	24.95	31.33	49.80
+dispatcher	rust-lto	order, no subscriber	2.51	2.51	4.26
+dispatcher	rust-lto	order, 1 subscriber	3.87	4.48	8.36
+dispatcher	rust-lto	order, 4 subscribers	8.24	8.83	15.09
+dispatcher	rust-lto	order, 16 subscribers	23.53	24.34	41.25
+dispatcher	rust-lto	order through a chain of 3 nodes	13.78	15.56	28.50
+dispatcher	rust-lto	order v1 to a v2 subscriber (copy)	13.81	14.13	30.01
+dispatcher	rust-lto	order v1 to a v2 subscriber with upgrade() (copy)	15.59	16.51	25.97
+dispatcher	rust-lto	order v1 to a v2 subscriber, the new field has a default (copy)	14.05	15.57	32.95
+dispatcher	rust-lto	book of 10 levels, 1 subscriber	13.75	14.47	24.35
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber (copy)	64.56	78.95	95.59
+dispatcher	rust-lto	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	70.94	86.77	107.46
+dispatcher	rust-lto	book of 10 levels built for each publish, 1 subscriber	26.50	31.68	44.88
+dispatcher	cpp	order, no subscriber	2.90	2.90	7.47
+dispatcher	cpp	order, 1 subscriber	4.60	5.25	5.88
+dispatcher	cpp	order, 4 subscribers	10.84	11.66	12.63
+dispatcher	cpp	order, 16 subscribers	33.26	34.43	37.09
+dispatcher	cpp	order through a chain of 3 nodes	12.55	13.15	22.84
+dispatcher	cpp	order v1 to a v2 subscriber (copy)	12.28	13.26	19.47
+dispatcher	cpp	order v1 to a v2 subscriber with upgrade() (copy)	12.20	12.70	25.20
+dispatcher	cpp	order v1 to a v2 subscriber, the new field has a default (copy)	11.56	12.44	20.41
+dispatcher	cpp	book of 10 levels, 1 subscriber	10.47	10.96	24.67
+dispatcher	cpp	book v1, a v1 and a v2 subscriber (copy)	91.35	103.58	157.63
+dispatcher	cpp	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	92.98	115.67	139.29
+dispatcher	cpp	book of 10 levels built for each publish, 1 subscriber	26.15	29.28	55.30
