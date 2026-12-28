@@ -686,7 +686,9 @@ fn lost_symbols_come_with_the_next_announcement() {
     });
     assert_eq!(counts(&mut b).3, 0);
     assert!(quotes(&mut b).iter().all(|&(seq, _)| seq != 102), "quote 102 dropped: S2 is unknown");
-    std::thread::sleep(Duration::from_millis(700)); // an announcement
+    // The next announcement: a sleep of 2 periods was not always enough on the runners of CI
+    let table = b.symbol_table::<MainSymbol>().unwrap();
+    wait_for("S2 in an announcement", || table.find(&MainSymbol::new("S2").unwrap()).is_some());
     send_up_to(&mut a, 103, 103);
     wait_for("quote 103", || quotes(&mut b).last().is_some_and(|&(seq, _)| seq == 103));
     drop(network);
