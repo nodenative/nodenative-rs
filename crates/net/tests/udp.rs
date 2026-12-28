@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use nodenative::config::parse_yaml;
 use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes, wire};
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
-    message, symbol,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
+    SymbolIdOf, element, message, symbol,
 };
 use serde::Deserialize;
 
@@ -77,8 +77,8 @@ struct FeedNode {
     levels: u32,
     symbols: Vec<SymbolId>,
     sent: Cell<u64>,
-    quotes: Publisher<QuoteV2Msg>,
-    books: Publisher<Flex<BookMsg>>,
+    quotes: Publisher<QuoteV2Msg, MainSymbol>,
+    books: Publisher<Flex<BookMsg>, MainSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
 }
 
@@ -114,7 +114,7 @@ impl FeedNode {
         self.sent.set(seq);
         let symbol = self.symbols[(seq % self.symbols.len() as u64) as usize];
         let bid = 10 * seq as i64;
-        self.quotes.publish(symbol, &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
+        self.quotes.publish(SymbolIdOf::new(symbol), &QuoteV2Msg { seq, bid, ask: bid + 1 }).unwrap();
         if self.levels != 0 && seq.is_multiple_of(10) {
             let mut book = self.book.borrow_mut();
             book.clear();
@@ -122,7 +122,7 @@ impl FeedNode {
             for price in 0..self.levels {
                 book.array_mut(BookMsg::LEVELS).push(Level { price: i64::from(price) }).unwrap();
             }
-            self.books.publish(symbol, &book).unwrap();
+            self.books.publish(SymbolIdOf::new(symbol), &book).unwrap();
         }
         true
     }
@@ -140,7 +140,7 @@ struct RecorderNode {
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
-            node.quotes.borrow_mut().push((quote.seq, symbol, quote.bid));
+            node.quotes.borrow_mut().push((quote.seq, symbol.id, quote.bid));
         })?;
         ctx.subscribe::<_, MainSymbol>("Books", |node: &Self, _, book: &Flex<BookMsg>| {
             let levels = book.array(BookMsg::LEVELS);

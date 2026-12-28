@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nodenative::config::parse_yaml;
-use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf, message,
+};
 use serde::Deserialize;
 
 #[message("md.Tick", version = 1)]
@@ -59,7 +61,7 @@ struct FeedNode {
     ticks: Vec<(i64, i64)>,
     lockstep: u64,
     rounds: Cell<u64>,
-    publisher: Publisher<TickMsg>,
+    publisher: Publisher<TickMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -78,7 +80,9 @@ impl Node for FeedNode {
     fn start_publish(&self) -> NodeResult {
         for (seq, &(symbol, time)) in self.ticks.iter().enumerate() {
             let symbol = u64::try_from(symbol).map_or(SymbolId::UNDEFINED, SymbolId);
-            self.publisher.publish(symbol, &TickMsg { sent: 0, time, seq: seq as u64 }).unwrap();
+            self.publisher
+                .publish(SymbolIdOf::new(symbol), &TickMsg { sent: 0, time, seq: seq as u64 })
+                .unwrap();
         }
         Ok(())
     }
@@ -97,8 +101,8 @@ impl FeedNode {
             std::hint::spin_loop();
         }
         let tick = TickMsg { sent: 0, time: 10 * round as i64, seq: round };
-        self.publisher.publish(SymbolId(0), &tick).unwrap();
-        self.publisher.publish(SymbolId(0), &tick).unwrap();
+        self.publisher.publish(SymbolIdOf::new(SymbolId(0)), &tick).unwrap();
+        self.publisher.publish(SymbolIdOf::new(SymbolId(0)), &tick).unwrap();
         true
     }
 }
@@ -112,8 +116,8 @@ struct KeepNode {
 impl Node for KeepNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         for name in ["Ticks", "Trades"] {
-            ctx.subscribe::<_, MainSymbol>(name, move |node: &Self, symbol: SymbolId, tick: &TickMsg| {
-                node.got.borrow_mut().push((name, symbol.0, tick.seq))
+            ctx.subscribe::<_, MainSymbol>(name, move |node: &Self, symbol, tick: &TickMsg| {
+                node.got.borrow_mut().push((name, symbol.id.0, tick.seq))
             })?;
         }
         Ok(Self::default())
@@ -122,9 +126,9 @@ impl Node for KeepNode {
 
 /// Publishes other types
 struct OtherNode {
-    _plain: Publisher<PlainMsg>,
-    _clock: Publisher<ClockMsg>,
-    _times: Publisher<TimesMsg>,
+    _plain: Publisher<PlainMsg, MainSymbol>,
+    _clock: Publisher<ClockMsg, MainSymbol>,
+    _times: Publisher<TimesMsg, MainSymbol>,
 }
 
 impl Node for OtherNode {

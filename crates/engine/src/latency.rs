@@ -207,7 +207,7 @@ pub struct LatencyMonitor {
     /// For the answers of a round
     wait: Duration,
     stages: RefCell<Vec<Stage>>,
-    publisher: Option<Publisher<LatencyMsg>>,
+    publisher: Option<Publisher<LatencyMsg, NoSymbol>>,
     next: Cell<Instant>,
     /// Of the round that waits for answers
     deadline: Cell<Option<Instant>>,

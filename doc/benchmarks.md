@@ -242,6 +242,18 @@ first version of the benches (the counts are not in `bench/results`):
 | book of 10 levels, 1 subscriber | 163 | 164 | 185 | 199 |
 | book v1, a v1 and a v2 subscriber (copy) | 997 | 974 | 905 | 924 |
 
+### Typed publishers
+
+A `Publisher<M, S>` takes `SymbolIdOf<S>`, and a handler gets it ([symbols of a
+message](nodes.md#symbols-of-a-message)). Neither costs anything: [codegen.rs](../crates/nodenative/benches/codegen.rs),
+the mirror of `msg_publisher_codegen.cpp` of nodenative, has a publish about a stock and one about no symbol, which
+takes a `SymbolId`, and a handler of each. `python3 bench/codegen.py` compiles it to assembly with the release profile
+and compares each pair. LLVM keeps one function of each: the code is the same, 6 instructions for the publish (a jump to
+the route's) and 6 for the call of the handler. `SymbolIdOf<S>` is 8 bytes, passed in a register like the `SymbolId`. To
+check the script, a conversion that does something about no symbol (`SymbolId(id.0 ^ 2)`) gave 7 instructions against 6
+in both pairs. rustc 1.100.1, x86_64-apple-darwin:
+[2026-12-28-i9-9980HK-codegen-typed-publisher.txt](../bench/results/2026-12-28-i9-9980HK-codegen-typed-publisher.txt).
+
 ## Rings
 
 The time of a frame of 32 bytes through a ring of 1024 slots, in ns. The sizes and the cases are the same in both, and
@@ -1889,6 +1901,7 @@ On an idle machine (check `uptime` before and after), from the root of the repos
 
 ```bash
 cargo bench -p nodenative --bench dispatcher           # Dispatcher; CASE=book: the cases with this text
+python3 bench/codegen.py                               # Typed publishers: the same instructions as untyped
 cargo bench -p nodenative-channel --bench ring         # Rings
 cargo bench -p nodenative-channel --bench lvc          # LVC
 cargo bench -p nodenative-channel --bench lvc_cycle    # Cycle cache

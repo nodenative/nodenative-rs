@@ -66,7 +66,9 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | `NN_MSG("a", 1)` in the struct | `#[message("a", version = 1)]` on it | Also makes it `#[repr(C)]` and `Pod`. Padding bytes don't compile. |
 | `BookMsg` with `levels()` | `Flex<BookMsg>` with `.array(BookMsg::LEVELS)` | A `&BookMsg` may not read past the struct in Rust. See [Records](records.md#flex). |
 | `PublishResult` | `Result<(), PublishError>` | The compiler warns when it is ignored. |
-| `Publisher` of any type | `Publisher<M>` | A wrong type doesn't compile, so publishing doesn't check it. |
+| `MsgPublisher<T, S>`, whose `publish()` takes `S::Id`; kept as a `Publisher`, any type and `SymbolId` | `Publisher<M, S>`, whose `publish()` takes `SymbolIdOf<S>`, and nothing else | A wrong type or symbol doesn't compile, so publishing doesn't check it. A node whose params choose the symbol type keeps a publisher of each. |
+| A handler takes the symbol as a `SymbolId` or as `S::Id` | As `SymbolIdOf<S>`, whose `id` is the `SymbolId` (a `SymbolId` about `NoSymbol`) | A closure gets the types of its arguments from the bound: one type, the one a publisher of `S` takes. See [Symbols of a message](nodes.md#symbols-of-a-message). |
+| `publish(msg)` about `NoSymbol`: `UndefinedSymbol` | `publish(SymbolId::UNDEFINED, &msg)` | Rust has no overloading. |
 | `hash()` and `operator==` | `Hash` and `Eq` | The traits of the standard library. |
 | `table.at(id).x = 1` | `table.get_index_with(key, \|symbol\| ...)` | Other threads read a symbol once it has an ID, so it is filled before, and never changes after. |
 | Constructor, then `init()` | `Node::new(ctx)`, and `init()` if needed | The publishers are fields that always exist, not `Publisher()` until `init()`. |

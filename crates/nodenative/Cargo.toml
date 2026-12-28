@@ -47,5 +47,9 @@ harness = false
 name = "engine"
 harness = false
 
+[[bench]]
+name = "codegen"
+harness = false
+
 [lints]
 workspace = true

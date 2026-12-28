@@ -22,8 +22,8 @@ use std::time::Instant;
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, Interest, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, Watched,
-    message, pin_thread,
+    Engine, Interest, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf,
+    Watched, message, pin_thread,
 };
 use serde::Deserialize;
 
@@ -45,7 +45,7 @@ struct TickMsg {
 
 /// Publishes Ticks on the thread that calls `publish()`: the thread that starts the engine
 struct FeedNode {
-    ticks: Publisher<TickMsg>,
+    ticks: Publisher<TickMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -57,7 +57,7 @@ impl Node for FeedNode {
 impl FeedNode {
     fn publish(&self, seq: u64, time: i64) {
         let tick = TickMsg { time, seq, price: seq as i64 * 10, qty: 3 };
-        self.ticks.publish(SymbolId(seq % 8), &tick).unwrap();
+        self.ticks.publish(SymbolIdOf::new(SymbolId(seq % 8)), &tick).unwrap();
     }
 }
 

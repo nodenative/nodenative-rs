@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use nodenative::config::parse_yaml;
 use nodenative::{
     Engine, LvcReader, MainSymbol, MsgSymbol, MsgSymbols, NoSymbol, Node, NodeContext, NodeResult, NodeRing,
-    Publisher, Registry, SymbolId, message, symbol,
+    Publisher, Registry, message, symbol,
 };
 
 #[message("bool", version = 1)]
@@ -48,7 +48,7 @@ struct FutureSym {
 
 /// Publishes Book about symbols of type S
 struct BookFeed<S> {
-    _book: Publisher<BoolMsg>,
+    _book: Publisher<BoolMsg, S>,
     symbols: PhantomData<S>,
 }
 
@@ -69,8 +69,8 @@ impl<S: MsgSymbol + 'static> Node for BookWatch<S> {
     }
 }
 
-impl<S> BookWatch<S> {
-    fn on_book(&self, _: SymbolId, _: &BoolMsg) {}
+impl<S: MsgSymbol> BookWatch<S> {
+    fn on_book(&self, _: S::Id, _: &BoolMsg) {}
 }
 
 /// Takes Book from a ring of its own, with symbols of type S

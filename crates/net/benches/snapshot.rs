@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, add_nodes};
-use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf, message,
+};
 use serde::Deserialize;
 
 #[message("bench.Quote", version = 1)]
@@ -47,7 +49,7 @@ struct FeedParams {
 struct FeedNode {
     ids: Vec<SymbolId>,
     sent: Cell<usize>,
-    quotes: Publisher<QuoteMsg>,
+    quotes: Publisher<QuoteMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -72,7 +74,7 @@ impl FeedNode {
         self.sent.set(at + 1);
         let symbol = at as i64;
         let quote = QuoteMsg { bid: symbol * 100, ask: symbol * 100 + 1, bid_size: 10, ask_size: 20 };
-        self.quotes.publish(self.ids[at], &quote).unwrap();
+        self.quotes.publish(SymbolIdOf::new(self.ids[at]), &quote).unwrap();
         true
     }
 }

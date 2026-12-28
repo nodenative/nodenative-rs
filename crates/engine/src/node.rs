@@ -31,7 +31,7 @@ pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 ///
 /// ```
 /// use std::cell::Cell;
-/// use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, message};
+/// use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolIdOf, message};
 ///
 /// #[message("md.Trade", version = 1)]
 /// struct TradeMsg { price: i64, qty: u64 }
@@ -46,7 +46,7 @@ pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 /// struct VolumeNode {
 ///     params: Params,
 ///     total: Cell<u64>,
-///     volume: Publisher<VolumeMsg>,
+///     volume: Publisher<VolumeMsg, MainSymbol>,
 /// }
 ///
 /// impl Node for VolumeNode {
@@ -59,7 +59,7 @@ pub type NodeResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 /// }
 ///
 /// impl VolumeNode {
-///     fn on_trade(&self, symbol: SymbolId, trade: &TradeMsg) {
+///     fn on_trade(&self, symbol: SymbolIdOf<MainSymbol>, trade: &TradeMsg) {
 ///         if trade.qty >= self.params.min_qty {
 ///             self.total.set(self.total.get() + trade.qty);
 ///             let _ = self.volume.publish(symbol, &VolumeMsg { qty: self.total.get() });
@@ -263,12 +263,13 @@ impl<N: Node> NodeContext<'_, N> {
     /// one for each (none for a message without arrays, or to leave them to the config):
     /// `ctx.publisher::<BookMsg, StockSym>("Book", &[64, 256])`. `S` is [`NoSymbol`](nodenative_core::NoSymbol) for
     /// messages about no symbol. The first node of a name creates it. The start checks that the nodes of a name name
-    /// symbols that fit together (`doc/nodes.md`, "Symbols of a message").
+    /// symbols that fit together (`doc/nodes.md`, "Symbols of a message"). Its `publish()` takes
+    /// [`S::Id`](MsgSymbol::Id), checked by the compiler.
     pub fn publisher<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
         &mut self,
         name: &str,
         capacities: &[u32],
-    ) -> NodeResult<Publisher<M>> {
+    ) -> NodeResult<Publisher<M, S>> {
         let dispatcher = self.local.message(name, M::INFO, capacities)?;
         let publisher = dispatcher.publisher::<M, S>(Some(&self.info.name))?;
         self.local.shared.announce(name);
@@ -277,19 +278,20 @@ impl<N: Node> NodeContext<'_, N> {
 
     /// Calls a method of the node for each message of a name about symbols of type `S`
     /// ([`NoSymbol`](nodenative_core::NoSymbol) for none): `ctx.subscribe::<_, StockSym>("Trades", Self::on_trade)`,
-    /// or a closure `|node, symbol, trade| ...`. A subscriber can come before the publishers. If they are on another
-    /// thread, a `Disruptor` node of the config brings the messages.
+    /// or a closure `|node, stock, trade| ...`. It takes the symbol as [`S::Id`](MsgSymbol::Id): a
+    /// [`SymbolIdOf<S>`](nodenative_core::SymbolIdOf), which a publisher of `S` takes. A subscriber can come before the
+    /// publishers. If they are on another thread, a `Disruptor` node of the config brings the messages.
     pub fn subscribe<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
         &mut self,
         name: &str,
-        handler: impl Fn(&N, SymbolId, &M) + 'static,
+        handler: impl Fn(&N, S::Id, &M) + 'static,
     ) -> NodeResult {
         let dispatcher = self.local.message(name, M::INFO, &[])?;
         dispatcher.check(M::INFO, Some(&self.info.name))?;
         let info = self.info.clone();
         self.bindings.push(Box::new(move |node, _| {
             let node = node.clone();
-            let handler = move |symbol: SymbolId, message: &M| handler(&node, symbol, message);
+            let handler = move |symbol: S::Id, message: &M| handler(&node, symbol, message);
             dispatcher.subscribe::<M, S>(Some(&info.name), handler)
         }));
         Ok(())

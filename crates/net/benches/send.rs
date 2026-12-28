@@ -30,7 +30,7 @@ use nodenative::latency::LatencyMsg;
 use nodenative::net::{TcpPublisher, UdpPublisher, add_nodes};
 use nodenative::{
     Engine, LatencyMonitor, MainSymbol, NoSymbol, Node, NodeContext, NodeResult, Publisher, Registry,
-    SymbolId, message,
+    SymbolId, SymbolIdOf, message,
 };
 use serde::Deserialize;
 
@@ -55,7 +55,7 @@ static GO: AtomicBool = AtomicBool::new(false);
 struct FeedNode {
     sent: Cell<u64>,
     next: Cell<Instant>,
-    ticks: Publisher<TickMsg>,
+    ticks: Publisher<TickMsg, NoSymbol>,
 }
 
 impl Node for FeedNode {
@@ -73,7 +73,13 @@ impl Node for FeedNode {
 struct BurstNode {
     sent: Cell<u64>,
     symbol: Cell<u64>,
-    ticks: Publisher<TickMsg>,
+    ticks: Ticks,
+}
+
+/// The publisher of a burst, about the symbols of the table `main` or about none, as its params say
+enum Ticks {
+    Main(Publisher<TickMsg, MainSymbol>),
+    None(Publisher<TickMsg, NoSymbol>),
 }
 
 #[derive(Deserialize)]
@@ -91,9 +97,9 @@ impl Node for BurstNode {
             for k in 0..SYMBOLS {
                 assert_eq!(table.get_index(&MainSymbol::new(&format!("S{k}")).unwrap())?, SymbolId(k));
             }
-            ctx.publisher::<_, MainSymbol>("Ticks", &[])?
+            Ticks::Main(ctx.publisher::<_, MainSymbol>("Ticks", &[])?)
         } else {
-            ctx.publisher::<_, NoSymbol>("Ticks", &[])?
+            Ticks::None(ctx.publisher::<_, NoSymbol>("Ticks", &[])?)
         };
         ctx.poll(Self::poll);
         Ok(Self { sent: Cell::new(0), symbol: Cell::new(0), ticks })
@@ -109,7 +115,12 @@ impl BurstNode {
         let symbol = self.symbol.get();
         self.symbol.set(if symbol + 1 == SYMBOLS { 0 } else { symbol + 1 }); // no division
         self.sent.set(sent + 1);
-        self.ticks.publish(SymbolId(symbol), &TickMsg { n: sent + 1, value: symbol }).unwrap();
+        let tick = TickMsg { n: sent + 1, value: symbol };
+        match &self.ticks {
+            Ticks::Main(ticks) => ticks.publish(SymbolIdOf::new(SymbolId(symbol)), &tick),
+            Ticks::None(ticks) => ticks.publish(SymbolId(symbol), &tick),
+        }
+        .unwrap();
         true
     }
 }

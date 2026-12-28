@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber, add_nodes};
 use nodenative::{
-    Engine, MainSymbol, NoSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message,
+    Engine, MainSymbol, NoSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf,
+    message,
 };
 use serde::Deserialize;
 
@@ -81,23 +82,28 @@ struct Params {
 
 /// Sends message n + 1 when message n came back, and the pause passed, until the total of the round
 struct SenderNode {
-    symbol: SymbolId,
     sent: Cell<u32>,
-    publisher: Publisher<StatusMsg>,
+    pings: Pings,
+}
+
+/// The publisher of the pings: about a symbol of the table `main`, or about none, as the params say
+enum Pings {
+    Main(SymbolIdOf<MainSymbol>, Publisher<StatusMsg, MainSymbol>),
+    None(Publisher<StatusMsg, NoSymbol>),
 }
 
 impl Node for SenderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let Params { symbols } = ctx.params()?;
-        let (symbol, publisher) = match symbols {
-            true => (
-                ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new("VOD.L")?)?,
+        let pings = match symbols {
+            true => Pings::Main(
+                SymbolIdOf::new(ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new("VOD.L")?)?),
                 ctx.publisher::<_, MainSymbol>("Ping", &[])?,
             ),
-            false => (SymbolId(0), ctx.publisher::<_, NoSymbol>("Ping", &[])?),
+            false => Pings::None(ctx.publisher::<_, NoSymbol>("Ping", &[])?),
         };
         ctx.poll(Self::poll);
-        Ok(Self { symbol, sent: Cell::new(0), publisher })
+        Ok(Self { sent: Cell::new(0), pings })
     }
 }
 
@@ -118,7 +124,12 @@ impl SenderNode {
         let up = sent + 1;
         self.sent.set(up);
         shared.sent_at.store(now, Ordering::Relaxed);
-        self.publisher.publish(self.symbol, &StatusMsg { up, _pad0: 0 }).unwrap();
+        let ping = StatusMsg { up, _pad0: 0 };
+        match &self.pings {
+            Pings::Main(symbol, pings) => pings.publish(*symbol, &ping),
+            Pings::None(pings) => pings.publish(SymbolId(0), &ping),
+        }
+        .unwrap();
         true
     }
 }
@@ -138,7 +149,8 @@ impl Node for ReceiverNode {
 }
 
 impl ReceiverNode {
-    fn on_ping(&self, _: SymbolId, status: &StatusMsg) {
+    /// About a symbol of the table `main`, or about none
+    fn on_ping<I>(&self, _: I, status: &StatusMsg) {
         let shared = shared();
         let now = shared.epoch.elapsed().as_nanos() as u64;
         let trip = now - shared.sent_at.load(Ordering::Relaxed);

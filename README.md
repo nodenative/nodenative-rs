@@ -6,7 +6,7 @@ created from a config file, and built for low latency.
 ```rust
 use std::cell::Cell;
 
-use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, SymbolTable, message};
+use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolIdOf, SymbolTable, message};
 
 #[message("md.Trade", version = 1)]
 pub struct TradeMsg { price: i64, qty: u64 }
@@ -20,7 +20,7 @@ nodenative::register_message!(VolumeMsg);
 struct VolumeNode {
     symbols: SymbolTable<MainSymbol>,
     total: Cell<u64>,
-    volume: Publisher<VolumeMsg>,
+    volume: Publisher<VolumeMsg, MainSymbol>,
 }
 
 impl Node for VolumeNode {
@@ -32,9 +32,9 @@ impl Node for VolumeNode {
 }
 
 impl VolumeNode {
-    fn on_trade(&self, symbol: SymbolId, trade: &TradeMsg) {
+    fn on_trade(&self, symbol: SymbolIdOf<MainSymbol>, trade: &TradeMsg) {
         self.total.set(self.total.get() + trade.qty);
-        println!("{}: {}", self.symbols.at(symbol), self.total.get());
+        println!("{}: {}", self.symbols.at(symbol.id), self.total.get());
         let _ = self.volume.publish(symbol, &VolumeMsg { qty: self.total.get() });
     }
 }

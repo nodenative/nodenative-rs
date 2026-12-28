@@ -60,8 +60,8 @@ const SYMBOLS: usize = 8;
 
 /// Declares the names that the TcpPublisher sends, and publishes nothing: the bench gives it the messages
 struct NamesNode {
-    _plain: Publisher<PlainMsg>,
-    _refs: Publisher<RefMsg>,
+    _plain: Publisher<PlainMsg, StockSym>,
+    _refs: Publisher<RefMsg, StockSym>,
 }
 
 impl Node for NamesNode {

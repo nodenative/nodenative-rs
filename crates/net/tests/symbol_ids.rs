@@ -137,13 +137,13 @@ fn publish(out: Out) {
 /// Publishes Fills and Baskets on stocks, Hops without symbol, Quotes on options, WeeklyFills on weekly options and
 /// Orders, from OUT: those of its `kinds`
 struct FeedNode {
-    fills: Option<Publisher<FillMsg>>,
-    baskets: Option<Publisher<Flex<BasketMsg>>>,
+    fills: Option<Publisher<FillMsg, StockSym>>,
+    baskets: Option<Publisher<Flex<BasketMsg>, StockSym>>,
     basket: RefCell<Box<Flex<BasketMsg>>>,
-    hops: Option<Publisher<HopMsg>>,
-    quotes: Option<Publisher<QuoteMsg>>,
-    weekly_fills: Option<Publisher<FillMsg>>,
-    orders: Option<Publisher<OrderMsg>>,
+    hops: Option<Publisher<HopMsg, NoSymbol>>,
+    quotes: Option<Publisher<QuoteMsg, OptionSym>>,
+    weekly_fills: Option<Publisher<FillMsg, WeeklySym>>,
+    orders: Option<Publisher<OrderMsg, NoSymbol>>,
 }
 
 impl Node for FeedNode {
@@ -169,7 +169,7 @@ impl FeedNode {
     fn poll(&self) -> bool {
         let Some(out) = OUT.lock().unwrap().pop_front() else { return false };
         let result = match out {
-            Out::Fill(symbol, fill) => self.fills.as_ref().unwrap().publish(symbol, &fill),
+            Out::Fill(symbol, fill) => self.fills.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &fill),
             Out::Basket(symbol, id, legs) => {
                 let mut basket = self.basket.borrow_mut();
                 basket.id = id;
@@ -178,11 +178,15 @@ impl FeedNode {
                 for leg in legs {
                     array.push(leg).unwrap();
                 }
-                self.baskets.as_ref().unwrap().publish(symbol, &basket)
+                self.baskets.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &basket)
             }
             Out::Hop(at) => self.hops.as_ref().unwrap().publish(SymbolId::UNDEFINED, &HopMsg { at }),
-            Out::Quote(symbol, price) => self.quotes.as_ref().unwrap().publish(symbol, &QuoteMsg { price }),
-            Out::WeeklyFill(symbol, fill) => self.weekly_fills.as_ref().unwrap().publish(symbol, &fill),
+            Out::Quote(symbol, price) => {
+                self.quotes.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &QuoteMsg { price })
+            }
+            Out::WeeklyFill(symbol, fill) => {
+                self.weekly_fills.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &fill)
+            }
             Out::Order(qty) => self.orders.as_ref().unwrap().publish(SymbolId::UNDEFINED, &OrderMsg { qty }),
         };
         result.unwrap();
@@ -213,13 +217,13 @@ impl Node for CollectNode {
         let keep = |node: &Self, got| node.got.borrow_mut().push(got);
         if has("Fills") {
             ctx.subscribe::<_, StockSym>("Fills", move |node: &Self, symbol, fill: &FillMsg| {
-                keep(node, Got::Fill(symbol, *fill));
+                keep(node, Got::Fill(symbol.id, *fill));
             })?;
         }
         if has("Baskets") {
             ctx.subscribe::<_, StockSym>("Baskets", move |node: &Self, symbol, basket: &Flex<BasketMsg>| {
                 let legs = basket.array(BasketMsg::LEGS).iter().copied().collect();
-                keep(node, Got::Basket(symbol, basket.id, legs));
+                keep(node, Got::Basket(symbol.id, basket.id, legs));
             })?;
         }
         if has("Hops") {
@@ -229,7 +233,7 @@ impl Node for CollectNode {
         }
         if has("WeeklyFills") {
             ctx.subscribe::<_, WeeklySym>("WeeklyFills", move |node: &Self, symbol, fill: &FillMsg| {
-                keep(node, Got::WeeklyFill(symbol, *fill));
+                keep(node, Got::WeeklyFill(symbol.id, *fill));
             })?;
         }
         if has("Orders") {

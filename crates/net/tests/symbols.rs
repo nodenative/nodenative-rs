@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, add_nodes, wire};
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
-    message, symbol,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
+    SymbolIdOf, element, message, symbol,
 };
 
 #[element]
@@ -69,7 +69,7 @@ fn stock(k: u64) -> StockV2Sym {
 struct FeedNode {
     ids: Vec<SymbolId>,
     sent: Cell<u64>,
-    trades: Publisher<TradeMsg>,
+    trades: Publisher<TradeMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -96,7 +96,9 @@ impl FeedNode {
         }
         let n = self.sent.get() + 1;
         self.sent.set(n);
-        self.trades.publish(self.ids[(n % (SYMBOLS + 1)) as usize], &TradeMsg { n }).unwrap();
+        self.trades
+            .publish(SymbolIdOf::new(self.ids[(n % (SYMBOLS + 1)) as usize]), &TradeMsg { n })
+            .unwrap();
         true
     }
 }
@@ -123,7 +125,7 @@ struct RecorderNode {
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.subscribe::<_, MainSymbol>("Trades", |node: &Self, symbol, trade: &TradeMsg| {
-            node.trades.borrow_mut().push((trade.n, symbol));
+            node.trades.borrow_mut().push((trade.n, symbol.id));
         })?;
         Ok(Self::default())
     }

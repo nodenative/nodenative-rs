@@ -77,8 +77,8 @@ struct FeedNode {
     count: u64,
     symbols: u64,
     sent: Cell<u64>,
-    quotes: Publisher<QuoteV2Msg>,
-    books: Publisher<Flex<BookMsg>>,
+    quotes: Publisher<QuoteV2Msg, NoSymbol>,
+    books: Publisher<Flex<BookMsg>, NoSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
 }
 
@@ -124,7 +124,7 @@ impl FeedNode {
 struct FeedV1Node {
     count: u64,
     sent: Cell<u64>,
-    quotes: Publisher<QuoteMsg>,
+    quotes: Publisher<QuoteMsg, NoSymbol>,
 }
 
 impl Node for FeedV1Node {

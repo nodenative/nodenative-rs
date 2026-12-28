@@ -7,7 +7,7 @@ use nodenative::config::parse_yaml;
 use nodenative::text::to_json;
 use nodenative::{
     Engine, Flex, LvcReader, MainSymbol, MsgSymbols, Node, NodeContext, NodeResult, Publisher, RawLvcReader,
-    Registry, SymbolId, element, message,
+    Registry, SymbolId, SymbolIdOf, element, message,
 };
 use serde::Deserialize;
 
@@ -55,8 +55,8 @@ struct FeedParams {
 struct FeedNode {
     quotes: u64,
     sent: Cell<u64>,
-    publisher: Publisher<QuoteV2Msg>,
-    books: Publisher<Flex<BookMsg>>,
+    publisher: Publisher<QuoteV2Msg, MainSymbol>,
+    books: Publisher<Flex<BookMsg>, MainSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
 }
 
@@ -83,7 +83,10 @@ impl FeedNode {
         self.sent.set(seq + 1);
         let symbol = SymbolId(seq % SYMBOLS);
         self.publisher
-            .publish(symbol, &QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 10 * seq as i64 + 1 })
+            .publish(
+                SymbolIdOf::new(symbol),
+                &QuoteV2Msg { seq, bid: 10 * seq as i64, ask: 10 * seq as i64 + 1 },
+            )
             .unwrap();
         if seq.is_multiple_of(10) {
             let mut book = self.book.borrow_mut();
@@ -92,7 +95,7 @@ impl FeedNode {
             for price in 0..seq % 8 {
                 book.array_mut(BookMsg::LEVELS).push(Level { price: price as i64 }).unwrap();
             }
-            self.books.publish(symbol, &book).unwrap();
+            self.books.publish(SymbolIdOf::new(symbol), &book).unwrap();
         }
         true
     }

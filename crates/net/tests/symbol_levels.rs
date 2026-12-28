@@ -12,7 +12,7 @@ use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, UdpSubscriber, add_nodes, wire};
 use nodenative::{
     Dim, Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, RecordInfo, Registry,
-    SymbolId, element, message, symbol,
+    SymbolId, SymbolIdOf, element, message, symbol,
 };
 
 #[element]
@@ -61,7 +61,7 @@ static SYMBOLS: Mutex<Vec<SymbolId>> = Mutex::new(Vec::new());
 /// Publishes a trade for each symbol of SYMBOLS
 struct FeedNode {
     sent: Cell<usize>,
-    trades: Publisher<TradeMsg>,
+    trades: Publisher<TradeMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -75,7 +75,7 @@ impl FeedNode {
     fn poll(&self) -> bool {
         let n = self.sent.get();
         let Some(&symbol) = SYMBOLS.lock().unwrap().get(n) else { return false };
-        self.trades.publish(symbol, &TradeMsg { n: n as u64 + 1 }).unwrap();
+        self.trades.publish(SymbolIdOf::new(symbol), &TradeMsg { n: n as u64 + 1 }).unwrap();
         self.sent.set(n + 1);
         true
     }
@@ -90,7 +90,7 @@ struct RecorderNode {
 impl Node for RecorderNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.subscribe::<_, MainSymbol>("Trades", |node: &Self, symbol, trade: &TradeMsg| {
-            node.trades.borrow_mut().push((trade.n, symbol));
+            node.trades.borrow_mut().push((trade.n, symbol.id));
         })?;
         Ok(Self::default())
     }

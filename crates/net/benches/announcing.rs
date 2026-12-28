@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes};
-use nodenative::{Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message};
+use nodenative::{
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf, message,
+};
 
 #[message("bench.Tick", version = 1)]
 struct TickMsg {
@@ -48,7 +50,7 @@ struct FeedNode {
     symbols: Vec<SymbolId>,
     sent: Cell<u64>,
     next: Cell<u64>,
-    ticks: Publisher<TickMsg>,
+    ticks: Publisher<TickMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -84,7 +86,7 @@ impl FeedNode {
         let n = sent + 1;
         self.sent.set(n);
         let symbol = self.symbols[(sent % SYMBOLS) as usize];
-        self.ticks.publish(symbol, &TickMsg { n, sent: time }).unwrap();
+        self.ticks.publish(SymbolIdOf::new(symbol), &TickMsg { n, sent: time }).unwrap();
         true
     }
 }
