@@ -46,11 +46,28 @@ impl RecordInfo {
     ) {
         let mut record = record;
         self.symbol_id_offsets(places, &mut record, fixed_size, |record, place, at| {
-            f(place, read_id(record, at))
+            f(place, read_id(record, at));
+            true
         });
     }
 
-    /// The same, and each ID becomes the one `f` returns
+    /// Whether `f(place, id)` is true for each ID, as [`symbol_ids`](Self::symbol_ids) reads them: it stops at the
+    /// first that isn't
+    #[inline]
+    pub fn all_symbol_ids(
+        &self,
+        places: &[SymbolIdPlace],
+        record: &[u8],
+        fixed_size: u32,
+        mut f: impl FnMut(usize, SymbolId) -> bool,
+    ) -> bool {
+        let mut record = record;
+        self.symbol_id_offsets(places, &mut record, fixed_size, |record, place, at| {
+            f(place, read_id(record, at))
+        })
+    }
+
+    /// The same as [`symbol_ids`](Self::symbol_ids), and each ID becomes the one `f` returns
     #[inline]
     pub fn map_symbol_ids(
         &self,
@@ -62,19 +79,21 @@ impl RecordInfo {
         self.symbol_id_offsets(places, record, fixed_size, |record: &mut [u8], place, at| {
             let id = f(place, read_id(record, at));
             record[at..at + 8].copy_from_slice(&id.0.to_ne_bytes());
+            true
         });
     }
 
-    /// `f(record, place, offset)` for each ID of the places, at `offset` in the record. The descriptor of an array is
-    /// read when a place in its elements comes: a record without arrays reads none.
+    /// `f(record, place, offset)` for each ID of the places, at `offset` in the record, until it returns false: then
+    /// false. The descriptor of an array is read when a place in its elements comes: a record without arrays reads
+    /// none.
     #[inline(always)]
     fn symbol_id_offsets<B: AsRef<[u8]> + ?Sized>(
         &self,
         places: &[SymbolIdPlace],
         record: &mut B,
         fixed_size: u32,
-        mut f: impl FnMut(&mut B, usize, usize),
-    ) {
+        mut f: impl FnMut(&mut B, usize, usize) -> bool,
+    ) -> bool {
         let arrays = self.has_descriptors(fixed_size);
         for (p, place) in places.iter().enumerate() {
             let (offset, count) = (place.offset as usize, place.count as usize);
@@ -82,7 +101,9 @@ impl RecordInfo {
             match place.array {
                 None if end <= u64::from(fixed_size) => {
                     for i in 0..count {
-                        f(record, p, offset + i * 8);
+                        if !f(record, p, offset + i * 8) {
+                            return false;
+                        }
                     }
                 }
                 Some(k) if arrays => {
@@ -93,13 +114,16 @@ impl RecordInfo {
                     for e in 0..dim.count as usize {
                         let element = dim.offset as usize + e * dim.elem_size as usize;
                         for i in 0..count {
-                            f(record, p, element + offset + i * 8);
+                            if !f(record, p, element + offset + i * 8) {
+                                return false;
+                            }
                         }
                     }
                 }
                 _ => {}
             }
         }
+        true
     }
 }
 

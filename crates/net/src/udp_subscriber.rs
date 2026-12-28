@@ -319,6 +319,13 @@ impl UdpSubscriber {
         self.decoder.gaps.get()
     }
 
+    /// Messages copied to give their `SymbolIdOf` fields our IDs. Those whose fields name only symbols that have the
+    /// same ID here as at the publisher are published as they came: a table that only this subscriber fills gets the
+    /// publisher's IDs.
+    pub fn translated(&self) -> u64 {
+        self.decoder.translated.get()
+    }
+
     /// Datagrams that didn't hold whole and valid frames
     pub fn invalid_datagrams(&self) -> u64 {
         self.invalid_datagrams.get()
