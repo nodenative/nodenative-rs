@@ -349,9 +349,10 @@ impl<N: Node> NodeContext<'_, N> {
     }
 
     /// The publishers of the names of a `messages` map of the params, for a node that brings messages from elsewhere:
-    /// `{Quotes: md.Quote, Book: {type: md.Book, version: 2, capacities: [64, 256]}}`. Without `capacities` they come
-    /// from the config, or from other publishers. Errors have the place of the wrong value. `symbols`: those of the
-    /// messages, as in [`raw_publisher`](Self::raw_publisher).
+    /// `{Quotes: md.Quote, Book: {type: md.Book, version: 2, capacities: [64, 256]}}`. A type may be a symbol type, for
+    /// a [`SymbolSubscriberNode`](crate::SymbolSubscriberNode). Without `capacities` they come from the config, or from
+    /// other publishers. Errors have the place of the wrong value. `symbols`: those of the messages, as in
+    /// [`raw_publisher`](Self::raw_publisher).
     pub fn raw_publishers(
         &mut self,
         messages: &Value,
@@ -380,7 +381,7 @@ impl<N: Node> NodeContext<'_, N> {
             };
             let info = self
                 .registry()
-                .message(&spec.type_name, spec.version)
+                .message_or_symbol(&spec.type_name, spec.version)
                 .map_err(|e| entry.value.error(e.to_string()))?;
             let (dispatcher, publisher) =
                 self.raw_publisher(&entry.key, info, symbols.clone(), &spec.capacities)?;

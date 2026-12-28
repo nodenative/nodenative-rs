@@ -12,7 +12,7 @@ use crate::latency::{self, LatencyMonitor};
 use crate::local::Local;
 use crate::node::{AnyNode, Node, NodeContext, NodeInfo, NodeResult, create};
 use crate::tables::{self, TableFormat, TableReader};
-use crate::{disruptor, lvc};
+use crate::{disruptor, lvc, symbol_subscriber};
 
 /// Registrations that don't fit together, e.g. two types with one ID
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -121,7 +121,7 @@ impl Registry {
         name: &str,
         new: impl Fn(&mut NodeContext<'_, N>) -> NodeResult<N> + Send + Sync + 'static,
     ) -> Result<&mut Self, RegistryError> {
-        if disruptor::is_disruptor(name) || name == lvc::TYPE {
+        if disruptor::is_disruptor(name) || name == lvc::TYPE || name == symbol_subscriber::TYPE {
             return Err(RegistryError(format!("node {name} is a type of nodenative")));
         }
         if self.nodes.contains_key(name) {
@@ -161,6 +161,21 @@ impl Registry {
 
     pub fn symbol(&self, name: &str, version: Option<u32>) -> Result<&'static RecordInfo, EngineError> {
         find(&self.symbols, "symbol", name, version)
+    }
+
+    /// A message type, else a symbol type: a message name can have the type of a symbol, as those of a
+    /// [`SymbolPublisher`](crate::SymbolPublisher) and a [`SymbolSubscriberNode`](crate::SymbolSubscriberNode)
+    pub fn message_or_symbol(
+        &self,
+        name: &str,
+        version: Option<u32>,
+    ) -> Result<&'static RecordInfo, EngineError> {
+        match self.message(name, version) {
+            Err(EngineError::UnknownType { .. }) if self.symbols.iter().any(|info| info.name == name) => {
+                self.symbol(name, version)
+            }
+            found => found,
+        }
     }
 
     /// The newest version of a message type

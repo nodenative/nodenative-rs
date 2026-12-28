@@ -19,6 +19,14 @@ const EMPTY: u64 = u64::MAX;
 #[error("the symbol table {0} is full")]
 pub struct TableFull(pub &'static str);
 
+/// A symbol that [`SymbolStore::intern_received_if_same`] found or added
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interned {
+    pub id: SymbolId,
+    /// The record had other values for fields that the symbol had filled: it filled nothing
+    pub differs: bool,
+}
+
 struct Entry {
     hash: AtomicU64,
     id: AtomicU64,
@@ -364,17 +372,28 @@ impl SymbolStore {
         equal: impl Fn(RawRecord<'_>) -> bool,
         fill: impl FnOnce(*mut u8, usize),
     ) -> Result<SymbolId, TableFull> {
+        self.intern_key::<false>(key, hash, equal, fill).map(|(id, _)| id)
+    }
+
+    /// The same, and whether `key` had other values for fields that the symbol had filled. With `IF_SAME`, such a key
+    /// fills nothing.
+    #[inline(always)]
+    fn intern_key<const IF_SAME: bool>(
+        &self,
+        key: &[u8],
+        hash: u64,
+        equal: impl Fn(RawRecord<'_>) -> bool,
+        fill: impl FnOnce(*mut u8, usize),
+    ) -> Result<(SymbolId, bool), TableFull> {
         let key = &key[..key.len().min(self.info.size as usize)];
         if let Some(id) = self.find(hash, &equal) {
-            self.fill_known(id, key);
-            return Ok(id);
+            return Ok((id, self.fill_known::<IF_SAME>(id, key)));
         }
         let mut versions = self.adding.versions.lock();
         // Another thread may have added it meanwhile: entries change only under the lock
         let probe = self.probe(hash, equal);
         if let Some(id) = probe.id {
-            self.fill_locked(&mut versions, id, key);
-            return Ok(id);
+            return Ok((id, self.fill_locked::<IF_SAME>(&mut versions, id, key)));
         }
         let id = self.size.load(Ordering::Relaxed);
         let entry = probe.entry.filter(|_| id < self.capacity).ok_or(TableFull(self.info.name))?;
@@ -404,51 +423,53 @@ impl SymbolStore {
         entry.hash.store(hash, Ordering::Relaxed);
         entry.id.store(id, Ordering::Release);
         self.end_change(&mut versions);
-        Ok(SymbolId(id))
+        Ok((SymbolId(id), false))
     }
 
-    /// A key of a symbol that is there: fills the fields it doesn't have, and logs other values for those it has
+    /// A key of a symbol that is there: fills the fields it doesn't have, and logs other values for those it has.
+    /// Whether it has other values.
     #[inline(always)]
-    fn fill_known(&self, id: SymbolId, key: &[u8]) {
+    fn fill_known<const IF_SAME: bool>(&self, id: SymbolId, key: &[u8]) -> bool {
         if key.len() <= self.identity_size as usize {
-            return; // its identity, which is the same: a table of names pays this compare only
+            return false; // its identity, which is the same: a table of names pays this compare only
         }
         if key.len() <= self.min_filled.load(Ordering::Relaxed) as usize {
             // Every symbol had these fields at its add: its first version has them, as the later ones. The lookup
             // just read it.
             // SAFETY: the caller found its ID, with acquire
             let slot = unsafe { self.slot(id.0) };
-            self.check_values(id, key, slot.bytes(), key.len());
+            self.check_values(id, key, slot.bytes(), key.len())
         } else {
-            self.fill_or_check(id, key);
+            self.fill_or_check::<IF_SAME>(id, key)
         }
     }
 
     /// The same, in a table whose symbols were added at several levels
     #[inline(never)]
-    fn fill_or_check(&self, id: SymbolId, key: &[u8]) {
+    fn fill_or_check<const IF_SAME: bool>(&self, id: SymbolId, key: &[u8]) -> bool {
         let filled = self.filled[id.0 as usize].load(Ordering::Acquire) as usize;
         if key.len() > filled {
             let mut versions = self.adding.versions.lock();
-            self.fill_locked(&mut versions, id, key);
+            self.fill_locked::<IF_SAME>(&mut versions, id, key)
         } else {
             // SAFETY: the caller found its ID, with acquire; its version has the fields up to filled (acquire)
             let version = unsafe { self.version(id.0) };
-            self.check_values(id, key, version.bytes(), key.len());
+            self.check_values(id, key, version.bytes(), key.len())
         }
     }
 
     /// Fills the fields of a symbol from what it has to the end of `key`, in a new version, and logs other values of
-    /// the key for the fields it has. Under the mutex, whose content is `versions`.
+    /// the key for the fields it has: whether it has some. With `IF_SAME`, a key with other values fills nothing. Under
+    /// the mutex, whose content is `versions`.
     #[cold]
-    fn fill_locked(&self, versions: &mut Versions, id: SymbolId, key: &[u8]) {
+    fn fill_locked<const IF_SAME: bool>(&self, versions: &mut Versions, id: SymbolId, key: &[u8]) -> bool {
         let index = id.0 as usize;
         let filled = self.filled[index].load(Ordering::Relaxed) as usize; // written under the mutex only
         // SAFETY: the caller found its ID, with acquire; its versions change under the mutex only
         let current = unsafe { self.version(id.0) };
-        self.check_values(id, key, current.bytes(), filled.min(key.len()));
-        if key.len() <= filled {
-            return;
+        let differs = self.check_values(id, key, current.bytes(), filled.min(key.len()));
+        if key.len() <= filled || (IF_SAME && differs) {
+            return differs;
         }
         self.begin_change(versions, id.0);
         let to = versions.allocate(self.slot_size / 8).as_ptr().cast::<u8>();
@@ -464,6 +485,7 @@ impl SymbolStore {
         self.versions[index].store(to, Ordering::Release);
         self.filled[index].store(key.len() as u32, Ordering::Release);
         self.end_change(versions);
+        differs
     }
 
     /// The bytes of the fields from `begin` to `end` of the struct, without the descriptors of the arrays: theirs are
@@ -476,13 +498,16 @@ impl SymbolStore {
         [begin..dims.clamp(begin, end), dims_end.clamp(begin, end)..end]
     }
 
-    /// Logs, once per symbol and level, a key whose fields from the identity to `end` differ from the symbol's
+    /// Logs, once per symbol and level, a key whose fields from the identity to `end` differ from the symbol's:
+    /// whether they do
     #[inline(always)]
-    fn check_values(&self, id: SymbolId, key: &[u8], symbol: &[u8], end: usize) {
+    fn check_values(&self, id: SymbolId, key: &[u8], symbol: &[u8], end: usize) -> bool {
         let fields = self.fields(self.identity_size as usize, end);
-        if !fields.iter().all(|range| same(&key[range.clone()], &symbol[range.clone()])) {
+        let differs = !fields.iter().all(|range| same(&key[range.clone()], &symbol[range.clone()]));
+        if differs {
             self.warn_values(id, key, symbol, fields);
         }
+        differs
     }
 
     #[cold]
@@ -558,6 +583,29 @@ impl SymbolStore {
         record: &[u8],
         key: &mut Vec<u64>,
     ) -> Result<SymbolId, TableFull> {
+        self.received::<false>(from_size, filled, record, key).map(|(id, _)| id)
+    }
+
+    /// The same, but a record with other values for fields that its symbol filled fills nothing: each field of a
+    /// symbol is filled once. As `internRecordIfSame` of the C++ nodenative, for the SymbolSubscriber node.
+    pub fn intern_received_if_same(
+        &self,
+        from_size: u32,
+        filled: u32,
+        record: &[u8],
+        key: &mut Vec<u64>,
+    ) -> Result<Interned, TableFull> {
+        let (id, differs) = self.received::<true>(from_size, filled, record, key)?;
+        Ok(Interned { id, differs })
+    }
+
+    fn received<const IF_SAME: bool>(
+        &self,
+        from_size: u32,
+        filled: u32,
+        record: &[u8],
+        key: &mut Vec<u64>,
+    ) -> Result<(SymbolId, bool), TableFull> {
         let info = self.info;
         let size = info.size as usize;
         key.clear();
@@ -571,7 +619,7 @@ impl SymbolStore {
         let filled = (filled as usize).max(self.identity_size as usize).min(copied);
         // The arrays come with the struct of the type that declares them, or of one derived from it
         let arrays = info.has_descriptors(from_size);
-        self.intern(
+        self.intern_key::<IF_SAME>(
             &key[..filled],
             hash,
             |raw| self.key.equal(raw.bytes(), key),

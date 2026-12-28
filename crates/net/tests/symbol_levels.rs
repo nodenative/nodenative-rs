@@ -479,3 +479,53 @@ fn levels_of_the_hello_or_types_of_the_frames() {
         "once, at the Hello"
     );
 }
+
+/// The SymbolPublisher of a process sends its table over TCP, and a SymbolSubscriber of another adds its symbols to its
+/// own table: messages of a symbol type, whose levels fill as they come, arrays included
+#[test]
+fn into_a_symbol_subscriber() {
+    let _serial = serial();
+    let table = "symbols: [{ type: lv.Option, capacity: 16, maxDims: [4] }]";
+    let mut publisher = engine(&format!(
+        "{table}
+nodes:
+  - {{ type: SymbolPublisher, name: changes, thread: symbols, params: {{ symbols: lv.Option, message: Options }} }}
+  - {{ type: TcpPublisher, name: out, thread: out, params: {{ listen: '127.0.0.1:0', messages: [Options] }} }}
+"
+    ));
+    let port = publisher.with_node("out", |node: &TcpPublisher| node.port()).unwrap();
+    let mut subscriber = engine(&format!(
+        "{table}
+nodes:
+  - {{ type: TcpSubscriber, name: in, thread: net, params: {{ connect: '127.0.0.1:{port}', reconnect: 10ms, \
+         messages: {{ Options: {{ type: lv.Option, capacities: [4] }} }} }} }}
+  - {{ type: SymbolSubscriber, name: options, params: {{ symbols: lv.Option, message: Options }} }}
+"
+    ));
+    wait_for("the connection", || {
+        subscriber.with_node("in", |node: &TcpSubscriber| node.connected()).unwrap()
+            && publisher.with_node("out", |node: &TcpPublisher| node.clients()).unwrap() == 1
+    });
+    // A stock with its listings and a name, then the option's level of the stock
+    let aapl = add_stock(&publisher);
+    publisher.symbol_table::<MainSymbol>().unwrap().get_index(&name("VOD")).unwrap();
+    let node = subscriber.symbol_subscriber("options").unwrap();
+    wait_for("the stock and the name", || node.received() == 2);
+    let options = publisher.symbol_table::<Flex<OptionSym>>().unwrap();
+    let option = OptionSym { h: options.at(aapl).h, strike: 150 };
+    assert_eq!(options.get_index(&option), Ok(aapl));
+    wait_for("the option's level", || node.received() == 3);
+    assert_eq!((node.dropped(), node.refused()), (0, 0));
+    let ours = subscriber.symbol_table::<Flex<OptionSym>>().unwrap();
+    let aapl =
+        ours.find(&OptionSym { h: StockSym { h: name("AAPL"), ..bytemuck::Zeroable::zeroed() }, strike: 0 });
+    let aapl = aapl.unwrap();
+    let stock = &ours.at(aapl).h;
+    assert_eq!((stock.currency, stock.lot_size, ours.at(aapl).strike), (840, 100, 150));
+    let stocks = subscriber.symbol_table::<Flex<StockSym>>().unwrap();
+    assert_eq!(venues(&stocks, aapl), [7, 8]);
+    let vod =
+        ours.find(&OptionSym { h: StockSym { h: name("VOD"), ..bytemuck::Zeroable::zeroed() }, strike: 0 });
+    let filled = |id| ours.store().filled(id).unwrap() as usize;
+    assert_eq!((filled(aapl), filled(vod.unwrap())), (size_of::<OptionSym>(), size_of::<MainSymbol>()));
+}

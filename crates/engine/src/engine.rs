@@ -22,6 +22,7 @@ use crate::local::{Local, Shared};
 use crate::lvc::{LvcNode, LvcReader};
 use crate::node::{NodeInfo, Phase, node_error};
 use crate::registry::Registry;
+use crate::symbol_subscriber::SymbolSubscriberNode;
 use crate::tables;
 use crate::thread::{Idle, Look, Readiness, Sleeper, Sleeps, Wait, Worker, events};
 use crate::wiring::wire;
@@ -73,6 +74,7 @@ pub struct Engine {
     nodes: Vec<NodeEntry>,
     pub(crate) disruptors: Vec<DisruptorNode>,
     pub(crate) lvcs: Vec<LvcNode>,
+    pub(crate) symbol_subscribers: Vec<SymbolSubscriberNode>,
 }
 
 impl Engine {
@@ -93,6 +95,7 @@ impl Engine {
             nodes: Vec::new(),
             disruptors: Vec::new(),
             lvcs: Vec::new(),
+            symbol_subscribers: Vec::new(),
         }
     }
 
@@ -375,6 +378,12 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn add_symbol_subscriber(&mut self, info: NodeInfo) -> Result<(), EngineError> {
+        self.check_not_started(|| format!("symbol subscriber {}", info.name))?;
+        self.symbol_subscribers.push(SymbolSubscriberNode::new(Arc::new(info), &self.shared)?);
+        Ok(())
+    }
+
     /// Tells each node about the message names it didn't hear of, in the order the names were announced. Nodes may
     /// announce more names meanwhile.
     fn announce(&mut self) -> Result<(), EngineError> {
@@ -393,16 +402,17 @@ impl Engine {
         Ok(())
     }
 
-    /// The names of the nodes, in the order of the config, without the disruptors and the LVCs
+    /// The names of the nodes, in the order of the config, without the disruptors, the LVCs and the symbol subscribers
     pub fn node_names(&self) -> impl Iterator<Item = &str> {
         self.nodes.iter().map(|entry| entry.info.name.as_str())
     }
 
-    /// Of a node, a disruptor or an LVC
+    /// Of a node, a disruptor, an LVC or a symbol subscriber
     pub fn node_info(&self, name: &str) -> Option<&Arc<NodeInfo>> {
         let nodes = self.nodes.iter().map(|entry| &entry.info);
         let nodes = nodes.chain(self.disruptors.iter().map(|disruptor| &disruptor.info));
-        nodes.chain(self.lvcs.iter().map(|lvc| &lvc.info)).find(|info| info.name == name)
+        let nodes = nodes.chain(self.lvcs.iter().map(|lvc| &lvc.info));
+        nodes.chain(self.symbol_subscribers.iter().map(|node| &node.info)).find(|info| info.name == name)
     }
 
     /// A node of this thread by name, if it has type `N`
@@ -443,6 +453,15 @@ impl Engine {
 
     pub fn lvc(&self, name: &str) -> Option<&LvcNode> {
         self.lvcs.iter().find(|lvc| lvc.name() == name)
+    }
+
+    /// The symbol subscribers of the config
+    pub fn symbol_subscribers(&self) -> &[SymbolSubscriberNode] {
+        &self.symbol_subscribers
+    }
+
+    pub fn symbol_subscriber(&self, name: &str) -> Option<&SymbolSubscriberNode> {
+        self.symbol_subscribers.iter().find(|node| node.name() == name)
     }
 
     /// A reader of a message name in the `LVC` that keeps it, for code outside the nodes: e.g. a thread of the

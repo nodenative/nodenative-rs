@@ -164,6 +164,20 @@ int main() {
     }
     return since(start, Symbols);
   });
+  // As a SymbolSubscriber adds a message: the symbol is there, with the same values
+  std::vector<uint64_t> internKey((sizeof(BenchOption) + 7) / 8);
+  measure("intern_received_if_same of a known symbol, all its fields", 201, [&] {
+    const auto start = Clock::now();
+    for (const BenchOption &record : optionKeys) {
+      keep(record);
+      bool differs = false;
+      SymbolId id = full.store().internRecordIfSame(&record, sizeof(BenchOption), sizeof(BenchOption),
+                                                    internKey.data(), differs);
+      keep(id);
+      keep(differs);
+    }
+    return since(start, Symbols);
+  });
   measure("get_index that fills the levels a parent added", 51, [&] {
     auto fresh = store(symInfo<BenchOption>());
     SymbolTable<MainSymbol> names(*fresh);

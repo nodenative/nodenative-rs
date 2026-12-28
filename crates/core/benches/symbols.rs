@@ -124,6 +124,14 @@ fn main() {
             black_box(full.get_index(key).unwrap());
         })
     });
+    // As a SymbolSubscriber adds a message: the symbol is there, with the same values
+    let (size, mut key) = (BenchOption::INFO.size, Vec::new());
+    measure("intern_received_if_same of a known symbol, all its fields", 201, || {
+        each(&option_keys, |option| {
+            let record = bytemuck::bytes_of(option);
+            black_box(full.store().intern_received_if_same(size, size, record, &mut key).unwrap());
+        })
+    });
     measure("get_index that fills the levels a parent added", 51, || {
         let (options, names) = options();
         for symbol in &known {

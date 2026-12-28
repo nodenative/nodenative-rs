@@ -14,7 +14,7 @@ use crate::error::EngineError;
 use crate::latency::ConfigDuration;
 use crate::node::NodeInfo;
 use crate::thread::Wait;
-use crate::{disruptor, latency, lvc};
+use crate::{disruptor, latency, lvc, symbol_subscriber};
 
 /// The keys of the config. The sections are read from the `Value`, which knows where they are.
 #[derive(Deserialize)]
@@ -202,7 +202,8 @@ pub(crate) fn add_node(engine: &mut Engine, value: &Value) -> Result<bool, Engin
     let entry: NodeEntry = value.to()?;
     let disruptor = disruptor::is_disruptor(&entry.type_name);
     let lvc = entry.type_name == lvc::TYPE;
-    if !disruptor && !lvc && engine.registry().factory(&entry.type_name).is_none() {
+    let symbols = entry.type_name == symbol_subscriber::TYPE;
+    if !disruptor && !lvc && !symbols && engine.registry().factory(&entry.type_name).is_none() {
         let error = EngineError::UnknownType { kind: "node", name: entry.type_name };
         return Err(at(value.get("type"), error)); // also for a node that is not enabled
     }
@@ -232,6 +233,7 @@ pub(crate) fn add_node(engine: &mut Engine, value: &Value) -> Result<bool, Engin
     let added = match () {
         _ if disruptor => engine.add_disruptor(info),
         _ if lvc => engine.add_lvc(info),
+        _ if symbols => engine.add_symbol_subscriber(info),
         _ => engine.add_node_info(info),
     };
     added.map_err(|e| at(Some(value), e))?;

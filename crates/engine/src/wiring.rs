@@ -1,5 +1,5 @@
-//! Which threads publish and subscribe each message name, the rings between them, and the LVCs that keep them. See
-//! `doc/threads.md` and `doc/lvc.md`.
+//! Which threads publish and subscribe each message name, the rings between them, the LVCs that keep them and the
+//! symbol subscribers that add their symbols. See `doc/threads.md`, `doc/lvc.md` and `doc/symbols.md`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -65,7 +65,10 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
     check_symbols(engine, &graphs)?;
     for graph in &graphs {
         info!("message {}", describe(engine, graph));
-        if graph.subscribers.is_empty() && !engine.lvcs.iter().any(|lvc| lvc.keeps(&graph.name)) {
+        if graph.subscribers.is_empty()
+            && !engine.lvcs.iter().any(|lvc| lvc.keeps(&graph.name))
+            && !engine.symbol_subscribers.iter().any(|node| node.message() == graph.name)
+        {
             warn!("message {} has no subscriber", graph.name);
         }
     }
@@ -73,7 +76,8 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
         connect(engine, at, &graphs)?;
     }
     feed_rings(engine, &graphs)?;
-    keep(engine, &graphs)
+    keep(engine, &graphs)?;
+    add_symbols(engine, &graphs)
 }
 
 fn graphs(engine: &mut Engine) -> Result<Vec<Graph>, EngineError> {
@@ -542,6 +546,26 @@ fn keep(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
             }
         }
         info!("{}", engine.lvcs[at]);
+    }
+    Ok(())
+}
+
+/// Gives each thread that publishes the message of a symbol subscriber what adds them to its table
+fn add_symbols(engine: &mut Engine, graphs: &[Graph]) -> Result<(), EngineError> {
+    for at in 0..engine.symbol_subscribers.len() {
+        let node = &mut engine.symbol_subscribers[at];
+        let name = node.name().to_string();
+        let error = |reason: String| EngineError::SymbolSubscriber { node: name.clone(), reason };
+        let Some(graph) = graphs.iter().find(|graph| graph.name == node.message()) else {
+            return Err(error(format!("message {} has no publisher", node.message())));
+        };
+        let fillers = node.fillers(graph.info, graph.publishers.len()).map_err(error)?;
+        for (&thread, filler) in graph.publishers.keys().zip(fillers) {
+            let (name, message) = (name.clone(), graph.name.clone());
+            engine.call(thread, move |local| local.add_symbol_subscriber(&name, &message, filler))??;
+        }
+        let publishers: Vec<&str> = graph.publishers.values().flatten().map(String::as_str).collect();
+        info!("{}, on the threads of {}", engine.symbol_subscribers[at], publishers.join(", "));
     }
     Ok(())
 }

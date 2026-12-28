@@ -26,6 +26,7 @@ use crate::lvc::{LvcReader, RawLvcReader, ReaderSlot};
 use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
+use crate::symbol_subscriber::Filler;
 use crate::thread::{Look, Readers, Readiness, Sleeper};
 
 /// What all threads of an engine see
@@ -579,6 +580,20 @@ impl Local {
                 writer.write(cell, &buffer[..size]);
             }
         })?;
+        Ok(())
+    }
+
+    /// Adds the messages of a name that this thread publishes to the table of a symbol subscriber
+    pub(crate) fn add_symbol_subscriber(
+        &mut self,
+        node: &str,
+        name: &str,
+        filler: Filler,
+    ) -> Result<(), EngineError> {
+        let filler = RefCell::new(filler);
+        // Not what a relay publishes: the thread that published it first added it
+        self.messages[name]
+            .subscribe_forward(Some(node), move |_, record| filler.borrow_mut().add(record.bytes()))?;
         Ok(())
     }
 
