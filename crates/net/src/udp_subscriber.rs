@@ -545,7 +545,7 @@ impl UdpSubscriber {
                         let mut from = *address;
                         from.set_port(source.recovery_port);
                         let socket = tcp_connect(from, None) // the system's buffers, as C++
-                            .and_then(|socket| self.watcher.watch(socket, Interest::Write)) // until it connects
+                            .and_then(|(socket, _)| self.watcher.watch(socket, Interest::Write)) // until it connects
                             .map_err(|e| format!("recovery from {from}: {e}"))?;
                         Ok((Tcp { socket, connecting: true }, format!("from {from}")))
                     })

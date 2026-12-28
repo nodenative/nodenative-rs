@@ -376,13 +376,12 @@ impl TcpSubscriber {
 
     fn connect(&self, state: &mut State) {
         let socket = match tcp_connect(self.address, self.receive_buffer) {
-            Ok(socket) => socket,
+            Ok((socket, size)) => {
+                self.receive_buffer_size.set(size);
+                socket
+            }
             Err(e) => return self.disconnect(state, &e.to_string()),
         };
-        match socket.recv_buffer_size() {
-            Ok(size) => self.receive_buffer_size.set(size),
-            Err(e) => return self.disconnect(state, &format!("SO_RCVBUF: {e}")),
-        }
         // A socket that connected can write
         let socket = match self.watcher.watch(socket, Interest::Write) {
             Ok(socket) => socket,

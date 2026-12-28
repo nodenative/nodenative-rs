@@ -181,18 +181,21 @@ pub(crate) fn tcp_listen(address: SocketAddr, send_buffer: Option<usize>) -> io:
 }
 
 /// A TCP connection to `address`, which starts without waiting: [`connected`] says when it is made. `receive_buffer`
-/// (SO_RCVBUF) is set before `connect()`: the window scale that the connection agrees on depends on it.
-pub(crate) fn tcp_connect(address: SocketAddr, receive_buffer: Option<usize>) -> io::Result<Socket> {
+/// (SO_RCVBUF) is set before `connect()`: the window scale that the connection agrees on depends on it. With the size
+/// of the receive buffer that the system gave, read before `connect()`: macOS rounds it as TCP connects, which may be
+/// done at once on loopback.
+pub(crate) fn tcp_connect(address: SocketAddr, receive_buffer: Option<usize>) -> io::Result<(Socket, usize)> {
     let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
     socket.set_nonblocking(true)?;
     socket.set_tcp_nodelay(true)?;
     if let Some(size) = receive_buffer {
         socket.set_recv_buffer_size(size).map_err(at("SO_RCVBUF"))?;
     }
+    let size = socket.recv_buffer_size().map_err(at("SO_RCVBUF"))?;
     match socket.connect(&address.into()) {
-        Ok(()) => Ok(socket),
+        Ok(()) => Ok((socket, size)),
         Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(error::IN_PROGRESS) => {
-            Ok(socket)
+            Ok((socket, size))
         }
         Err(e) => Err(e),
     }
@@ -296,8 +299,7 @@ mod tests {
     #[test]
     fn a_connection_gets_its_receive_buffer() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let socket = tcp_connect(listener.local_addr().unwrap(), Some(ASKED)).unwrap();
-        let size = socket.recv_buffer_size().unwrap();
+        let (_socket, size) = tcp_connect(listener.local_addr().unwrap(), Some(ASKED)).unwrap();
         assert!(about(size, ASKED), "{size} bytes");
     }
 }
