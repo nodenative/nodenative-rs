@@ -5,7 +5,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Error, Fields, Ident, ItemStruct, LitInt, LitStr, Result, Token, Type, parenthesized, parse_quote,
+    Error, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Result, Token, Type, parenthesized, parse_quote,
 };
 
 const MAX_ARRAYS: usize = 8;
@@ -104,16 +104,52 @@ pub fn plain_data(item: &ItemStruct) -> TokenStream {
 /// The kinds of values that a field attribute gives
 const FIELD_ATTRIBUTES: [&str; 3] = ["text", "timestamp", "duration"];
 
-/// Takes `#[text]`, `#[timestamp]` and `#[duration]` off the fields, and gives the type of the struct as a field: an
-/// associated constant `__FIELDS` with those that have a text form (all but those whose name starts with `_`), and
-/// `TextForm`.
-pub fn text_form(item: &mut ItemStruct) -> Result<TokenStream> {
+/// Takes `#[default(...)]` off a field: its expression
+fn take_default(field: &mut syn::Field) -> Result<Option<Expr>> {
+    let mut default = None;
+    let mut error = None;
+    field.attrs.retain(|attr| {
+        if !attr.path().is_ident("default") {
+            return true;
+        }
+        if default.is_some() {
+            error = Some(Error::new_spanned(attr, "one #[default(...)] for a field"));
+        } else {
+            match attr.parse_args::<Expr>() {
+                Ok(value) => default = Some(value),
+                Err(_) => {
+                    error = Some(Error::new_spanned(attr, "give the default of the field: #[default(1)]"))
+                }
+            }
+        }
+        false
+    });
+    error.map_or(Ok(default), Err)
+}
+
+/// Takes `#[text]`, `#[timestamp]`, `#[duration]` and `#[default(...)]` off the fields, and gives the type of the
+/// struct as a field: an associated constant `__FIELDS` with those that have a text form (all but those whose name
+/// starts with `_`), and `TextForm`. With the constant `DEFAULT`, the struct with the defaults of its fields, which
+/// only a symbol (`defaults: false`) can't set.
+pub fn text_form(item: &mut ItemStruct, defaults: bool) -> Result<TokenStream> {
     let ty = item.ident.clone();
+    let vis = item.vis.clone();
     let Fields::Named(fields) = &mut item.fields else {
         return Err(Error::new_spanned(&*item, "a record has named fields"));
     };
     let mut list = Vec::new();
+    let mut set = Vec::new();
     for field in &mut fields.named {
+        let ident = field.ident.clone().expect("named fields");
+        if let Some(value) = take_default(field)? {
+            if !defaults {
+                return Err(Error::new_spanned(
+                    value,
+                    "the fields of a symbol have no default: those that its table hasn't filled are 0",
+                ));
+            }
+            set.push(quote_spanned!(value.span()=> __default.#ident = #value;));
+        }
         let mut kind = None;
         let mut error = None;
         field.attrs.retain(|attr| {
@@ -131,7 +167,6 @@ pub fn text_form(item: &mut ItemStruct) -> Result<TokenStream> {
         if let Some(error) = error {
             return Err(error);
         }
-        let ident = field.ident.as_ref().expect("named fields");
         let name = ident.unraw().to_string();
         if name.starts_with('_') {
             if let Some(kind) = kind {
@@ -149,11 +184,39 @@ pub fn text_form(item: &mut ItemStruct) -> Result<TokenStream> {
         list.push(value);
     }
     let name = ty.to_string();
+    let zeroes = quote! {
+        ::nodenative::__private::from_bytes(
+            ::nodenative::__private::defaults::<{ ::core::mem::size_of::<Self>() }>(Self::__FIELD_LIST),
+        )
+    };
+    let default = if set.is_empty() {
+        zeroes
+    } else {
+        // A name that the expressions of the defaults don't use
+        quote! {{
+            let mut __default: Self = #zeroes;
+            #(#set)*
+            __default
+        }}
+    };
+    let doc = format!(
+        "`{ty}` with the defaults of its fields: those of `#[default(...)]`, `SymbolId::UNDEFINED` in a `SymbolIdOf`, \
+         else 0. A message converted from an older version gets them in the fields that the older version doesn't \
+         have. `{ty} {{ ..., ..{ty}::DEFAULT }}` gives them to the fields it doesn't set."
+    );
     Ok(quote! {
         #[allow(dead_code)]
         impl #ty {
-            const __FIELDS: &'static ::nodenative::Fields =
-                &::nodenative::Fields { name: #name, fields: &[#(#list),*] };
+            const __FIELD_LIST: &'static [::nodenative::Field] = &[#(#list),*];
+            #[doc = #doc]
+            #vis const DEFAULT: Self = #default;
+            const __DEFAULT_BYTES: [u8; ::core::mem::size_of::<Self>()] =
+                ::nodenative::__private::to_bytes(Self::DEFAULT);
+            const __FIELDS: &'static ::nodenative::Fields = &::nodenative::Fields {
+                name: #name,
+                fields: Self::__FIELD_LIST,
+                defaults: ::nodenative::__private::nonzero(&Self::__DEFAULT_BYTES),
+            };
         }
         impl ::nodenative::TextForm for #ty {
             const FIELD: ::nodenative::Field = ::nodenative::Field::record::<Self>(Self::__FIELDS);
@@ -180,7 +243,7 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
         return Err(Error::new_spanned(&item.generics, "a record type has no generics"));
     }
     let parent = if kind == Kind::Symbol { take_parent(&mut item)? } else { None };
-    let text = text_form(&mut item)?;
+    let text = text_form(&mut item, kind == Kind::Message)?;
     for (option, what) in [(&args.own_identity, "own_identity"), (&args.inherit_arrays, "inherit_arrays")] {
         if let Some(option) = option
             && parent.is_none()
@@ -225,6 +288,9 @@ pub fn expand(kind: Kind, args: Args, mut item: ItemStruct) -> Result<TokenStrea
                 &[#(::nodenative::ArrayInfo::of::<#elems>(#array_names)),*],
             )
         };
+    }
+    if kind == Kind::Message {
+        info = quote!(#info.with_defaults(#ty::__FIELDS.defaults));
     }
     if args.upgrade.is_some() {
         // A safe call of the struct's own upgrade(), with the record or the Flex of its bytes: they are checked

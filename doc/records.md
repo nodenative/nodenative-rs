@@ -38,8 +38,10 @@ registry refuses two names with the same ID.
 
 ## Versions
 
-Several structs with the same name are versions of a type. A new version only adds fields at the end, and gives each
-one a meaning for 0, "not set", or a default that its `upgrade()` sets after a copy from an older version.
+Several structs with the same name are versions of a type. A new version only adds fields at the end. A record copied
+from an older version gets the defaults of the new fields: `#[default(...)]`, else 0, and `SymbolId::UNDEFINED` in a
+[`SymbolIdOf`](symbols.md#a-symbol-in-a-field-symbolidof). `upgrade()` is optional, for what a default can't say, such
+as a field computed from the older ones. It runs after the copy.
 
 ```rust
 # use nodenative::{Record, message};
@@ -51,29 +53,77 @@ struct OrderV2Msg {
     price: i64,
     qty: u32,
     _pad0: u32,
-    flags: u32, // new in version 2
+    #[default(1)]
+    flags: u32, // new in version 2: a converted version 1 order gets 1
     _pad1: u32,
+    notional: i64, // new in version 2
 }
 
 impl OrderV2Msg {
     fn upgrade(&mut self, from_version: u32) {
-        self.flags = 1; // the orders of version 1 were all of this kind
+        self.notional = self.price * i64::from(self.qty); // a version 1 order, converted
     }
 }
 assert!(OrderV2Msg::INFO.reads_as(OrderMsg::INFO));
 assert!(!OrderMsg::INFO.reads_as(OrderV2Msg::INFO));
 
-let mut out = [0_u64; 4];
-let order = OrderMsg { order_id: 7, price: 10, qty: 1, _pad0: 0 };
+let mut out = [0_u64; 5];
+let order = OrderMsg { order_id: 7, price: 10, qty: 2, _pad0: 0 };
 OrderV2Msg::INFO.convert_from(OrderMsg::INFO.size, 1, order.raw().bytes(), bytemuck::cast_slice_mut(&mut out));
-assert_eq!(out[3], 1, "flags");
+let converted: &OrderV2Msg = bytemuck::from_bytes(bytemuck::cast_slice(&out));
+assert_eq!((converted.order_id, converted.flags, converted.notional), (7, 1, 20));
+
+let order = OrderV2Msg { order_id: 8, ..OrderV2Msg::DEFAULT }; // the defaults in the other fields
+assert_eq!((order.qty, order.flags), (0, 1));
 ```
 
 - A newer record is read as it is: an older reader sees the beginning of it.
-- An older record is copied into the newer layout, with the new fields 0, then the `upgrade()` of the newer struct if
-  it has one (`RecordInfo::convert_from`, `RecordInfo::upgrade`). A message with arrays has
+- An older record is copied into the newer layout, the new fields with their defaults, then the `upgrade()` of the
+  newer struct if it has one (`RecordInfo::convert_from`, `RecordInfo::defaults`, `RecordInfo::upgrade`). The new
+  fields of the elements of an array too, with the defaults of the element's struct. A message with arrays has
   `fn upgrade(record: &mut Flex<Self>, from_version: u32)`: the arrays are in place, so it can set the new fields of
   their elements too.
+- Each struct of the macros has `T::DEFAULT`, with the defaults of its fields: a struct in a field has its own. A
+  default is a constant of the field's type. `#[derive(Default)]` doesn't read them: it gives 0, and `UNDEFINED` to a
+  `SymbolIdOf`. `impl Default` can return `Self::DEFAULT`.
+- A field whose name starts with `_` has no text form, and is 0 in `T::DEFAULT` without a `#[default(...)]`, also a
+  `SymbolIdOf`.
+- The defaults are those of the reader's version, as `upgrade()` is. Symbols are not converted this way: the fields
+  that a table hasn't filled yet stay 0 ([filling the levels](symbols.md#filling-the-levels)). The macros refuse a
+  default in a symbol:
+
+```rust,compile_fail
+# use nodenative::{MainSymbol, symbol};
+#[symbol("equity.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    #[default(100)] // the fields of a symbol have no default: those that its table hasn't filled are 0
+    lot: u64,
+}
+```
+
+A default has a value:
+
+```rust,compile_fail
+# use nodenative::message;
+#[message("trading.Order", version = 2)]
+struct OrderV2Msg {
+    order_id: u64,
+    #[default] // give the default of the field: #[default(1)]
+    flags: u64,
+}
+```
+
+### Different from the C++ version
+
+| | C++ | Rust |
+|---|---|---|
+| The default of a field | Its member initializer, `uint32_t flags = 1;` | `#[default(1)]` |
+| The struct with the defaults | `T{}`, kept in `RecordInfo::defaults` | `T::DEFAULT`, its bytes in `RecordInfo::defaults` |
+| Defaults that are all 0 | Copied from `T{}` | `RecordInfo::defaults` is `None`: the new fields are filled with 0, as before |
+| A `SymbolIdOf` field whose name starts with `_` | `UndefinedSymbol` | 0: the macros give the defaults of the fields with a text form |
+| A default in a symbol | Allowed, not used by its table | Refused by the macros |
 
 ## Flex
 

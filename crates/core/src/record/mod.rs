@@ -1,6 +1,7 @@
 //! Records: the data of messages and symbols. See `doc/records.md`.
 
 mod convert;
+pub(crate) mod defaults;
 mod fields;
 mod flex;
 mod info;

@@ -33,7 +33,7 @@ fn cpp(what: &str) -> Vec<u8> {
 }
 
 /// The wire doesn't send the fields
-const NO_FIELDS: Fields = Fields { name: "Element", fields: &[] };
+const NO_FIELDS: Fields = Fields { name: "Element", fields: &[], defaults: None };
 const ARRAYS: [ArrayInfo; 2] = [
     ArrayInfo { name: "levels", elem_size: 16, fields: &NO_FIELDS },
     ArrayInfo { name: "trades", elem_size: 16, fields: &NO_FIELDS },
@@ -54,6 +54,7 @@ fn book() -> RecordInfo {
         identity: None,
         key: None,
         upgrade: None,
+        defaults: None,
     }
 }
 

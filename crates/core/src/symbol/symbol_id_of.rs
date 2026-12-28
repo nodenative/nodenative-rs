@@ -37,8 +37,9 @@ use crate::record::RecordInfo;
 /// assert_eq!(request.risk_flow.id, SymbolId(2));
 /// ```
 ///
-/// [`SymbolId::UNDEFINED`] by default. A record made from bytes has their value, as its other fields: 0 in a field
-/// that an older version of a message doesn't have, or in a zeroed record. The symbol is in the table of `T`, or in
+/// [`SymbolId::UNDEFINED`] by default, also in a field that an older version of a message doesn't have, when the
+/// message is converted (`T::DEFAULT` of the record). A record made from bytes has their value, as its other fields: 0
+/// in a zeroed record. The symbol is in the table of `T`, or in
 /// the only table of a type derived from `T`. The text forms write the text of the symbol when they have the
 /// [`SymbolTables`] of an engine, else its ID. An ID is one of its process.
 #[repr(transparent)]
