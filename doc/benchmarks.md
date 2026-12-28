@@ -843,6 +843,32 @@ place) and [2026-12-28-i9-9980HK-table-stores.tsv](../bench/results/2026-12-28-i
 place and the copies). The copies were faster in each of the 7 turns, by 0.3 to 14.8 ns for the rows and 1.2 to 6.9 ns
 for the scan.
 
+### Paths
+
+Records into a table through paths ([tables](tables.md#paths)): the case `paths`, Rust only, appends 1000 records per
+call. Each has an ID, a `SymbolIdOf` of 4 venues and two legs. Its columns: the ID, the name of the venue, then three
+paths: `venue.lot` through the symbol, `legs[1].qty` to an element, `legs[].qty` to all of them, a JSON array. The
+cases `schema` and `batch` before (`8512855`) and after, whose `append()` now chooses between a column of the record
+and a path for each column. ns per row:
+
+| Case | C++ | Before | After |
+|---|---:|---:|---:|
+| schema: `append()` of one record | 239.1 | 250.4 | 253.9 |
+| batch: `append()` of 1000 records | 134.4 | 150.5 | 144.2 |
+| rows: `rows::<T>()`, each row into a record | 93.7 | 108.2 | 119.1 |
+| paths: 1000 records, 2 columns and 3 paths | | | 284.3 |
+
+`bench/table.sh 7`, nodenative `0886f25`, both Rust builds aligned to 64 bytes, 2026-12-28 18:14, load 1.9 to 7.4:
+indicative. In turn 2 the build after took twice as long in every case. Raw results:
+[2026-12-28-i9-9980HK-table-paths.tsv](../bench/results/2026-12-28-i9-9980HK-table-paths.tsv).
+
+- The turns of `schema` and `batch` overlap: from 230 to 270 ns after and 229 to 279 before, from 123 to 160 after and
+  128 to 162 before, without turn 2.
+- `rows` is 8 ns slower in the median of the turns, with the same code: the loop of `rows::<BenchRow>` has the same
+  instructions in both builds, one store before it aside. The turns spread from 102 to 122 ns after, 102 to 117
+  before.
+- A path walks its steps for each record. A path with `[]` writes its JSON text with `write!`.
+
 ## Latency
 
 The cost of measuring a latency on the hot path, in ns: a read of the clock, and a record into the histogram of a

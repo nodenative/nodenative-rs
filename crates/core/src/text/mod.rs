@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::fmt::{self, Write};
 
 use crate::record::{Dim, Field, FieldType, Fields, Record, RecordInfo};
-use crate::symbol::{MainSymbol, SymbolId, SymbolTables};
+use crate::symbol::{MainSymbol, SymbolId, SymbolStore, SymbolTables};
 use json::{Number, Value};
 pub use time::{format_duration, format_timestamp, parse_duration, parse_timestamp};
 
@@ -367,11 +367,34 @@ fn write_symbol_id_of(out: &mut String, symbol_type: fn() -> &'static RecordInfo
         });
         return;
     }
-    match form.tables.and_then(|tables| tables.find(symbol_type())) {
-        Some(store) if id < store.len() => write_words(out, &store.text(SymbolId(id)), form.style, true),
+    write_symbol(out, id, form.tables.and_then(|tables| tables.find(symbol_type())).as_deref(), form.style);
+}
+
+/// The text of a symbol of `store`, else its ID
+fn write_symbol(out: &mut String, id: u64, store: Option<&SymbolStore>, style: Style) {
+    match store {
+        Some(store) if id < store.len() => write_words(out, &store.text(SymbolId(id)), style, true),
         _ => {
             let _ = write!(out, "{id}");
         }
+    }
+}
+
+/// The JSON of a value that is not a struct, at `at` in `record`, as [`to_json`] writes it: a
+/// [`SymbolIdOf`](crate::SymbolIdOf) is the text of its symbol in `names`, else its ID; null for none
+pub(crate) fn write_json_value(
+    out: &mut String,
+    field: &Field,
+    record: &[u8],
+    at: usize,
+    names: Option<&SymbolStore>,
+) {
+    match field.ty {
+        FieldType::SymbolIdOf(_) => match load_uint(record, at, 8) {
+            id if id == SymbolId::UNDEFINED.0 => out.push_str("null"),
+            id => write_symbol(out, id, names, Style::Json),
+        },
+        _ => write_scalar(out, field, record, at, Form { style: Style::Json, tables: None }),
     }
 }
 

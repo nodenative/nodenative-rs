@@ -12,6 +12,7 @@ mod builder;
 mod columns;
 mod csv;
 mod json;
+mod path;
 mod rows;
 mod schema;
 
@@ -21,6 +22,7 @@ pub use builder::{RowBuilder, TableBuilder};
 pub use columns::{Kept, TextCells};
 pub use csv::{check_delimiter, parse_csv};
 pub use json::parse_json_rows;
+pub use path::{FieldPath, PathError};
 pub use rows::{RowReader, add_symbols};
 pub use schema::{RecordSchema, SchemaColumn, SchemaRow};
 
@@ -144,9 +146,9 @@ pub enum TableError {
     /// `first` is `, in row 2` when the symbol comes from an earlier row
     #[error("table {table}, row {row}: symbol {symbol} is there already{first}")]
     SymbolTwice { table: String, row: usize, symbol: String, first: String },
-    /// A field of a [`RecordSchema`] that the records don't have. `what`: `message Order`.
-    #[error("columns: {what} has no field {field}")]
-    NoField { what: String, field: String },
+    /// A field or a path of a [`RecordSchema`] that the records don't have ([`FieldPath`]). `what`: `message Order`.
+    #[error("columns: {what}: {reason}")]
+    NoPath { what: String, reason: PathError },
     #[error("columns: {field}: an empty column")]
     EmptyColumn { field: String },
     #[error("columns: the field {field} is named twice")]

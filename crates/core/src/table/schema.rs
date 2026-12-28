@@ -1,23 +1,24 @@
 //! Records into a table: the columns that the records of a type give to the tables of other formats
 
-use std::sync::Arc;
-
+use super::path::FieldPath;
 use super::rows::{RecordColumn, record_columns};
 use super::{Cell, ColumnType, Table, TableError, float_text};
 use crate::record::{Field, FieldType, RecordInfo};
-use crate::symbol::{SymbolId, SymbolStore, SymbolTables};
+use crate::symbol::{SymbolId, SymbolTables};
 use crate::text::{
     format_duration, format_float, format_timestamp, load_float, load_int, load_uint, text_at,
+    write_json_value,
 };
 
 /// The columns of a table that the records of a type fill, as C++ `RecordSchema`: the column of the name of their
 /// symbol, if there is one, then a column for each value of the record as in a CSV (`price`, `inner.x`, `levels.2`,
-/// without the arrays of a vector record), renamed by the map `columns: {field: column}` of a config. The nodes that
-/// write records into the tables of other formats take their columns from it.
+/// without the arrays of a vector record), renamed by the map `columns: {field: column}` of a config, then a column
+/// for each path that the map adds: `{flow.max_qty: max_qty}`, through the arrays of the record and the symbols that
+/// it names ([`FieldPath`]). The nodes that write records into the tables of other formats take their columns from it.
 ///
 /// In a [`Table`] ([`table`](Self::table), [`append`](Self::append)), a column has the type of its values
 /// ([`type_of`](Self::type_of)), unless [`set_type`](Self::set_type) changes it. A [`SymbolIdOf`](crate::SymbolIdOf) is
-/// the name of its symbol.
+/// the name of its symbol. A path with `[]` is a JSON array, in a `string` column: `[20,30]`.
 ///
 /// ```
 /// # extern crate nodenative_core as nodenative;
@@ -49,14 +50,12 @@ pub struct RecordSchema {
 #[derive(Clone, Debug)]
 pub struct SchemaColumn {
     name: String,
-    /// Its field in the config, for the errors: `price`, `inner.x`
+    /// Its field or its path in the config, for the errors: `price`, `inner.x`, `flow.max_qty`
     source: String,
     column_type: ColumnType,
-    field: &'static Field,
-    /// Of the value in the record
-    at: usize,
-    /// The symbols of a [`SymbolIdOf`](crate::SymbolIdOf)
-    names: Option<Arc<SymbolStore>>,
+    path: FieldPath,
+    /// A path that the config adds, not a column of the record
+    added: bool,
 }
 
 impl SchemaColumn {
@@ -64,7 +63,7 @@ impl SchemaColumn {
         &self.name
     }
 
-    /// Its field: `price`, `inner.x`
+    /// Its field or its path: `price`, `inner.x`, `flow.max_qty`
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -74,13 +73,26 @@ impl SchemaColumn {
         self.column_type
     }
 
+    /// The field of its values
     pub fn field(&self) -> &'static Field {
-        self.field
+        self.path.field()
     }
 
-    /// What it takes, for the errors: `the field price (i64)`
+    /// Where its values are in a record
+    pub fn path(&self) -> &FieldPath {
+        &self.path
+    }
+
+    /// A path that the config adds, not a column of the record
+    pub fn added(&self) -> bool {
+        self.added
+    }
+
+    /// What it takes, for the errors: `the field price (i64)`, or a path, `legs[].qty (i64[])`
     pub fn describe(&self) -> String {
-        format!("the field {} ({})", self.source, type_name(self.field))
+        let field = if self.added { "" } else { "the field " };
+        let many = if self.path.many() { "[]" } else { "" };
+        format!("{field}{} ({}{many})", self.source, type_name(self.path.field()))
     }
 }
 
@@ -96,9 +108,10 @@ pub struct SchemaRow<'a> {
 impl RecordSchema {
     /// The columns of the records of `info`. `renames`: the map `columns: {field: column}` of a config, all at once:
     /// `[("a", "b"), ("b", "a")]` swaps two columns; a field of a symbol's parent goes by its short name too, `name`
-    /// for `h.name`, and an element by `levels[2]` or `levels.2`. `tables` give the names of the symbols of the
+    /// for `h.name`, and an element by `levels[2]` or `levels.2`. A key that is not a field is a path, whose column
+    /// comes after those of the fields, in the order of the map ([`FieldPath`]). `tables` give the symbols of the
     /// [`SymbolIdOf`](crate::SymbolIdOf) fields. `what`: the records, for the errors: `message Order`.
-    /// `symbol_column`: the column of the symbol's name, first. Refuses a field that the records don't have, two
+    /// `symbol_column`: the column of the symbol's name, first. Refuses a path that the records don't have, two
     /// fields of one column, and a [`SymbolIdOf`](crate::SymbolIdOf) whose symbols have no table.
     pub fn new(
         info: &'static RecordInfo,
@@ -109,32 +122,45 @@ impl RecordSchema {
     ) -> Result<Self, TableError> {
         let mut fields = record_columns(info);
         let sources: Vec<String> = fields.iter().map(|field| field.name.clone()).collect();
-        rename(&mut fields, renames, what)?;
-        for (i, field) in fields.iter().enumerate() {
-            let name = &field.name;
-            if symbol_column == Some(name.as_str()) {
-                return Err(TableError::SymbolsColumn { what: what.into(), column: name.clone() });
+        let mut added = Vec::new();
+        rename(&mut fields, renames, |source, name| {
+            let path = FieldPath::new(info, source, tables)
+                .map_err(|reason| TableError::NoPath { what: what.into(), reason })?;
+            let column_type = Self::type_of(path.field(), path.many());
+            added.push(SchemaColumn {
+                name: name.into(),
+                source: source.into(),
+                column_type,
+                path,
+                added: true,
+            });
+            Ok(())
+        })?;
+        let names: Vec<&str> = fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .chain(added.iter().map(|c| c.name.as_str()))
+            .collect();
+        for (i, &name) in names.iter().enumerate() {
+            if symbol_column == Some(name) {
+                return Err(TableError::SymbolsColumn { what: what.into(), column: name.into() });
             }
-            if fields[i + 1..].iter().any(|other| other.name == *name) {
-                return Err(TableError::OneColumnTwice { what: what.into(), column: name.clone() });
+            if names[i + 1..].contains(&name) {
+                return Err(TableError::OneColumnTwice { what: what.into(), column: name.into() });
             }
         }
-        let columns = fields
+        let mut columns = fields
             .into_iter()
             .zip(sources)
-            .map(|(RecordColumn { name, field, at, .. }, source)| {
-                let names = match field.ty {
-                    FieldType::SymbolIdOf(symbol_type) => {
-                        let symbols = symbol_type().name;
-                        let column = name.clone();
-                        let none = || TableError::NoSymbolTable { what: what.into(), column, symbols };
-                        Some(tables.find(symbol_type()).ok_or_else(none)?)
-                    }
-                    _ => None,
-                };
-                Ok(SchemaColumn { name, source, column_type: Self::type_of(field), field, at, names })
+            .map(|(column, source)| {
+                let path = FieldPath::of_column(&column, tables).map_err(|symbols| {
+                    TableError::NoSymbolTable { what: what.into(), column: column.name.clone(), symbols }
+                })?;
+                let column_type = Self::type_of(path.field(), false);
+                Ok(SchemaColumn { name: column.name, source, column_type, path, added: false })
             })
-            .collect::<Result<_, TableError>>()?;
+            .collect::<Result<Vec<_>, TableError>>()?;
+        columns.extend(added);
         Ok(Self { symbol_column: symbol_column.map(str::to_owned), columns })
     }
 
@@ -149,8 +175,11 @@ impl RecordSchema {
     }
 
     /// The type of the values of a field in a [`Table`]: the field's own, `string` for a text and for a
-    /// [`SymbolIdOf`](crate::SymbolIdOf) (the name of its symbol)
-    pub fn type_of(field: &Field) -> ColumnType {
+    /// [`SymbolIdOf`](crate::SymbolIdOf) (the name of its symbol); `string` with `[]` (`many`: a JSON array, `[1,2]`)
+    pub fn type_of(field: &Field, many: bool) -> ColumnType {
+        if many {
+            return ColumnType::String;
+        }
         match field.ty {
             FieldType::Int => ColumnType::Int,
             FieldType::UInt => ColumnType::UInt,
@@ -163,19 +192,20 @@ impl RecordSchema {
 
     /// Whether a column of type `to` takes the values of a field: the type of [`type_of`](Self::type_of); a `string`
     /// any (their text, as in a CSV); a `float` a number; an `int` an unsigned integer of up to 4 bytes, a time or a
-    /// duration (nanoseconds); a `uint` the ID of a symbol
-    pub fn takes(to: ColumnType, field: &Field) -> bool {
+    /// duration (nanoseconds); a `uint` the ID of a symbol. With `[]` (`many`), a `string` only.
+    pub fn takes(to: ColumnType, field: &Field, many: bool) -> bool {
         to == ColumnType::String
-            || to == Self::type_of(field)
-            || match to {
-                ColumnType::Float => matches!(field.ty, FieldType::Int | FieldType::UInt),
-                ColumnType::Int => {
-                    (field.ty == FieldType::UInt && field.size <= 4)
-                        || matches!(field.ty, FieldType::Timestamp | FieldType::Duration)
+            || to == Self::type_of(field, many)
+            || !many
+                && match to {
+                    ColumnType::Float => matches!(field.ty, FieldType::Int | FieldType::UInt),
+                    ColumnType::Int => {
+                        (field.ty == FieldType::UInt && field.size <= 4)
+                            || matches!(field.ty, FieldType::Timestamp | FieldType::Duration)
+                    }
+                    ColumnType::UInt => matches!(field.ty, FieldType::SymbolIdOf(_)),
+                    _ => false,
                 }
-                ColumnType::UInt => matches!(field.ty, FieldType::SymbolIdOf(_)),
-                _ => false,
-            }
     }
 
     /// Changes the type of a column (an index of [`columns`](Self::columns)) in a [`Table`]. Refuses a type that
@@ -186,7 +216,7 @@ impl RecordSchema {
     /// For a column that is not there.
     pub fn set_type(&mut self, column: usize, to: ColumnType) -> Result<(), TableError> {
         let column = &mut self.columns[column];
-        if !Self::takes(to, column.field) {
+        if !Self::takes(to, column.field(), column.path.many()) {
             return Err(TableError::CantTake { column: column.name.clone(), to, what: column.describe() });
         }
         column.column_type = to;
@@ -206,11 +236,11 @@ impl RecordSchema {
     }
 
     /// Appends a row for each record to a table of [`table`](Self::table): the name of its symbol, then the value of
-    /// each column. The rows are added at once, then their cells column by column.
+    /// each column, null where its path is. The rows are added at once, then their cells column by column.
     ///
     /// # Panics
     ///
-    /// For a table of other columns, or a record shorter than the type.
+    /// For a table of other columns, or a record shorter than its struct.
     pub fn append(&self, table: &mut Table, rows: &[SchemaRow<'_>]) {
         let first = table.add_rows(rows.len());
         let mut c = 0;
@@ -224,9 +254,39 @@ impl RecordSchema {
         }
         let mut text = String::new();
         for column in &self.columns {
-            if !fill(table, first, c, column, rows) {
+            let path = &column.path;
+            if path.direct() {
+                if !fill(table, first, c, column, rows) {
+                    for (r, row) in rows.iter().enumerate() {
+                        set(table, first + r, c, column, row.record, path.offset(), &mut text);
+                    }
+                }
+            } else if !path.many() {
                 for (r, row) in rows.iter().enumerate() {
-                    set(table, first + r, c, column, row.record, &mut text);
+                    if let Some((record, at)) = path.value(row.record) {
+                        set(table, first + r, c, column, record, at, &mut text);
+                    }
+                }
+            } else {
+                let names = path.names().map(|names| &**names);
+                for (r, row) in rows.iter().enumerate() {
+                    text.clear();
+                    text.push('[');
+                    let reached = path.elements(row.record, &mut |value| {
+                        if text.len() > 1 {
+                            text.push(',');
+                        }
+                        match value {
+                            Some((record, at)) => {
+                                write_json_value(&mut text, path.field(), record, at, names)
+                            }
+                            None => text.push_str("null"),
+                        }
+                    });
+                    if reached {
+                        text.push(']');
+                        table.put(first + r, c, Cell::Text(&text));
+                    }
                 }
             }
             c += 1;
@@ -234,8 +294,13 @@ impl RecordSchema {
     }
 }
 
-/// Renames the columns of `fields` by the map of a config, all at once: the fields are found by their own names
-fn rename(fields: &mut [RecordColumn], renames: &[(&str, &str)], what: &str) -> Result<(), TableError> {
+/// Renames the columns of `fields` by the map of a config, all at once: the fields are found by their own names.
+/// `add`: a key that is not a field, and its column.
+fn rename(
+    fields: &mut [RecordColumn],
+    renames: &[(&str, &str)],
+    mut add: impl FnMut(&str, &str) -> Result<(), TableError>,
+) -> Result<(), TableError> {
     let names: Vec<(String, String)> =
         fields.iter().map(|field| (field.name.clone(), field.alias.clone())).collect();
     let mut renamed = vec![false; fields.len()];
@@ -243,12 +308,13 @@ fn rename(fields: &mut [RecordColumn], renames: &[(&str, &str)], what: &str) -> 
         let name = csv_name(field);
         let found =
             names.iter().position(|(own, alias)| *own == name || (!alias.is_empty() && *alias == name));
-        let Some(index) = found else {
-            return Err(TableError::NoField { what: what.into(), field: field.into() });
-        };
         if column.is_empty() {
             return Err(TableError::EmptyColumn { field: field.into() });
         }
+        let Some(index) = found else {
+            add(field, column)?;
+            continue;
+        };
         if std::mem::replace(&mut renamed[index], true) {
             return Err(TableError::NamedTwice { field: names[index].0.clone() });
         }
@@ -299,7 +365,7 @@ fn type_name(field: &Field) -> String {
 /// Sets the cells of a column from the rows at once, in a loop for its type, if all have a value: false for a
 /// [`SymbolIdOf`](crate::SymbolIdOf) and the texts of values, which [`set`] sets one at a time
 fn fill(table: &mut Table, first: usize, c: usize, column: &SchemaColumn, rows: &[SchemaRow<'_>]) -> bool {
-    let SchemaColumn { field, at, column_type: to, .. } = *column;
+    let (field, at, to) = (column.field(), column.path.offset(), column.column_type);
     let size = field.size;
     let data = &mut table.data[c];
     let records = rows.iter().map(|row| row.record);
@@ -333,41 +399,82 @@ fn fill(table: &mut Table, first: usize, c: usize, column: &SchemaColumn, rows: 
     true
 }
 
-/// Sets the cell of a column that [`fill`] doesn't: a [`SymbolIdOf`](crate::SymbolIdOf), null without a symbol, or the
-/// text of a value in a `string` column, as in a CSV. `text`: room for that text.
-fn set(table: &mut Table, row: usize, c: usize, column: &SchemaColumn, record: &[u8], text: &mut String) {
-    let SchemaColumn { field, at, column_type: to, .. } = *column;
+/// Sets the cell of a value at `at` in `record`, one at a time where [`fill`] doesn't: a
+/// [`SymbolIdOf`](crate::SymbolIdOf) is null without a symbol, and a value in a `string` column its text, as in a CSV.
+/// `text`: room for that text.
+fn set(
+    table: &mut Table,
+    row: usize,
+    c: usize,
+    column: &SchemaColumn,
+    record: &[u8],
+    at: usize,
+    text: &mut String,
+) {
+    let (field, to) = (column.field(), column.column_type);
     let size = field.size;
-    match field.ty {
-        FieldType::SymbolIdOf(_) => {
+    let cell = match (field.ty, to) {
+        (FieldType::SymbolIdOf(_), _) => {
             let (id, names) =
-                (load_uint(record, at, 8), column.names.as_ref().expect("a table of its symbols"));
-            if id == SymbolId::UNDEFINED.0 || id >= names.len() {
-                return; // null: no symbol, or none of its table
+                (load_uint(record, at, 8), column.path.names().expect("a table of its symbols"));
+            if id >= names.len() {
+                return; // null: no symbol (SymbolId::UNDEFINED), or none of its table
             }
-            if to == ColumnType::UInt {
-                return table.put(row, c, Cell::UInt(id));
+            if to != ColumnType::UInt {
+                return table.put(row, c, Cell::Text(&names.text(SymbolId(id))));
             }
-            table.put(row, c, Cell::Text(&names.text(SymbolId(id))));
+            Cell::UInt(id)
         }
-        FieldType::Int => put_text(table, row, c, text, load_int(record, at, size)),
-        FieldType::UInt => put_text(table, row, c, text, load_uint(record, at, size)),
-        FieldType::Float => {
-            let value = load_float(record, at, size);
-            let value =
-                if size == 4 && value.is_finite() { format_float(value as f32) } else { float_text(value) };
-            table.put(row, c, Cell::Text(&value));
-        }
-        FieldType::Timestamp => table.put(row, c, Cell::Text(&format_timestamp(load_int(record, at, 8)))),
-        FieldType::Duration => table.put(row, c, Cell::Text(&format_duration(load_int(record, at, 8)))),
-        FieldType::Text | FieldType::Record(_) => unreachable!("filled at once, or columns of its own"),
-    }
+        (_, ColumnType::String) => return put_text(table, row, c, field, record, at, text),
+        (FieldType::Int, ColumnType::Int) => Cell::Int(load_int(record, at, size)),
+        (FieldType::Int, ColumnType::Float) => Cell::Float(load_int(record, at, size) as f64),
+        (FieldType::UInt, ColumnType::UInt) => Cell::UInt(load_uint(record, at, size)),
+        // Up to 4 bytes (takes)
+        (FieldType::UInt, ColumnType::Int) => Cell::Int(load_uint(record, at, size) as i64),
+        (FieldType::UInt, ColumnType::Float) => Cell::Float(load_uint(record, at, size) as f64),
+        (FieldType::Float, ColumnType::Float) => Cell::Float(load_float(record, at, size)),
+        (FieldType::Timestamp, ColumnType::Timestamp) => Cell::Timestamp(load_int(record, at, 8)),
+        (FieldType::Duration, ColumnType::Duration) => Cell::Duration(load_int(record, at, 8)),
+        (FieldType::Timestamp | FieldType::Duration, ColumnType::Int) => Cell::Int(load_int(record, at, 8)),
+        _ => unreachable!("set_type() refuses a column that doesn't take the values of its field"),
+    };
+    table.put(row, c, cell);
 }
 
-/// A number as the text of a `string` cell
-fn put_text(table: &mut Table, row: usize, c: usize, text: &mut String, value: impl std::fmt::Display) {
+/// A value as the text of a `string` cell, as in a CSV. `text`: room for it.
+fn put_text(
+    table: &mut Table,
+    row: usize,
+    c: usize,
+    field: &Field,
+    record: &[u8],
+    at: usize,
+    text: &mut String,
+) {
     use std::fmt::Write;
+    let size = field.size;
     text.clear();
-    let _ = write!(text, "{value}");
+    match field.ty {
+        FieldType::Int => {
+            let _ = write!(text, "{}", load_int(record, at, size));
+        }
+        FieldType::UInt => {
+            let _ = write!(text, "{}", load_uint(record, at, size));
+        }
+        FieldType::Float => {
+            let value = load_float(record, at, size);
+            text.push_str(&if size == 4 && value.is_finite() {
+                format_float(value as f32)
+            } else {
+                float_text(value)
+            });
+        }
+        FieldType::Timestamp => text.push_str(&format_timestamp(load_int(record, at, 8))),
+        FieldType::Duration => text.push_str(&format_duration(load_int(record, at, 8))),
+        FieldType::Text => return table.put(row, c, Cell::Text(&text_at(record, at, size))),
+        FieldType::SymbolIdOf(_) | FieldType::Record(_) => {
+            unreachable!("a symbol is set, a path ends at a value")
+        }
+    }
     table.put(row, c, Cell::Text(text));
 }
