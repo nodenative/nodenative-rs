@@ -130,6 +130,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin Table of the HTTP server: the rows of the queries of the config, of tables and of SQL | done |
 | The plugin OAuth of the HTTP server: JWTs of an issuer, its keys of a URL or a file | done, without Ed448 keys |
 | The plugin KerberosAuth of the HTTP server: SPNEGO with the GSSAPI of MIT Kerberos, the feature `gssapi` | done |
+| PostgreSQL: the messages of logical replication (`pgoutput`) decoded, in `nodenative-postgres` | done |
+| PostgreSQL: the link of libpq, the text forms of values, the PgPublisher and PgSubscriber nodes | next |
 | Tables of reference data: csv, json, rows, parquet, sql, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | Records into a table: the columns of their type (`RecordSchema`), renamed, of other types, and paths through arrays and symbols (`FieldPath`) | done |
