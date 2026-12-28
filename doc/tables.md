@@ -60,7 +60,7 @@ engine.yaml:2:26: table venues: ref/venues.csv:7: 2 cells, the header has 3
 
 The tables don't change after the start, so any thread reads them without a lock. `ctx.table("limits")` in a node, or
 `engine.table("limits")`, gives an `Arc<Table>`. `cell(row, column)` gives a `Cell` of the type of its column, and
-`to_text()` its text as in a CSV.
+`to_text()` its text as in a CSV. Over HTTP, the plugin [Table](http.md#table) answers the queries of its config.
 
 ```rust
 use nodenative::config::parse_yaml;

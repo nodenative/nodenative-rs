@@ -297,6 +297,38 @@ A new symbol has the [levels](symbols.md#filling-the-levels) of the fields its J
 {"name": "AAPL"}}` fills the name only, and a node that knows stocks fills the rest later; with `"currency"` the
 stock's level is filled too, its fields that the JSON doesn't name with 0.
 
+## Table
+
+The plugin `Table` serves the engine's [tables](tables.md) of reference data: the rows of the queries of its config.
+A request names a query, and gives the values of its key; it never gives the query.
+
+```yaml
+      plugins:
+        - type: Table
+          path: /ref
+          queries:
+            venues: venues                                                # every row of the table venues
+            byCountry: { table: venues, key: [country], columns: [code, lot] }
+            one: { table: venues, key: [country, code], columns: name }
+```
+
+| Key of a query | Default | |
+|---|---|---|
+| `table` | required | The name of the table; a query that is only a name has every row and column |
+| `key` | none | The key columns, one or a list: the parameters of a request |
+| `columns` | all | The columns of the answer, one or a list |
+
+| Request | Answer |
+|---|---|
+| `GET /ref/venues` | `[{"code":"XNYS","name":"NYSE","country":"US","lot":100},{"code":"XLON","name":"LSE","country":"GB","lot":null}]` |
+| `GET /ref/byCountry?country=US` | the rows of the key, in the order of the table: `[{"code":"XNYS","lot":100}]`; `[]` for none |
+| `GET /ref/byCountry` | 400 `{"error":"the query byCountry needs the parameter country"}` |
+| `GET /ref/nope` | 404 `{"error":"no query nope here"}` |
+
+A row is an object with a key for each column, in the order of the table. Numbers and booleans are JSON numbers and
+booleans, texts, timestamps and durations strings (`"2025-12-20T10:00:00Z"`, `"1.5s"`), a null cell and a float that is
+not finite `null`. The answer of each key is made at the start, so a request costs a lookup and no copy.
+
 ## Users and roles
 
 The plugins that authenticate find the user of a request and set it as its `Request::principal()`: a name, roles, and
@@ -661,4 +693,5 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | `tls::PeerCertificate` of the connection | `Request::peer_certificate()`, read once for the connection | The same fields |
 | The subject names each attribute that OpenSSL knows | 28 usual attributes by name, the others by OID and DER | A name that is not in the table needs no table of every OID |
 | SslAuth keeps the users of a certificate in a cache of each thread | It makes the user of each request | tokio moves the tasks between its threads, and the certificate is read once for the connection |
-| OAuth, KerberosAuth, Table | None yet | They come in the next PRs |
+| Table: `{sql, params}`, a query of DuckDB with the parameters of the request | Refused by the config | DuckDB is not in the Rust nodenative yet |
+| OAuth, KerberosAuth | None yet | They come in the next PRs |
