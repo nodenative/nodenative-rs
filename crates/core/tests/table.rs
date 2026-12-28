@@ -109,6 +109,195 @@ fn columns_and_rows_added_later() {
     assert_eq!(table.name(), "u");
 }
 
+/// The cells of a column in the type it keeps, and their bits: `Table_test.cpp` `Columns`
+#[test]
+fn columns_kept_by_type() {
+    let mut table = Table::new("t");
+    let mut add = |name, column_type| table.add_column(name, column_type).unwrap();
+    let (b, i, u, f) = (
+        add("b", ColumnType::Bool),
+        add("i", ColumnType::Int),
+        add("u", ColumnType::UInt),
+        add("f", ColumnType::Float),
+    );
+    let (s, t, d) =
+        (add("s", ColumnType::String), add("t", ColumnType::Timestamp), add("d", ColumnType::Duration));
+    assert_eq!(table.add_rows(200), 0);
+    assert_eq!(table.add_row(), 200);
+    assert_eq!(table.len(), 201);
+    assert_eq!(table.null_count(i), 201);
+    assert_eq!(table.validity(i), [0; 4], "a bit per row");
+
+    // From the row 3, 130 values: one of 3 is null
+    let ints: Vec<i64> = (0..130).map(|k| k * 10 - 500).collect();
+    let mut valid = [0_u64; 3];
+    for k in (0..130).filter(|k| k % 3 != 0) {
+        valid[k / 64] |= 1 << (k % 64);
+    }
+    table.set_cells::<i64>(i, 3, &ints, Some(&valid)).unwrap();
+    assert_eq!(table.null_count(i), 201 - 86);
+    let cells = table.cells::<i64>(i).unwrap();
+    assert_eq!(cells.len(), 201);
+    for (row, &cell) in cells.iter().enumerate() {
+        let set = (3..133).contains(&row) && (row - 3) % 3 != 0;
+        assert_eq!(table.is_null(row, i), !set, "{row}");
+        assert_eq!(table.validity(i)[row / 64] >> (row % 64) & 1 != 0, set, "{row}");
+        assert_eq!(cell, if set { (row as i64 - 3) * 10 - 500 } else { 0 }, "a null cell has 0: {row}");
+        assert_eq!(table.cell(row, i), if set { Cell::Int(cell) } else { Cell::Null });
+    }
+    // Again, all with values
+    table.set_cells::<i64>(i, 0, &[7; 201], None).unwrap();
+    assert_eq!(table.null_count(i), 0);
+    assert!(table.validity(i).is_empty(), "empty without nulls");
+    assert_eq!(table.cell(200, i), Cell::Int(7));
+    table.set_cells::<i64>(i, 199, &[1, 2], Some(&[2])).unwrap();
+    assert_eq!(table.null_count(i), 1);
+    assert!(table.is_null(199, i) && !table.is_null(200, i));
+    assert_eq!(table.cells::<i64>(i).unwrap()[199], 0);
+    table.set(199, i, Cell::Int(-1)).unwrap();
+    assert_eq!(table.null_count(i), 0);
+    table.set(199, i, Cell::Null).unwrap();
+    assert_eq!((table.null_count(i), table.cells::<i64>(i).unwrap()[199]), (1, 0), "set to null: 0");
+
+    table.set_cells::<bool>(b, 10, &[true, false, true], Some(&[3])).unwrap();
+    assert_eq!(table.null_count(b), 199);
+    assert_eq!(table.cells::<bool>(b).unwrap()[10..13], [true, false, false]);
+    assert_eq!((table.cell(10, b), table.cell(12, b)), (Cell::Bool(true), Cell::Null));
+    table.set_cells::<u64>(u, 0, &[u64::MAX], None).unwrap();
+    assert_eq!((table.cell(0, u), table.cells::<u64>(u).unwrap()[0]), (Cell::UInt(u64::MAX), u64::MAX));
+    table.set_cells::<f64>(f, 200, &[0.25], None).unwrap();
+    assert_eq!((table.cell(200, f), table.cells::<f64>(f).unwrap()[200]), (Cell::Float(0.25), 0.25));
+    table.set_cells::<str>(s, 5, &["abc", "not kept", "x"], Some(&[5])).unwrap();
+    assert_eq!(table.cell(5, s), Cell::Text("abc"));
+    let texts = table.cells::<str>(s).unwrap();
+    assert_eq!(
+        (table.cell(6, s), &texts[6]),
+        (Cell::Null, ""),
+        "a null cell has no text, whatever came with it"
+    );
+    assert_eq!((texts.get(7), texts.len()), ("x", 201));
+    assert_eq!(texts.iter().filter(|text| !text.is_empty()).collect::<Vec<_>>(), ["abc", "x"]);
+    table.set_cells::<i64>(t, 0, &[1_500_000_000], None).unwrap();
+    table.set_cells::<i64>(d, 0, &[1_500_000_000], None).unwrap();
+    assert_eq!(table.to_text(0, t), "1970-01-01T00:00:01.5Z");
+    assert_eq!(table.to_text(0, d), "1.5s");
+
+    let wrong = |error: TableError| error.to_string();
+    assert_eq!(wrong(table.cells::<i64>(f).unwrap_err()), "table t: column f is float, not kept as i64");
+    assert_eq!(wrong(table.cells::<i64>(u).unwrap_err()), "table t: column u is uint, not kept as i64");
+    assert_eq!(wrong(table.cells::<str>(b).unwrap_err()), "table t: column b is bool, not kept as texts");
+    assert_eq!(wrong(table.cells::<f64>(s).unwrap_err()), "table t: column s is string, not kept as f64");
+    assert_eq!(wrong(table.cells::<u64>(t).unwrap_err()), "table t: column t is timestamp, not kept as u64");
+    assert_eq!(wrong(table.cells::<bool>(d).unwrap_err()), "table t: column d is duration, not kept as bool");
+    assert_eq!(
+        wrong(table.set_cells::<f64>(i, 0, &[1.0], None).unwrap_err()),
+        "table t: column i is int, not kept as f64"
+    );
+    assert_eq!(
+        wrong(table.set_cells::<i64>(i, 200, &[1, 2], None).unwrap_err()),
+        "table t: rows 200 to 202 of 201"
+    );
+    assert_eq!(
+        table.set_cells::<i64>(i, usize::MAX, &[1], None),
+        Err(TableError::RowsPast { table: "t".into(), first: usize::MAX, end: usize::MAX, rows: 201 })
+    );
+    assert_eq!(table.cell(200, i), Cell::Int(2), "unchanged");
+
+    // Set to null: false, 0 or ""
+    for (row, column) in [(10, b), (0, u), (200, f), (5, s), (0, t), (0, d)] {
+        table.set(row, column, Cell::Null).unwrap();
+    }
+    assert!(!table.cells::<bool>(b).unwrap()[10]);
+    assert_eq!(table.cells::<u64>(u).unwrap()[0], 0);
+    assert_eq!(table.cells::<f64>(f).unwrap()[200], 0.0);
+    assert_eq!(&table.cells::<str>(s).unwrap()[5], "");
+    assert_eq!((table.cells::<i64>(t).unwrap()[0], table.cells::<i64>(d).unwrap()[0]), (0, 0));
+    // Rows 11 of b and 7 of s keep their values
+    assert_eq!([b, u, f, s, t, d].map(|column| table.null_count(column)), [200, 201, 201, 200, 201, 201]);
+}
+
+/// Fewer bits than values: a bug of the caller
+#[test]
+#[should_panic(expected = "64 bits for 65 values")]
+fn bits_for_each_value() {
+    let mut table = Table::new("t");
+    table.add_column("i", ColumnType::Int).unwrap();
+    table.add_rows(65);
+    let _ = table.set_cells::<i64>(0, 0, &[1; 65], Some(&[u64::MAX]));
+}
+
+#[test]
+#[should_panic(expected = "row 2 of 2 in table t")]
+fn a_null_past_the_last_row() {
+    let mut table = Table::new("t");
+    table.add_column("i", ColumnType::Int).unwrap();
+    table.add_rows(2);
+    table.is_null(2, 0);
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn a_cell_past_the_last_row() {
+    let mut table = Table::new("t");
+    table.add_column("s", ColumnType::String).unwrap();
+    table.add_rows(2);
+    table.cell(2, 0);
+}
+
+/// The texts of a column, of any length, set again: `Table_test.cpp` `Texts`
+#[test]
+fn texts_of_a_column() {
+    let text_of = |row: usize| {
+        let letter = char::from(b'a' + (row % 26) as u8);
+        if row == 1000 {
+            "L".repeat(100_000)
+        } else {
+            format!("{}{row}", letter.to_string().repeat(row % 300))
+        }
+    };
+    let mut table = Table::new("t");
+    table.add_column("s", ColumnType::String).unwrap();
+    table.add_rows(5000);
+    for row in (0..table.len()).filter(|row| row % 9 != 4) {
+        table.set(row, 0, Cell::Text(&text_of(row))).unwrap(); // copied: the string dies here
+    }
+    table.set(7, 0, Cell::Text("again")).unwrap();
+    let kept = vec![table, Table::new("other")].swap_remove(0);
+    assert_eq!(kept.null_count(0), 5000 / 9 + 1);
+    for row in 0..kept.len() {
+        let text = match row {
+            7 => "again".to_owned(),
+            _ if row % 9 == 4 => String::new(),
+            _ => text_of(row),
+        };
+        assert_eq!(kept.to_text(row, 0), text, "{row}");
+        assert_eq!(kept.is_null(row, 0), row % 9 == 4, "{row}");
+    }
+    assert_eq!(kept.to_text(1000, 0).len(), 100_000);
+}
+
+/// Tables are equal by their cells: a text set again, or a float that is not a number, as in a copy
+#[test]
+fn tables_equal_by_their_cells() {
+    let mut a = Table::new("t");
+    a.add_column("s", ColumnType::String).unwrap();
+    a.add_column("f", ColumnType::Float).unwrap();
+    a.add_rows(2);
+    a.set(0, 0, Cell::Text("first")).unwrap();
+    a.set(1, 1, Cell::Float(f64::NAN)).unwrap();
+    let mut b = a.clone();
+    assert_eq!(a, b);
+    b.set(0, 0, Cell::Text("other")).unwrap();
+    assert_ne!(a, b);
+    b.set(0, 0, Cell::Text("first")).unwrap(); // after its old bytes
+    assert_eq!(a, b);
+    b.set(1, 1, Cell::Float(-f64::NAN)).unwrap();
+    assert_ne!(a, b, "another float");
+    b.set(1, 1, Cell::Float(f64::NAN)).unwrap();
+    b.set(1, 0, Cell::Text("")).unwrap();
+    assert_ne!(a, b, "an empty text is not null");
+}
+
 #[test]
 fn columns_are_renamed_all_at_once() {
     let mut table = every_type();

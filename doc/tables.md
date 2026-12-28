@@ -87,6 +87,46 @@ assert_eq!(limits.to_text(1, limits.find("max").unwrap()), "50");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+### Kept by column
+
+A table keeps its cells by column. A column is a vector of the type it keeps, and a bit per row for its null cells:
+
+| Column | Keeps |
+|---|---|
+| `bool` | `bool`, 1 byte |
+| `int`, `timestamp`, `duration` | `i64`: the nanoseconds of a `timestamp` or a `duration` |
+| `uint` | `u64` |
+| `float` | `f64` |
+| `string` | the bytes of its texts one after the other, and where each starts and ends |
+
+A text costs its bytes and 16: no `String`, and no allocation of its own.
+
+`cells::<T>(column)` gives the cells of a column in the type it keeps: a slice, or `TextCells` for `str`. It refuses
+another type. `null_count(column)` counts the null cells, and `validity(column)` gives their bits: 1 for a value, as in
+Arrow and DuckDB, and empty when the column has no null. A null cell has `false`, 0 or `""`.
+
+```rust
+use nodenative::table::parse_csv;
+
+let trades = parse_csv("trades", "price,qty,venue\n1.5,10,XNAS\n2.5,,XLON\n", b',', "trades.csv")?;
+let prices = trades.cells::<f64>(trades.find("price").unwrap())?;
+assert_eq!(prices.iter().sum::<f64>(), 4.0);
+let qty = trades.find("qty").unwrap();
+assert_eq!(trades.cells::<i64>(qty)?, [10, 0]);
+assert_eq!((trades.null_count(qty), trades.validity(qty)), (1, &[0b01][..])); // row 1 is null
+let venues = trades.cells::<str>(trades.find("venue").unwrap())?;
+assert_eq!(venues.iter().collect::<Vec<_>>(), ["XNAS", "XLON"]);
+assert_eq!(
+    trades.cells::<f64>(qty).unwrap_err().to_string(),
+    "table trades: column qty is int, not kept as f64"
+);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A reader of a format kept by column fills a table the same way: `add_rows(count)`, then
+`set_cells::<T>(column, first, values, valid)` copies a run of cells and their bits
+([benchmarks](benchmarks.md#tables)).
+
 ## Rows as records
 
 `table.rows::<T>()` reads the rows into records, with a `RowReader`. Each field comes from the column of its name in a
@@ -208,6 +248,9 @@ table. A `ConfigError` keeps its own location: the reader found the wrong value.
 | `boolean()`, `integer()`, `number()`, `text()` | `cell()`, a `Cell` enum | One getter, and a `match` that the compiler checks. |
 | `setInt()`... throw for another type | `set(row, column, Cell)` returns a `Result` | Also sets a cell to null. |
 | `TableBuilder::setInt(column, v)` | `builder.add_row()` gives a `RowBuilder` | A cell set before the first row doesn't compile. |
+| `cells<T>(column)` gives a `ColumnCells<T>`, read with loads that need no alignment | `cells::<T>(column)?` gives a `&[T]`, or `TextCells` for `str` | A slice: its loops lose their bounds checks. A column that keeps the bytes of a kdb+ message can come with kdb+. |
+| `cells<T>()`, `setCells<T>()` throw `std::logic_error` for another type | They return `TableError::NotKeptAs` | |
+| Texts are `std::string_view`s of blocks of 64 KiB | The texts of a column in one `String`, and the start and end of each; copied to their size once a reader is done | Positions, not pointers: a table moves without fixing them. A `realloc` to less keeps the whole block on macOS. |
 | `parquet`, `sql`, `Engine::query()` with DuckDB | Not yet | Planned, behind a feature. |
 | `RowReader(table, info)`, `table.rows<T>()` | `RowReader::new(&table, info)?`, `table.rows::<T>()?` | The fields of any parent go by their short name, the parent's field needs no name `h`. |
 | `NN_REGISTER_TABLE_FORMAT(xml, &readXml, "root")` | `register_table_format!("xml", read_xml, ["root"])` | The readers return a `Result`. |
