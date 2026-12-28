@@ -1,0 +1,71 @@
+# Why `query` of DuckDB was slower in Rust than in C++ (280 against 230 ns a row in table-duckdb-before.tsv): a probe
+# that runs only the query, 30 times, on the table of the table benches (200000 rows), and prints the median and the
+# fastest, in ns a row. 2026-12-28 19:28 to 19:34, i9-9980HK, macOS, load 4 to 29: indicative, compare by turns.
+#
+# The probe, crates/duckdb/examples/query_probe.rs while it ran (removed after):
+#
+#   let table = table_csv::load(&table_csv::csv_of(200_000));
+#   let mut database = nodenative_duckdb::Database::new().unwrap();
+#   database.add(&table).unwrap();
+#   for _ in 0..N { time database.query(&SQL, Path::new(""), &[]) }
+#
+# The variants, each a build of its own:
+#   A  the code of table-duckdb-before.tsv: str::from_utf8() of each text
+#   B  no check: str::from_utf8_unchecked() (unsound: a measure only)
+#   C  A, and the bytes of a column of texts reserved at once (16 MiB), instead of a String that doubles
+#   D  the texts of a chunk copied one after the other, checked by one from_utf8(), then their boundaries
+#   E  is_ascii() inline, from_utf8() only for a text that is not ASCII: kept
+
+# The parts of the query, variant A, load 29
+SELECT * FROM t: median 630.8 ns a row, min 298.8
+SELECT symbol, venue, note FROM t: median 269.6 ns a row, min 218.8
+SELECT price, qty, traded FROM t: median 25.3 ns a row, min 17.8
+SELECT "limit" FROM t: median 15.0 ns a row, min 13.4
+SELECT active FROM t: median 3.8 ns a row, min 3.6
+
+# The texts, in turns, load 15 to 12
+A SELECT symbol, venue, note FROM t: median 217.7 ns a row, min 185.9
+B SELECT symbol, venue, note FROM t: median 166.6 ns a row, min 147.0
+C SELECT symbol, venue, note FROM t: median 187.9 ns a row, min 170.9
+A SELECT symbol, venue, note FROM t: median 196.9 ns a row, min 179.5
+B SELECT symbol, venue, note FROM t: median 138.8 ns a row, min 126.8
+C SELECT symbol, venue, note FROM t: median 196.0 ns a row, min 173.3
+A SELECT symbol, venue, note FROM t: median 224.0 ns a row, min 181.0
+B SELECT symbol, venue, note FROM t: median 188.5 ns a row, min 163.6
+C SELECT symbol, venue, note FROM t: median 188.2 ns a row, min 174.1
+
+# load 13 to 11
+A SELECT symbol, venue, note FROM t: median 228.5 ns a row, min 193.2
+B SELECT symbol, venue, note FROM t: median 169.4 ns a row, min 136.2
+D SELECT symbol, venue, note FROM t: median 198.5 ns a row, min 178.6
+A SELECT symbol, venue, note FROM t: median 197.2 ns a row, min 178.2
+B SELECT symbol, venue, note FROM t: median 161.7 ns a row, min 136.2
+D SELECT symbol, venue, note FROM t: median 183.4 ns a row, min 169.6
+A SELECT symbol, venue, note FROM t: median 188.5 ns a row, min 168.0
+B SELECT symbol, venue, note FROM t: median 164.1 ns a row, min 145.4
+D SELECT symbol, venue, note FROM t: median 204.9 ns a row, min 177.6
+
+# load 8 to 7
+A SELECT symbol, venue, note FROM t: median 241.8 ns a row, min 213.7
+B SELECT symbol, venue, note FROM t: median 163.6 ns a row, min 148.3
+D SELECT symbol, venue, note FROM t: median 198.6 ns a row, min 170.4
+E SELECT symbol, venue, note FROM t: median 182.6 ns a row, min 161.0
+A SELECT symbol, venue, note FROM t: median 186.5 ns a row, min 167.6
+B SELECT symbol, venue, note FROM t: median 161.8 ns a row, min 144.6
+D SELECT symbol, venue, note FROM t: median 178.4 ns a row, min 171.7
+E SELECT symbol, venue, note FROM t: median 173.4 ns a row, min 163.4
+A SELECT symbol, venue, note FROM t: median 202.1 ns a row, min 182.3
+B SELECT symbol, venue, note FROM t: median 165.7 ns a row, min 145.5
+D SELECT symbol, venue, note FROM t: median 190.4 ns a row, min 160.5
+E SELECT symbol, venue, note FROM t: median 186.3 ns a row, min 146.1
+
+# The whole query, load 4.3 to 3.9
+A SELECT * FROM t: median 284.5 ns a row, min 207.6
+E SELECT * FROM t: median 204.7 ns a row, min 171.3
+A SELECT * FROM t: median 238.0 ns a row, min 211.2
+E SELECT * FROM t: median 179.9 ns a row, min 161.8
+A SELECT * FROM t: median 237.8 ns a row, min 181.8
+E SELECT * FROM t: median 241.0 ns a row, min 189.6
+
+# A sample of A on SELECT symbol, venue, note (macOS sample, 5 s, the samples of the threads that work): madvise 589,
+# memmove 446, the loop of the query 315, from_utf8 311, DuckDB's scans and copies of strings about 750.

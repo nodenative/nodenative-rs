@@ -31,6 +31,13 @@ jobs:
       - name: Toolchain of rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+      - name: The import library of DuckDB, which the cache doesn't keep
+        # libduckdb-sys downloads DuckDB into target/duckdb-download, which the cache empties (it takes it for a
+        # profile, and keeps only build, deps and .fingerprint), and copies only its DLL into its build: a build from
+        # the cache, whose script doesn't run again, has no duckdb.lib to link with
+        if: runner.os == 'Windows'
+        shell: bash
+        run: ls target/duckdb-download/*/*/duckdb.lib || cargo clean -p libduckdb-sys
       - name: Tests and doctests
         # Every test that fails, not only those of the first program
         run: cargo test --workspace --locked --no-fail-fast
