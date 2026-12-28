@@ -1,16 +1,16 @@
 #!/bin/bash
 # Compares the DuckDbPublisher node: crates/duckdb/benches/publisher.rs is the mirror of
-# samples/duckdb_publisher_benchmark.cpp of nodenative, the same cases and output, but `copy` (the files of the node,
-# not in Rust yet).
+# samples/duckdb_publisher_benchmark.cpp of nodenative, the same cases and output.
 #
 #   bench/duckdb_publisher.sh [TURNS] [RESULTS.tsv]
 #
 # CPP_DUCKPUB is the C++ program, built by nodenative's CMake with DuckDB: ../nodenative/out/cmake/
 # duckdb_publisher_benchmark by default. Each program runs its cases ROUNDS times (3) and prints the median of each:
-# ns per row and per batch, or the p50 and p99 of the latency in ns. CASE: only the cases whose name has it (latest,
-# 4096, latency). This script runs the programs in turns, so that a change of the machine's speed hits both, and
-# prints the median of the turns. RUST is the Rust program, built by the script if not given (DUCK_LIB: the folder of
-# DuckDB's library, which cargo gives). Refuses a busy machine: it gives wrong numbers. FORCE=1 runs anyway.
+# ns per row and per batch (copy: per file), or the p50 and p99 of the latency in ns. CASE: only the cases whose name
+# has it (latest, 4096, latency, copy). This script runs the programs in turns, so that a change of the machine's speed
+# hits both, and prints the median of the turns. RUST is the Rust program, built by the script if not given (DUCK_LIB:
+# the folder of DuckDB's library, which cargo gives). Refuses a busy machine: it gives wrong numbers. FORCE=1 runs
+# anyway.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 turns=${1:-3}

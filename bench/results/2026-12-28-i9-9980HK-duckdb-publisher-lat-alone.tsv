@@ -1,0 +1,31 @@
+program	turn	case	ns_per_row	ns_per_batch
+rust	1	latest 16	176165.5	2818648
+rust	1	latest 256	13382.5	3425919
+rust	1	latest 4096	1226.2	5022385
+rust	1	latency p50	809709	
+rust	1	latency p99	1656697	
+cpp	1	latest 16	178725.8	2859613
+cpp	1	latest 256	14100.2	3609655
+cpp	1	latest 4096	1582.6	6482332
+cpp	1	latency p50	1029744	
+cpp	1	latency p99	1759198	
+cpp	2	latest 16	211562.4	3384999
+cpp	2	latest 256	15982.2	4091439
+cpp	2	latest 4096	1548.6	6342954
+cpp	2	latency p50	941907	
+cpp	2	latency p99	1717775	
+rust	2	latest 16	207628.4	3322055
+rust	2	latest 256	16075.7	4115372
+rust	2	latest 4096	1529.9	6266451
+rust	2	latency p50	926087	
+rust	2	latency p99	1725751	
+rust	3	latest 16	206162.9	3298606
+rust	3	latest 256	14575.1	3731230
+rust	3	latest 4096	1629.5	6674375
+rust	3	latency p50	900928	
+rust	3	latency p99	1733079	
+cpp	3	latest 16	201661.1	3226577
+cpp	3	latest 256	15887.5	4067202
+cpp	3	latest 4096	1300.4	5326247
+cpp	3	latency p50	1003106	
+cpp	3	latency p99	1658385	

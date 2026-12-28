@@ -1,0 +1,13 @@
+CASE=lat, 3 turns; start 22:39 22:39  up 12 days,  1:08, 2 users, load averages: 2.65 3.04 3.56
+building
+turn 1 of 3, load 2.65
+turn 2 of 3, load 2.68
+turn 3 of 3, load 5.23
+load 4.31 at the end
+median of             cpp         rust rust/cpp   (ns per row; latency: ns)
+latest 16        201661.1     206162.9     1.02
+latest 256        15887.5      14575.1     0.92
+latest 4096        1548.6       1529.9     0.99
+latency p50     1003106.0     900928.0     0.90
+latency p99     1717775.0    1725751.0     1.00
+end 22:46 22:46  up 12 days,  1:16, 2 users, load averages: 4.31 4.13 3.89

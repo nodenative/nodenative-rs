@@ -1,0 +1,73 @@
+program	turn	case	ns_per_row	ns_per_batch
+rust	1	batch 1	713243.0	713243
+rust	1	batch 16	44679.8	714876
+rust	1	batch 256	3018.1	772627
+rust	1	batch 4096	509.0	2084944
+rust	1	latest 16	191142.4	3058279
+rust	1	latest 256	14303.6	3661720
+rust	1	latest 4096	1446.6	5925108
+rust	1	latency p50	718435	
+rust	1	latency p99	1973345	
+rust	1	copy parquet	484.2	49580388
+rust	1	copy csv	770.0	78845615
+rust	1	copy json	976.1	99947967
+cpp	1	batch 1	714324.0	714324
+cpp	1	batch 16	46006.2	736099
+cpp	1	batch 256	3276.0	838659
+cpp	1	batch 4096	613.6	2513235
+cpp	1	latest 16	182281.9	2916510
+cpp	1	latest 256	14340.7	3671216
+cpp	1	latest 4096	1453.7	5954545
+cpp	1	latency p50	1106363	
+cpp	1	latency p99	1613579	
+cpp	1	copy parquet	385.0	39425523
+cpp	1	copy csv	679.3	69562170
+cpp	1	copy json	792.8	81183246
+cpp	2	batch 1	697837.0	697837
+cpp	2	batch 16	44883.0	718128
+cpp	2	batch 256	3199.5	819075
+cpp	2	batch 4096	566.0	2318340
+cpp	2	latest 16	194299.1	3108786
+cpp	2	latest 256	16843.9	4312029
+cpp	2	latest 4096	1501.9	6151662
+cpp	2	latency p50	1073801	
+cpp	2	latency p99	1979493	
+cpp	2	copy parquet	439.1	44967570
+cpp	2	copy csv	791.4	81036732
+cpp	2	copy json	954.8	97774301
+rust	2	batch 1	809814.0	809814
+rust	2	batch 16	48174.2	770787
+rust	2	batch 256	3349.3	857427
+rust	2	batch 4096	641.8	2628763
+rust	2	latest 16	206640.1	3306242
+rust	2	latest 256	19812.2	5071927
+rust	2	latest 4096	1439.4	5895933
+rust	2	latency p50	964815	
+rust	2	latency p99	2020268	
+rust	2	copy parquet	534.7	54757695
+rust	2	copy csv	813.1	83262537
+rust	2	copy json	932.7	95513235
+rust	3	batch 1	722774.0	722774
+rust	3	batch 16	44770.2	716324
+rust	3	batch 256	2993.9	766429
+rust	3	batch 4096	597.2	2446266
+rust	3	latest 16	188964.2	3023427
+rust	3	latest 256	13661.8	3497422
+rust	3	latest 4096	1328.2	5440170
+rust	3	latency p50	762162	
+rust	3	latency p99	1847326	
+rust	3	copy parquet	422.4	43255457
+rust	3	copy csv	700.3	71710979
+rust	3	copy json	819.1	83877208
+cpp	3	batch 1	746916.0	746916
+cpp	3	batch 16	47039.8	752636
+cpp	3	batch 256	3220.8	824515
+cpp	3	batch 4096	569.6	2333117
+cpp	3	latest 16	187414.1	2998625
+cpp	3	latest 256	14130.7	3617471
+cpp	3	latest 4096	1419.0	5812423
+cpp	3	latency p50	1139444	
+cpp	3	latency p99	1705806	
+cpp	3	copy parquet	464.0	47511457
+cpp	3	copy csv	684.0	70037196
+cpp	3	copy json	791.3	81024721

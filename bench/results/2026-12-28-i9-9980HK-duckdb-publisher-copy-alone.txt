@@ -1,0 +1,13 @@
+CASE=copy, 5 turns; start 22:38 22:38  up 12 days,  1:08, 2 users, load averages: 2.37 3.01 3.56
+building
+turn 1 of 5, load 2.37
+turn 2 of 5, load 2.74
+turn 3 of 5, load 2.68
+turn 4 of 5, load 2.68
+turn 5 of 5, load 2.62
+load 2.65 at the end
+median of             cpp         rust rust/cpp   (ns per row; latency: ns)
+copy parquet        484.2        501.6     1.04
+copy csv            677.7        726.5     1.07
+copy json           869.5        904.5     1.04
+end 22:39 22:39  up 12 days,  1:08, 2 users, load averages: 2.65 3.04 3.56

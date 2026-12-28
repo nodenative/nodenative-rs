@@ -33,7 +33,8 @@ assert!(joined.is_null(1, 1)); // XPAR has no fee
   a table without a name.
 - **`dir`** is the folder of the relative paths of the files that the query reads (`read_csv('venues.csv')`,
   `'ticks.parquet'`). An empty path is the current folder. A file that the query writes (`COPY ... TO`) is relative to
-  the current folder.
+  the current folder. It is DuckDB's `file_search_path`, set when `dir` changes, so that the ROLLBACK of a transaction
+  that a statement aborted runs, with the `dir` of the statements before it: DuckDB runs nothing else then.
 - **`params`** are the values of `$1`, `$2`...: texts that DuckDB casts to the types the query gives them. They are
   values, never SQL. Their count must be that of the query.
 - **One thread at a time**: the methods take `&mut self`. A `Database` is `Send`, not `Sync`.
@@ -86,6 +87,7 @@ nodes:
         Positions: { table: md.positions, mode: latest }
         Fills: { table: fills, symbol: ticker, columns: { price: px, flow.max_qty: max_qty } }
       file: data/store.duckdb
+      files: { path: 'data/{table}/{date}/{table}-{time}.parquet', every: 1h }
 ```
 
 | Param | Does |
@@ -99,6 +101,7 @@ nodes:
 | `symbols` | the symbol table that names the symbols, `main` by default if the engine has it |
 | `create` | creates the schemas and the tables that are not there (default true) |
 | `capacity` | messages in the ring (default 4096) |
+| `files` | the tables rolled into files of Parquet, CSV or JSON ([Files](#files)) |
 
 The columns are those of a `RecordSchema`: the symbol's name, then a column for each value of the record (`price`,
 `inner.x`, `levels.0`), then one for each path. A table that the node creates has the types of
@@ -135,15 +138,52 @@ DuckDB is slow, and a publisher only waits for a full ring.
   database has already, from a `sql` table for example, is taken as it is.
 - **At the stop**, the node writes what is still in the ring.
 
-`counters()` gives a `DuckDbCounters`, which any thread reads: `written()` (rows committed), `commits()`, `failed()`
-and `dropped()`. Read `written()` first: the others are then at least those of the same batch. Not there yet, refused
-by the config: `files` (the tables rolled into files of Parquet, CSV or JSON), `fullDisruptorReport` and
-`fullDisruptorInterval`.
+`counters()` gives a `DuckDbCounters`, which any thread reads: `written()` (rows committed), `commits()`, `failed()`,
+`dropped()`, and `files()` and `file_errors()` of [Files](#files). Read `written()` first: the others are then at least
+those of the same batch. Not there yet, refused by the config: `fullDisruptorReport` and `fullDisruptorInterval`.
 
 A commit costs DuckDB about 0.7 ms whatever the size of the batch, and about 3 ms with `latest`. A trade alone is in
 its table about 0.8 ms after its publish. A batch of 4096 rows takes about 0.53 µs a row with `append`, and 1.3 µs
 with `latest`: as C++ ([benchmarks](benchmarks.md#duckdb-publisher)). DuckDB is for the history and the queries, not
 for the path of the messages: the node is on a thread of its own, and its batches grow under load.
+
+### Files
+
+`files` rolls the tables into files of Parquet, CSV or JSON, which other tools read without the engine:
+
+```yaml
+      files:
+        path: data/{table}/{date}/{table}-{time}.parquet   # relative to the folder of the config
+        every: 1h            # a file at the end of each hour of UTC: any duration, 15m, 1d
+        rows: 1000000        # and one when a table has that many rows since its last file
+        format: parquet      # parquet, csv or json; by default the extension of path (.jsonl, .ndjson: json)
+```
+
+- **The rows wait in their table** between two files. `append` writes all of them into a file and empties its table,
+  in one transaction. `latest` writes all its rows, the latest value of each symbol, and keeps them. A table writes a
+  file only when rows were written into it since its last file: no empty file, and no snapshot that didn't change.
+- **The path** has `{table}` (required when the node writes several tables), `{date}` (`2026-12-28`) and `{time}`
+  (`103000`): the start of the file, in UTC. With `every`, it is the start of its period: the file of the hour 10 is
+  `...-100000.parquet`. Without, it is the time of its first row. A file is written as `path.tmp`, then renamed: a
+  reader that lists `*.parquet` never sees a part of one. A name that is taken, by a file of an earlier run or another
+  file of the same period, gets `-1`, `-2`... before its extension: no file is written over.
+- **When**: at the end of each period of `every`, when a table has `rows` rows or more after a batch (a batch isn't
+  split), and at the stop. Periods count from 1970-01-01 in UTC: `1h` ends at each hour, `1d` at midnight UTC. The
+  node reads the clock 10 times a period, at most once a second and at least once a millisecond. With neither `every`
+  nor `rows`, the only file of a table is the one of the stop.
+- **A file that fails** is undone: a folder that can't be made, a full disk. The rows stay in the table, the error is
+  logged once and counted in `file_errors()`, and the next file takes them. With `file`, the tables are in the .duckdb
+  file: rows that a run couldn't write go into the first file of the next run.
+- **Types**: Parquet's `INTERVAL` has milliseconds and none below 0, so a duration goes into Parquet as its
+  nanoseconds, a `BIGINT`. CSV and JSON have DuckDB's text of an interval (`00:00:01.5`). A `TIMESTAMP_NS` keeps its
+  nanoseconds in all three. A JSON file has an object per line.
+- **Its cost**: the node's thread writes the file, and the messages wait in the ring meanwhile. A row costs about
+  0.5 µs into Parquet, 0.7 µs into CSV and 0.9 µs into JSON: 51 ms, 74 ms and 93 ms for 102,400 trades of 12 columns
+  ([benchmarks](benchmarks.md#duckdb-publisher)), as in C++. Give the ring the messages of a roll (`capacity`), or
+  roll more often: at 100,000 messages a second, 5,100 messages gather while 100,000 rows go into Parquet.
+
+The files are read back with DuckDB too: a `sql` table or `Engine::query()` with
+`SELECT * FROM read_parquet('data/trades/*/*.parquet')`.
 
 ## Types
 
@@ -246,5 +286,5 @@ fn main() {
 | A text field that is not UTF-8 fails its batch | Its bytes that are not UTF-8 become U+FFFD, and the row is written | A text of a record is read as `String::from_utf8_lossy` reads it ([records](records.md)). |
 | The name of a symbol beyond the table: null | Its decimal ID | The row keeps its symbol. |
 | A `symbols` table whose type has no `name` field is refused | Its decimal IDs | As without a table. |
-| `files`: the tables rolled into files | Not there yet | The next step. |
+| `fileErrors()` | `file_errors()` of `counters()` | Rust names. |
 | Errors with C++ names: `maxQty`, `uint64_t` | Rust names: `max_qty`, `u64` | The names of the records. |

@@ -136,7 +136,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | DuckDB: tables in, query results out as tables, by chunks of columns (`nodenative-duckdb`) | done |
 | DuckDB in the engine: its tables, `sql` and `parquet` tables, `Engine::query()`, `Queries` for the nodes | done |
 | The DuckDbPublisher node: messages into DuckDB, by the columns of a `RecordSchema`, `append` and `latest` | done |
-| The files of the DuckDbPublisher: its tables rolled into Parquet, CSV or JSON | next |
+| The files of the DuckDbPublisher: its tables rolled into Parquet, CSV or JSON, by period, by rows and at the stop | done |
 | JSON Schema of the config, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).

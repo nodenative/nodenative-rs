@@ -913,40 +913,56 @@ against 304.8 in C++, query 279.7 against 230.1. The probe of the texts is in
 The DuckDbPublisher node writes trades of 12 columns from its ring into a table of the engine's DuckDB, and commits
 them ([DuckDB](duckdb.md#publisher)). `batch N` is N trades put in the ring while the node's thread is held, then the
 time until `written()` has them (`append`). `latest N` is the same into a table of `latest` with N symbols, through
-`INSERT ... ON CONFLICT DO UPDATE`. `latency` is one trade, then the next once it is written, 200 µs apart. The Rust
-side is [publisher.rs](../crates/duckdb/benches/publisher.rs) of `nodenative-duckdb`. The C++ side is
-`samples/duckdb_publisher_benchmark.cpp`, built with DuckDB 2.0.1, nodenative `c29085d` (no change to the node since).
-The C++ trade has a `bool`; the Rust one a `u8` in its place, since records have no bool. `bench/duckdb_publisher.sh 3`
-ran them in turns, 3 rounds a turn; the table has the medians of the turns:
+`INSERT ... ON CONFLICT DO UPDATE`. `latency` is one trade, then the next once it is written, 200 µs apart. `copy F`
+is a roll of the node's [files](duckdb.md#files): the table of 102400 trades into a file of Parquet, CSV or JSON by
+COPY, then emptied by DELETE, both through `Engine::query`. The Rust side is
+[publisher.rs](../crates/duckdb/benches/publisher.rs) of `nodenative-duckdb`. The C++ side is
+`samples/duckdb_publisher_benchmark.cpp`, nodenative `c29085d` (no change to the node since). Both load the library of
+DuckDB 2.0.1's release: its x86_64 code is the same file. The C++ trade has a `bool`; the Rust one a `u8` in its
+place, since records have no bool. `bench/duckdb_publisher.sh 3` ran them in turns, 3 rounds a turn; the table has the
+medians of the turns:
 
 | Case | C++, per row | Rust, per row | C++, per batch | Rust, per batch |
 |---|---:|---:|---:|---:|
-| batch 1 | 718.7 µs | 718.8 µs | 0.72 ms | 0.72 ms |
-| batch 16 | 45.3 µs | 44.5 µs | 0.72 ms | 0.71 ms |
-| batch 256 | 3.20 µs | 3.19 µs | 0.82 ms | 0.82 ms |
-| batch 4096 | 583 ns | 534 ns | 2.39 ms | 2.19 ms |
-| latest 16, alone | 180.4 µs | 177.7 µs | 2.89 ms | 2.84 ms |
-| latest 256, alone | 13.8 µs | 13.7 µs | 3.55 ms | 3.49 ms |
-| latest 4096, alone | 1.29 µs | 1.28 µs | 5.29 ms | 5.25 ms |
-| latency, alone: p50 | 0.85 ms | 0.82 ms | | |
-| latency, alone: p99 | 1.43 ms | 1.37 ms | | |
+| batch 1 | 714.3 µs | 722.8 µs | 0.71 ms | 0.72 ms |
+| batch 16 | 46.0 µs | 44.8 µs | 0.74 ms | 0.72 ms |
+| batch 256 | 3.22 µs | 3.02 µs | 0.82 ms | 0.77 ms |
+| batch 4096 | 570 ns | 597 ns | 2.33 ms | 2.45 ms |
+| latest 16 | 187.4 µs | 191.1 µs | 3.00 ms | 3.06 ms |
+| latest 256 | 14.3 µs | 14.3 µs | 3.67 ms | 3.66 ms |
+| latest 4096 | 1.45 µs | 1.44 µs | 5.95 ms | 5.90 ms |
+| latency: p50 | 1.11 ms | 0.76 ms | | |
+| latency: p99 | 1.71 ms | 1.97 ms | | |
+| latency alone: p50 | 0.85 ms | 0.82 ms | | |
+| latency alone: p99 | 1.43 ms | 1.37 ms | | |
+| copy parquet, alone | 484 ns | 502 ns | 49.6 ms a file | 51.4 ms a file |
+| copy csv, alone | 678 ns | 727 ns | 69.4 ms a file | 74.4 ms a file |
+| copy json, alone | 870 ns | 905 ns | 89.0 ms a file | 92.6 ms a file |
 
-2026-12-28 20:58 to 21:40. The load was 5.2, 2.9 and 3.4 at the turns of the first run, 4.4 to 3.1 in the others:
-indicative. The raw results are in [bench/results](../bench/results):
+All the cases: 2026-12-28 22:04 to 22:37, load 3.0, 3.3 and 4.9 at the turns. `copy` alone: 22:38 to 22:39, 5 turns,
+load 2.4 to 2.7. The latency alone: 21:32 to 21:34, load 3.3 to 4.3. Indicative. The raw results are in
+[bench/results](../bench/results):
 
-- [2026-12-28-i9-9980HK-duckdb-publisher.tsv](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher.tsv): all the
-  cases;
-- [2026-12-28-i9-9980HK-duckdb-publisher-latest.tsv](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-latest.tsv):
-  `CASE=latest`;
-- [2026-12-28-i9-9980HK-duckdb-publisher-pause.txt](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-pause.txt):
-  the latency alone, 3 turns.
+- [all the cases](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-files.tsv): the rows of the table but `alone`;
+- [`copy` alone](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-copy-alone.tsv): `CASE=copy`, 5 turns;
+- [the latency alone](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-pause.txt): 3 turns;
+- [`latest` and the latency](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-lat-alone.tsv): `CASE=lat`;
+- [all the cases, before Rust had `copy`](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher.tsv);
+- [`latest` alone, before Rust had `copy`](../bench/results/2026-12-28-i9-9980HK-duckdb-publisher-latest.tsv).
 
 - **The two programs cost the same.** A commit costs DuckDB about 0.7 ms whatever the size of the batch, and about
-  3 ms with `latest`. The node's own work is a small part, in both languages.
-- **The first run had Rust faster** in `latest 4096` (1.36 against 1.73 µs a row) and in the latency (0.74 against
-  1.13 ms). That run gives C++ its `copy` cases too, which Rust doesn't have yet: each round writes 102400 trades into
-  the table, copies them into a file and deletes them. Run alone, `latest` and the latency cost the same in both:
-  the table has those. Its `batch` rows come from the first run, `copy` and all.
+  3 ms with `latest`. The node's own work is a small part, in both languages. At this load, a case moves by 10 to 20%
+  from one turn to the next.
+- **A roll costs 0.5 to 0.9 µs a row**: 50 ms for a file of 102400 rows in Parquet, 70 ms in CSV, 90 ms in JSON. It
+  is DuckDB's COPY and DELETE in both, with the same library: alone, the turns go from 0.78 to 1.32 (Rust/C++), the
+  medians from 1.04 to 1.07. In the run of all the cases they are 1.10 to 1.18, with turns from 0.91 to 1.26. The
+  messages wait in the ring while their thread rolls: [Files](duckdb.md#files).
+- **The latency is the same alone, and not after the other cases.** The first run, before Rust had `copy`, had Rust
+  faster in `latest 4096` (0.79) and the latency (0.65): C++ alone ran its `copy` cases. That explains `latest`, the
+  same now that both run them, but not the latency. Its p50 is 1.11 ms in C++ and 0.76 in Rust after all the cases
+  (0.69), 1.00 and 0.90 after the `latest` cases (0.90), 0.85 and 0.82 alone. Its p99 goes the other way: 1.16, 1.00
+  and 0.96. Both get slower after the other cases, C++ more: not explained yet. The files don't change the latency
+  case of the node.
 - **A thread that sleeps costs about 60 µs here.** 200 µs apart, the Rust thread is still awake: `wait: sleep` sleeps
   after a millisecond without work. The C++ one sleeps at once. With 2 ms apart (`PAUSE_US=2000`), the Rust thread
   sleeps too: its p50 is 0.88 ms against 0.82 ms, and its p99 1.57 against 1.37 ms.

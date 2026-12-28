@@ -1,0 +1,11 @@
+# ROUNDS=1 CASE=copy cargo bench -p nodenative-duckdb --bench publisher: the first run of the copy cases, a smoke run.
+# Load 4.06 before, 3.38 after. The line of round 1 of copy parquet scrolled off: the median of one round is that line.
+round 1  copy parquet     693.4 ns per row    71006352 ns per file  (102400 rows)
+round 1  copy csv         821.0 ns per row    84067497 ns per file  (102400 rows)
+round 1  copy json       1069.7 ns per row   109535551 ns per file  (102400 rows)
+
+median of 1 rounds (min, max)
+copy parquet     693.4 ns per row (693.4, 693.4)    71006352 ns per file
+copy csv         821.0 ns per row (821.0, 821.0)    84067497 ns per file
+copy json       1069.7 ns per row (1069.7, 1069.7)   109535551 ns per file
+written 307200 rows, 75 commits, 0 failed

@@ -4,18 +4,19 @@
 // The macros of the records name `::nodenative`
 extern crate nodenative_core as nodenative;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nodenative_config::parse_yaml;
 use nodenative_core::table::Table;
+use nodenative_core::text::format_timestamp;
 use nodenative_core::{
     Flex, MainSymbol, NoSymbol, Publisher, SymbolId, SymbolIdOf, SymbolTable, element, message, symbol,
 };
-use nodenative_duckdb::DuckDbPublisher;
+use nodenative_duckdb::{DuckDbCounters, DuckDbPublisher};
 use nodenative_engine::{Engine, Node, NodeContext, NodeResult, Registry};
 
 #[element]
@@ -196,6 +197,8 @@ struct Counts {
     commits: u64,
     failed: u64,
     dropped: u64,
+    files: u64,
+    file_errors: u64,
 }
 
 /// An engine with the symbols A, B and C, a source on the engine's thread, and a publisher and a Pause on the thread
@@ -260,23 +263,22 @@ impl Fixture {
         self.engine.query(sql, Path::new(""), &[]).unwrap();
     }
 
-    /// Read on the test's thread: `written` first
-    fn counts(&mut self) -> Counts {
-        let counters = self.engine.with_node("toDuck", |node: &DuckDbPublisher| node.counters()).unwrap();
-        let written = counters.written();
-        Counts {
-            written,
-            commits: counters.commits(),
-            failed: counters.failed(),
-            dropped: counters.dropped(),
-        }
+    /// Its counters, which the test's thread reads, also after the stop
+    fn counters(&mut self) -> DuckDbCounters {
+        self.engine.with_node("toDuck", |node: &DuckDbPublisher| node.counters()).unwrap()
     }
 
-    /// Waits until `done`, 10 s at most
+    /// Read on the test's thread: `written` first
+    fn counts(&mut self) -> Counts {
+        counts_of(&self.counters())
+    }
+
+    /// Waits until `done`, 10 s at most. Reads the counters without a call to the node's thread, which would wake it.
     fn wait(&mut self, done: impl Fn(&Counts) -> bool) -> Counts {
+        let counters = self.counters();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let counts = self.counts();
+            let counts = counts_of(&counters);
             if done(&counts) {
                 return counts;
             }
@@ -482,7 +484,7 @@ fn config_errors() {
     has("messages: [Trades]", "messages: a map of message names to {table, mode}");
     has("messages: {}", "messages: a map of message names to {table, mode}");
     has("file: '', messages: { Trades: {} }", "file: a .duckdb file, e.g. data/trades.duckdb");
-    has("messages: { Trades: {} }, files: { path: x.parquet }", "files is not there yet");
+    has("messages: { Trades: {} }, fullDisruptorReport: true", "fullDisruptorReport is not there yet");
     has("messages: { Trades: {} }, other: 1", "unknown field `other`");
     has("create: true", "messages: the names to write");
     let mut engine = Engine::new(registry());
@@ -582,14 +584,14 @@ fn stop_writes_what_waits() {
     assert_eq!(f.rows("SELECT count(*), sum(id) FROM trades"), ["1000|500500"]);
 }
 
-/// An engine of a source of IDs without a table of symbols, and a publisher of `messages`
-fn id_engine(registry: Registry, messages: &str) -> Engine {
+/// An engine of a source of IDs without a table of symbols, and a publisher of `params` alone on its thread
+fn id_engine(registry: Registry, params: &str) -> Engine {
     let mut engine = Engine::new(registry);
     let text = format!(
         "threads: [{{ name: db }}]
 nodes:
   - {{ name: source, type: IdSource }}
-  - {{ name: toDuck, type: DuckDbPublisher, thread: db, params: {{ messages: {{ {messages} }} }} }}"
+  - {{ name: toDuck, type: DuckDbPublisher, thread: db, params: {{ {params} }} }}"
     );
     engine.configure(&parse_yaml(&text, "test.yaml").unwrap()).unwrap();
     engine
@@ -606,7 +608,7 @@ fn id_registry() -> Registry {
 fn symbols_and_databases() {
     let mut registry = id_registry();
     nodenative_duckdb::add_to(&mut registry).unwrap();
-    let mut f = Fixture { engine: id_engine(registry, "Trades: {}") };
+    let mut f = Fixture { engine: id_engine(registry, "messages: { Trades: {} }") };
     f.engine.start().unwrap();
     let source: Rc<IdSource> = f.engine.node("source").unwrap();
     source.trades.publish(SymbolId(7), &trade(1)).unwrap();
@@ -615,7 +617,7 @@ fn symbols_and_databases() {
 
     let mut registry = id_registry();
     registry.add_node::<DuckDbPublisher>("DuckDbPublisher").unwrap();
-    let error = id_engine(registry, "Trades: {}").start().unwrap_err().to_string();
+    let error = id_engine(registry, "messages: { Trades: {} }").start().unwrap_err().to_string();
     assert!(error.contains("node toDuck, pre_start_receive: SQL and Parquet need DuckDB"), "{error}");
 }
 
@@ -625,7 +627,7 @@ fn symbols_and_databases() {
 fn latest_of_any_id() {
     let mut registry = id_registry();
     nodenative_duckdb::add_to(&mut registry).unwrap();
-    let mut f = Fixture { engine: id_engine(registry, "Trades: { mode: latest }") };
+    let mut f = Fixture { engine: id_engine(registry, "messages: { Trades: { mode: latest } }") };
     f.engine.start().unwrap();
     let source: Rc<IdSource> = f.engine.node("source").unwrap();
     // The largest first: a vector of that length fails at once, without filling the memory
@@ -647,4 +649,307 @@ fn latest_of_any_id() {
     f.source().position(Some("A"), &trade(2));
     f.wait(|counts| counts.written == 2);
     assert_eq!(f.rows("SELECT symbol, id FROM positions ORDER BY id"), ["18446744073709551614|1", "A|2"]);
+}
+
+fn counts_of(counters: &DuckDbCounters) -> Counts {
+    let written = counters.written();
+    Counts {
+        written,
+        commits: counters.commits(),
+        failed: counters.failed(),
+        dropped: counters.dropped(),
+        files: counters.files(),
+        file_errors: counters.file_errors(),
+    }
+}
+
+/// A folder of its own for the files of a test, removed with it
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("nodenative-duckfiles-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    /// Its path in a config or a query: `/` between folders
+    fn text(&self) -> String {
+        self.0.to_string_lossy().replace('\\', "/")
+    }
+
+    /// The files under it, by their paths from it, sorted
+    fn files(&self) -> Vec<String> {
+        fn walk(dir: &Path, root: &Path, files: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, root, files);
+                } else {
+                    files.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&self.0, &self.0, &mut files);
+        files.sort();
+        files
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Today in UTC: `2026-12-28`
+fn today() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64;
+    format_timestamp(now)[..10].to_owned()
+}
+
+// Files by rows: a batch rolls whole, the table empties into the file, and the stop writes the last one
+#[test]
+fn files_by_rows() {
+    let dir = TempDir::new("rows");
+    {
+        let params =
+            "messages: { Trades: {} }, files: { path: 'DIR/{table}/{date}-{time}.parquet', rows: 20 }";
+        let mut f = Fixture::new(&params.replace("DIR", &dir.text()));
+        f.batch(|source| {
+            for id in 1..=25 {
+                source.trade(Some("A"), &trade(id));
+            }
+        });
+        f.wait(|counts| counts.files == 1);
+        assert_eq!(f.rows("SELECT count(*) FROM trades"), ["0"]);
+        for id in 26..=28 {
+            f.source().trade(Some("B"), &trade(id));
+        }
+        let counts = f.wait(|counts| counts.written == 28);
+        assert_eq!(counts.files, 1, "3 rows wait for 20");
+        assert_eq!(f.rows("SELECT count(*) FROM trades"), ["3"]);
+        let counters = f.counters();
+        f.engine.stop().unwrap();
+        assert_eq!((counters.files(), counters.file_errors()), (2, 0));
+        assert_eq!(f.rows("SELECT count(*) FROM trades"), ["0"]);
+    }
+    let files = dir.files();
+    assert_eq!(files.len(), 2, "{files:?}");
+    for file in &files {
+        // trades/2026-12-28-205812.parquet, or -1 before .parquet if the second is that of the first file
+        let name = file.strip_prefix("trades/").and_then(|name| name.strip_suffix(".parquet")).unwrap_or("");
+        let name = name.strip_suffix("-1").unwrap_or(name);
+        let (date, time) = name.split_at(name.len().min(10));
+        let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+        let shape = date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-';
+        assert!(shape && time.len() == 7 && time.starts_with('-') && digits(&time[1..]), "{file}");
+    }
+    // A duration as its nanoseconds: Parquet's INTERVAL has milliseconds, and none below 0
+    let reader = Fixture::new("messages: { Trades: {} }");
+    let sql = "SELECT count(*), sum(id), min(time), max(note), min(age), typeof(min(age)) \
+               FROM read_parquet('DIR/trades/*.parquet')";
+    assert_eq!(
+        reader.rows(&sql.replace("DIR", &dir.text())),
+        ["28|406|2025-12-20T10:00:00.123457001Z|it's #9|-42000000|BIGINT"]
+    );
+}
+
+// Files by time: at the end of each period, append empties its table, latest writes all its rows when some changed;
+// a name that is taken gets -1, -2...
+#[test]
+fn files_every_period() {
+    let dir = TempDir::new("every");
+    let params = "messages: { Trades: {}, Positions: { mode: latest } }, \
+                  files: { path: 'DIR/{table}.csv', every: 600ms }";
+    let mut f = Fixture::new(&params.replace("DIR", &dir.text()));
+    // Written together: in the files of one period
+    f.batch(|source| {
+        source.trade(Some("A"), &trade(1));
+        source.position(Some("A"), &trade(1));
+        source.position(Some("B"), &trade(2));
+    });
+    f.wait(|counts| counts.files == 2);
+    f.source().position(Some("A"), &trade(3)); // at the start of the next period: in a file at its end
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(f.counts().files, 2);
+    assert_eq!(f.rows("SELECT count(*) FROM trades"), ["0"]);
+    assert_eq!(f.rows("SELECT count(*) FROM positions"), ["2"]);
+    f.wait(|counts| counts.files == 3);
+    std::thread::sleep(Duration::from_millis(1300)); // two periods without a change: no file
+    assert_eq!(f.counts().files, 3);
+    assert_eq!(dir.files(), ["positions-1.csv", "positions.csv", "trades.csv"]);
+    let read = |file: &str, columns: &str| {
+        f.rows(&format!("SELECT {columns} FROM read_csv('{}/{file}') ORDER BY symbol", dir.text()))
+    };
+    assert_eq!(read("positions-1.csv", "symbol, id"), ["A|3", "B|2"]);
+    assert_eq!(read("positions.csv", "symbol, id"), ["A|1", "B|2"]);
+    assert_eq!(read("trades.csv", "symbol, id, \"inner.y\""), ["A|1|-1"]);
+    // The text of an interval, the nanoseconds of a time
+    let text = std::fs::read_to_string(dir.0.join("trades.csv")).unwrap();
+    assert!(text.contains(",2025-12-20 10:00:00.123457001,-00:00:00.0015,"), "{text}");
+}
+
+// A file of a period waits for its end, and is named by its start, in UTC
+#[test]
+fn files_of_a_period() {
+    let dir = TempDir::new("period");
+    let params = "messages: { Trades: {}, Positions: { mode: latest } }, \
+                  files: { path: 'DIR/{table}-{date}-{time}.parquet', every: 1d }";
+    let mut f = Fixture::new(&params.replace("DIR", &dir.text()));
+    f.source().trade(Some("A"), &trade(1));
+    f.source().position(Some("A"), &trade(1));
+    f.wait(|counts| counts.written == 2);
+    std::thread::sleep(Duration::from_millis(1100)); // its ticks: a second at most
+    let counters = f.counters();
+    assert_eq!(counters.files(), 0);
+    f.engine.stop().unwrap();
+    assert_eq!(counters.files(), 2);
+    let today = today();
+    assert_eq!(
+        dir.files(),
+        [format!("positions-{today}-000000.parquet"), format!("trades-{today}-000000.parquet")]
+    );
+}
+
+// JSON, a row per line; a roll that fails is undone: its rows wait for the next one
+#[test]
+fn files_that_fail() {
+    let dir = TempDir::new("fail");
+    std::fs::create_dir(dir.0.join("trades.jsonl.tmp")).unwrap(); // COPY can't write it
+    let mut f = Fixture::new(&format!(
+        "messages: {{ Trades: {{}} }}, files: {{ path: '{}/{{table}}.jsonl', rows: 2 }}",
+        dir.text()
+    ));
+    f.source().trade(Some("A"), &trade(1));
+    f.source().trade(Some("A"), &trade(2));
+    let counts = f.wait(|counts| counts.file_errors == 1);
+    assert_eq!(counts.files, 0);
+    assert_eq!(f.rows("SELECT count(*) FROM trades"), ["2"], "not deleted");
+    std::fs::remove_dir(dir.0.join("trades.jsonl.tmp")).unwrap();
+    f.source().trade(Some("B"), &trade(3));
+    let counts = f.wait(|counts| counts.files == 1);
+    assert_eq!(counts.file_errors, 1);
+    assert_eq!(f.rows("SELECT count(*) FROM trades"), ["0"]);
+    assert_eq!(dir.files(), ["trades.jsonl"]);
+    let sql = format!("SELECT symbol, id, note FROM read_json('{}/trades.jsonl') ORDER BY id", dir.text());
+    assert_eq!(f.rows(&sql), ["A|1|it's #1", "A|2|it's #2", "B|3|it's #3"]);
+    // An object per line
+    let text = std::fs::read_to_string(dir.0.join("trades.jsonl")).unwrap();
+    assert_eq!(text.lines().filter(|line| line.starts_with('{') && line.ends_with('}')).count(), 3, "{text}");
+    assert!(text.contains(r#""time":"2025-12-20 10:00:00.123457001","age":"-00:00:00.0015""#), "{text}");
+}
+
+// A roll that fails after its COPY, at the DELETE: the file.tmp is removed, and the rows wait in the table
+#[test]
+fn files_that_fail_after_the_copy() {
+    let dir = TempDir::new("delete");
+    let mut f = Fixture::configured(&format!(
+        "messages: {{ Trades: {{}} }}, create: false, files: {{ path: '{}/{{table}}.csv', rows: 3 }}",
+        dir.text()
+    ));
+    f.sql(&trades_table("trades", &[("id", "UBIGINT PRIMARY KEY")]));
+    f.sql("CREATE TABLE refs (id UBIGINT REFERENCES trades (id))");
+    f.engine.start().unwrap();
+    f.source().trade(Some("A"), &trade(1));
+    f.source().trade(Some("A"), &trade(2));
+    f.wait(|counts| counts.written == 2);
+    f.sql("INSERT INTO refs VALUES (1)"); // the DELETE of trade 1 fails
+    f.source().trade(Some("B"), &trade(3));
+    let counts = f.wait(|counts| counts.file_errors == 1);
+    assert_eq!(counts.files, 0);
+    assert_eq!(dir.files(), Vec::<String>::new(), "the file of the COPY removed");
+    assert_eq!(f.rows("SELECT count(*) FROM trades"), ["3"]);
+    f.sql("DELETE FROM refs");
+    f.source().trade(Some("B"), &trade(4));
+    f.wait(|counts| counts.files == 1);
+    assert_eq!(dir.files(), ["trades.csv"]);
+    let sql = format!("SELECT count(*), sum(id) FROM read_csv('{}/trades.csv')", dir.text());
+    assert_eq!(f.rows(&sql), ["4|10"]);
+}
+
+// The node alone on its thread, which sleeps: it wakes at the end of the period for the file
+#[test]
+fn files_wake_the_thread() {
+    let dir = TempDir::new("wake");
+    let mut registry = id_registry();
+    nodenative_duckdb::add_to(&mut registry).unwrap();
+    let params = format!(
+        "messages: {{ Trades: {{}} }}, files: {{ path: '{}/{{table}}.csv', every: 300ms }}",
+        dir.text()
+    );
+    let mut f = Fixture { engine: id_engine(registry, &params) };
+    f.engine.start().unwrap();
+    let source: Rc<IdSource> = f.engine.node("source").unwrap();
+    source.trades.publish(SymbolId(7), &trade(1)).unwrap();
+    f.wait(|counts| counts.files == 1);
+    assert_eq!(dir.files(), ["trades.csv"]);
+}
+
+// In a .duckdb file, the rows that an earlier run couldn't roll go into the next file
+#[test]
+fn files_of_an_earlier_run() {
+    let dir = TempDir::new("earlier");
+    let params = "file: 'DIR/store.duckdb', messages: { Trades: {} }, \
+                  files: { path: 'DIR/out/{table}.parquet', format: parquet }";
+    let params = params.replace("DIR", &dir.text());
+    std::fs::create_dir_all(dir.0.join("out/trades.parquet.tmp")).unwrap();
+    {
+        let mut f = Fixture::new(&params);
+        f.source().trade(Some("A"), &trade(1));
+        f.source().trade(Some("A"), &trade(2));
+        f.wait(|counts| counts.written == 2);
+        let counters = f.counters();
+        f.engine.stop().unwrap();
+        assert_eq!((counters.files(), counters.file_errors()), (0, 1));
+    }
+    std::fs::remove_dir(dir.0.join("out/trades.parquet.tmp")).unwrap();
+    let mut f = Fixture::new(&params); // nothing new
+    let counters = f.counters();
+    f.engine.stop().unwrap();
+    assert_eq!(counters.files(), 1);
+    let sql = format!("SELECT count(*), sum(id) FROM read_parquet('{}/out/trades.parquet')", dir.text());
+    assert_eq!(f.rows(&sql), ["2|3"]);
+}
+
+#[test]
+fn files_errors() {
+    let error = |files: &str, messages: &str| {
+        config(&format!("messages: {{ {messages} }}, files: {files}"), "test.yaml")
+            .err()
+            .unwrap_or_else(|| "no error".into())
+    };
+    let has = |files: &str, part: &str| {
+        let error = error(files, "Trades: {}");
+        assert!(error.contains(part), "{part}: {error}");
+    };
+    has("{ every: 1h }", "files: {format, path, every, rows}");
+    has("[a.csv]", "files: {format, path, every, rows}");
+    has("{ path: a.csv, size: 1 }", "files: unknown key size (format, path, every, rows)");
+    has("{ path: '{table}-{hour}.csv' }", "files: path: unknown {hour}: {table}, {date} or {time}");
+    has("{ path: '{table}.txt' }", "files: format: parquet, csv or json, or a path that ends with one");
+    has("{ path: '{table}.csv', format: xml }", "files: format: parquet, csv or json");
+    has("{ path: '{table}.csv', format: jsonl }", "files: format: parquet, csv or json");
+    has("{ path: '{table}.csv', every: 0 }", "files: every: a duration, e.g. 1h");
+    has("{ path: '{table}.csv', every: 0s }", "files: every: a duration, e.g. 1h");
+    has("{ path: '{table}.csv', every: 1x }", "files: every: a duration, e.g. 1h");
+    has("{ path: '{table}.csv', rows: 0 }", "files: rows: 1 or more");
+    has("{ path: '{table}.csv', rows: -1 }", "files: rows: 1 or more");
+    let two = error("{ path: 'all-{date}.csv' }", "Trades: {}, Positions: {}");
+    assert!(two.contains("files: path: {table} in it, for the files of each table"), "{two}");
+    assert_eq!(error("{ path: 'all-{date}.csv' }", "Trades: {}"), "no error", "one table");
+    assert_eq!(error("{ path: 'all.ndjson' }", "Trades: {}"), "no error");
+    assert_eq!(
+        error("{ path: '{table}/{date}/{time}.out', format: json, every: 1d, rows: 10 }", "Trades: {}"),
+        "no error"
+    );
+    // The place of the value: the node is the last line of the config
+    let params = "messages: { Trades: {} }, files: { path: '{table.csv' }";
+    let text = config_text(params);
+    let (line, column) =
+        (text.lines().count(), text.lines().last().unwrap().find("'{table.csv'").unwrap() + 1);
+    let expected = format!("node toDuck, new: test.yaml:{line}:{column}: files: path: a {{ without }}");
+    assert_eq!(config(params, "test.yaml").err().unwrap(), expected);
 }
