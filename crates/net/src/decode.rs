@@ -46,6 +46,8 @@ pub(crate) struct Decoder {
     pub(crate) conflated: Cell<u64>,
     /// Heartbeats that came with the live messages: not those that end latest values
     pub(crate) heartbeats: Cell<u64>,
+    /// Messages copied to give their `SymbolIdOf` fields our IDs
+    pub(crate) translated: Cell<u64>,
     /// With `snapshot` or `recover`: the latest values and the live messages meet, and only a newer message of a name
     /// and symbol is published
     track_keys: bool,
@@ -97,8 +99,7 @@ struct RefMap {
     frames: u64,
     /// Our table, and the bytes of its symbols it reads ([`RecordInfo::common_prefix`]); `None` for none
     table: Option<(u32, u32)>,
-    /// By the publisher's index: the ID in our table, `UNDEFINED` for one not there
-    symbols: Vec<SymbolId>,
+    symbols: IdMap,
     /// The publisher's indexes of the symbols received partly filled: the bytes filled so far
     partly: HashMap<u64, u32>,
     /// The map of each `SymbolIdOf` field of our table's symbols, once `described`
@@ -111,13 +112,97 @@ impl RefMap {
         Self {
             frames,
             table,
-            symbols: Vec::new(),
+            symbols: IdMap::default(),
             partly: HashMap::new(),
             refs: Vec::new(),
             described: false,
         }
     }
 }
+
+/// The IDs of the symbols of a table of the publisher in ours
+#[derive(Default)]
+struct IdMap {
+    /// By the publisher's index: the ID in our table, `UNDEFINED` for one not there
+    ours: Vec<SymbolId>,
+    /// The publisher's indexes below it have the same ID in our table. A table that only this subscriber fills gets
+    /// the publisher's IDs when the symbols come in the order of their IDs, as from a feed whose table grows as it
+    /// publishes: each new symbol goes before its first message.
+    same: u64,
+}
+
+impl IdMap {
+    /// Our ID of the publisher's `index`, once its Symbol frame came
+    fn set(&mut self, index: usize, id: SymbolId) {
+        self.ours[index] = id;
+        while let Some(&id) = self.ours.get(self.same as usize)
+            && id == SymbolId(self.same)
+        {
+            self.same += 1;
+        }
+    }
+}
+
+/// The maps of the `SymbolIdOf` fields of a name of the publisher, by field of our version of its message
+#[derive(Default)]
+struct FieldMaps {
+    maps: Vec<Map>,
+    /// The [`IdMap::same`] of the map of each field, kept as the maps grow: a message whose IDs are below them, or
+    /// `UNDEFINED`, is ours as it came
+    same: Vec<u64>,
+    /// When all the fields are in the struct: each ID, with the `same` of its field. A loop over them costs less than
+    /// one over the fields, which checks the sizes of an older version.
+    ids: Vec<IdLimit>,
+    /// The bytes of the struct that `ids` need; `u32::MAX` when a field is in the elements of an array
+    ids_end: u32,
+}
+
+/// An ID in the struct of a message, and the [`IdMap::same`] of its field
+#[derive(Clone, Copy)]
+struct IdLimit {
+    offset: u32,
+    field: u32,
+    same: u64,
+}
+
+impl FieldMaps {
+    /// The maps of the fields at `places`. Their `same` is 0 until [`Source::refresh_same`].
+    fn new(maps: Vec<Map>, places: &[SymbolIdPlace]) -> Self {
+        let mut ids = Vec::new();
+        let mut ids_end = 0;
+        for (field, place) in (0..).zip(places) {
+            if place.array.is_some() {
+                ids_end = u32::MAX;
+                continue;
+            }
+            for i in 0..place.count {
+                ids.push(IdLimit { offset: place.offset + i * 8, field, same: 0 });
+            }
+            ids_end = ids_end.max(place.offset + place.count * 8);
+        }
+        Self { same: vec![0; maps.len()], maps, ids, ids_end }
+    }
+
+    /// Whether the `SymbolIdOf` fields of a record of the publisher name only symbols that have the same ID here, or
+    /// none. `fixed_size`: the bytes of its struct, at most ours.
+    #[inline]
+    fn same_ids(&self, info: &RecordInfo, places: &[SymbolIdPlace], record: &[u8], fixed_size: u32) -> bool {
+        // UNDEFINED + 1 is 0
+        if fixed_size >= self.ids_end {
+            return self.ids.iter().all(|id| {
+                let at = id.offset as usize;
+                u64::from_ne_bytes(record[at..at + 8].try_into().unwrap()).wrapping_add(1) <= id.same
+            });
+        }
+        info.all_symbol_ids(places, record, fixed_size, |place, id| {
+            id.0.wrapping_add(1) <= self.same.get(place).copied().unwrap_or(0)
+        })
+    }
+}
+
+/// Of a name whose Name frame didn't come
+static NO_FIELDS: FieldMaps =
+    FieldMaps { maps: Vec::new(), same: Vec::new(), ids: Vec::new(), ids_end: u32::MAX };
 
 /// What a publisher told: its session, names and sequence
 #[derive(Default)]
@@ -128,12 +213,15 @@ pub(crate) struct Source {
     names: Vec<RemoteName>,
     /// Of the next message, 0 before the first
     next_sequence: u64,
-    /// By the publisher's index: the ID in our table, `UNDEFINED` for one not there
-    symbols: Vec<SymbolId>,
+    /// Of the table of the messages' symbols
+    symbols: IdMap,
+    /// A map of the publisher's tables has an index with the same ID in ours: the fields of the messages are compared
+    /// before they are copied. A subscriber whose tables have symbols of their own first pays nothing.
+    any_same: bool,
     /// The publisher's indexes of the symbols received partly filled: the bytes filled so far
     partly: HashMap<u64, u32>,
     /// By the publisher's number of a name: the map of each `SymbolIdOf` field of our version of its message
-    name_maps: Vec<Vec<Map>>,
+    name_maps: Vec<FieldMaps>,
     /// The map of each `SymbolIdOf` field of the symbols of our table, once `main_described`
     main_refs: Vec<Map>,
     main_described: bool,
@@ -227,6 +315,7 @@ impl Decoder {
             gaps: Cell::new(0),
             conflated: Cell::new(0),
             heartbeats: Cell::new(0),
+            translated: Cell::new(0),
             track_keys: false,
         })
     }
@@ -472,16 +561,22 @@ impl Decoder {
         let index = view.symbol.index; // below MAX_SYMBOLS
         let filled = view.filled().min(prefix);
         let (symbols, partly) = source.symbols_of(map);
-        if symbols.len() <= index as usize {
-            symbols.resize(index as usize + 1, SymbolId::UNDEFINED);
+        if symbols.ours.len() <= index as usize {
+            symbols.ours.resize(index as usize + 1, SymbolId::UNDEFINED);
         }
-        let local = symbols[index as usize];
+        let local = symbols.ours[index as usize];
         if !local.is_defined() {
             let id = self.intern_symbol(source, map, prefix, view);
             let (symbols, partly) = source.symbols_of(map);
-            symbols[index as usize] = id;
+            let before = symbols.same;
+            symbols.set(index as usize, id);
+            let grew = symbols.same != before;
             if id.is_defined() && filled < prefix {
                 partly.insert(index, filled);
+            }
+            if grew {
+                source.any_same = true;
+                source.refresh_same();
             }
         } else if let Some(&before) = partly.get(&index)
             && filled > before
@@ -596,7 +691,7 @@ impl Decoder {
         let Some(at) = remote.local else { return };
         let id = view.name.name_id as usize;
         if source.name_maps.len() <= id {
-            source.name_maps.resize_with(id + 1, Vec::new);
+            source.name_maps.resize_with(id + 1, FieldMaps::default);
         }
         let locals = self.locals.borrow();
         let local = &locals[at];
@@ -608,13 +703,15 @@ impl Decoder {
                     self.kind, self.name, self.names[at].name, source.publisher
                 );
             }
-            source.name_maps[id] = vec![Map::None; local.refs.len()];
+            source.name_maps[id] = FieldMaps::new(vec![Map::None; local.refs.len()], &local.refs);
             return;
         }
         let maps = source.ref_maps.len();
         let of = format!("message {}", self.names[at].name);
-        source.name_maps[id] =
+        let fields =
             self.map_fields(source, tables, view, (&local.refs, &local.ref_tables), None, first, &of);
+        source.name_maps[id] = FieldMaps::new(fields, &local.refs);
+        source.refresh_same();
         if source.ref_maps.len() != maps {
             self.describe(source, tables, view);
         }
@@ -760,7 +857,7 @@ impl Decoder {
         let symbol = match (&self.symbols, view.message.symbol) {
             (_, wire::NO_SYMBOL) => SymbolId::UNDEFINED,
             (None, index) => SymbolId(index),
-            (Some(_), index) => match source.symbols.get(index as usize) {
+            (Some(_), index) => match source.symbols.ours.get(index as usize) {
                 Some(&id) if id.is_defined() => id,
                 _ => {
                     drop(); // its Symbol frame didn't come, or the symbol is not in our table
@@ -787,9 +884,19 @@ impl Decoder {
         }
         let mut buffers = self.buffers.borrow_mut();
         if !refs.is_empty() {
-            let maps = source.name_maps.get(view.message.name_id as usize).map_or(&[][..], Vec::as_slice);
-            match translated(source, maps, info, refs, remote.fixed_size, record, &mut buffers.copy) {
-                Some(copy) => record = copy,
+            let fields = source.name_maps.get(view.message.name_id as usize).unwrap_or(&NO_FIELDS);
+            let fixed_size = remote.fixed_size.min(info.size);
+            match with_our_ids(
+                source,
+                fields,
+                info,
+                refs,
+                fixed_size,
+                record,
+                &mut buffers.copy,
+                &self.translated,
+            ) {
+                Some(ours) => record = ours,
                 None => {
                     drop(); // a symbol whose Symbol frame didn't come, or that no table of ours reads
                     return Ok(());
@@ -830,10 +937,38 @@ impl Decoder {
     }
 }
 
-/// A copy of a record of the publisher whose `SymbolIdOf` fields have our IDs, in the publisher's layout: only those
-/// it sent, in the first `fixed_size` bytes of its struct and in its elements. `None` if one has none here: the
-/// publisher didn't send its symbol, or our tables don't read it.
+/// The map of the `SymbolIdOf` field at `place`: none for a name whose maps are not known
+#[inline]
+fn map_of(maps: &[Map], place: usize) -> Map {
+    maps.get(place).copied().unwrap_or_default()
+}
+
+/// A record of the publisher whose `SymbolIdOf` fields have our IDs: the record itself when they are the publisher's
+/// ([`FieldMaps::same`]), else its copy in `buffer` ([`translated`], counted in `copies`). Out of line: the messages
+/// without fields keep their registers.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
+fn with_our_ids<'a>(
+    source: &Source,
+    fields: &FieldMaps,
+    info: &RecordInfo,
+    places: &[SymbolIdPlace],
+    fixed_size: u32,
+    record: &'a [u8],
+    buffer: &'a mut Vec<u64>,
+    copies: &Cell<u64>,
+) -> Option<&'a [u8]> {
+    if source.any_same && fields.same_ids(info, places, record, fixed_size) {
+        return Some(record);
+    }
+    copies.set(copies.get() + 1);
+    translated(source, &fields.maps, info, places, fixed_size, record, buffer)
+}
+
+/// A copy of a record of the publisher whose `SymbolIdOf` fields have our IDs, in the publisher's layout: only those
+/// it sent, in the first `fixed_size` bytes of its struct (at most ours) and in its elements. `None` if one has none
+/// here: the publisher didn't send its symbol, or our tables don't read it.
+#[inline]
 fn translated<'a>(
     source: &Source,
     maps: &[Map],
@@ -845,11 +980,11 @@ fn translated<'a>(
 ) -> Option<&'a [u8]> {
     let copy = copy_aligned(buffer, record);
     let mut all = true;
-    info.map_symbol_ids(places, copy, fixed_size.min(info.size), |place, id| {
+    info.map_symbol_ids(places, copy, fixed_size, |place, id| {
         if id == SymbolId::UNDEFINED {
             return id;
         }
-        let ours = source.our_symbol(maps.get(place).copied().unwrap_or_default(), id);
+        let ours = source.our_symbol(map_of(maps, place), id);
         all &= ours.is_defined();
         ours
     });
@@ -882,7 +1017,7 @@ impl Source {
     /// is partly filled there
     #[inline]
     fn known(&self, index: u64) -> bool {
-        self.partly.is_empty() && self.symbols.get(index as usize).is_some_and(|id| id.is_defined())
+        self.partly.is_empty() && self.symbols.ours.get(index as usize).is_some_and(|id| id.is_defined())
     }
 
     /// Our ID of a symbol of the publisher, by the map of its field: `UNDEFINED` if its Symbol frame didn't come, or
@@ -893,12 +1028,35 @@ impl Source {
             Map::Main => &self.symbols,
             Map::Table(m) => &self.ref_maps[m as usize].symbols,
         };
-        symbols.get(index.0 as usize).copied().unwrap_or(SymbolId::UNDEFINED)
+        symbols.ours.get(index.0 as usize).copied().unwrap_or(SymbolId::UNDEFINED)
+    }
+
+    /// The [`IdMap::same`] of a map: 0 for none
+    fn same_of(&self, map: Map) -> u64 {
+        match map {
+            Map::None => 0,
+            Map::Main => self.symbols.same,
+            Map::Table(m) => self.ref_maps[m as usize].symbols.same,
+        }
+    }
+
+    /// The [`FieldMaps::same`] of each name, after a map grew or a name was mapped
+    fn refresh_same(&mut self) {
+        for n in 0..self.name_maps.len() {
+            for f in 0..self.name_maps[n].maps.len() {
+                let same = self.same_of(self.name_maps[n].maps[f]);
+                self.name_maps[n].same[f] = same;
+            }
+            let fields = &mut self.name_maps[n];
+            for id in &mut fields.ids {
+                id.same = fields.same[id.field as usize];
+            }
+        }
     }
 
     /// The IDs of the publisher's symbols in our table of the messages' symbols (`map` `None`) or of a `RefMap`, and
     /// those received partly filled
-    fn symbols_of(&mut self, map: Option<usize>) -> (&mut Vec<SymbolId>, &mut HashMap<u64, u32>) {
+    fn symbols_of(&mut self, map: Option<usize>) -> (&mut IdMap, &mut HashMap<u64, u32>) {
         match map {
             None => (&mut self.symbols, &mut self.partly),
             Some(m) => {
@@ -978,8 +1136,60 @@ mod tests {
             gaps: Cell::new(0),
             conflated: Cell::new(0),
             heartbeats: Cell::new(0),
+            translated: Cell::new(0),
             track_keys: false,
         }
+    }
+
+    /// The IDs of a message whose fields are all in its struct are compared in one loop, unless the publisher's struct
+    /// is smaller than ours (an older version): then those that it has, as `all_symbol_ids` reads them
+    #[test]
+    fn same_ids_of_the_struct() {
+        let info = <nodenative_core::MainSymbol as nodenative_core::Record>::INFO;
+        let symbols = info;
+        let places = [
+            SymbolIdPlace { offset: 8, count: 1, array: None, symbols },
+            SymbolIdPlace { offset: 16, count: 2, array: None, symbols },
+        ];
+        let mut fields = FieldMaps::new(vec![Map::Main, Map::Main], &places);
+        assert_eq!((fields.ids.len(), fields.ids_end), (3, 32));
+        fields.same = vec![3, 2];
+        for id in &mut fields.ids {
+            id.same = fields.same[id.field as usize];
+        }
+        let record = |ids: [u64; 3]| -> Vec<u8> {
+            [7, ids[0], ids[1], ids[2]].iter().flat_map(|id| id.to_ne_bytes()).collect()
+        };
+        let same = |record: &[u8]| fields.same_ids(info, &places, record, record.len() as u32);
+        let undefined = SymbolId::UNDEFINED.0;
+        assert!(same(&record([2, 1, undefined])), "below the same of each field, or UNDEFINED");
+        assert!(!same(&record([3, 1, 1])), "3 is not below 3");
+        assert!(!same(&record([0, 1, 2])), "the last ID of the fixed array");
+        assert!(same(&record([2, 5, 5])[..16]), "an older publisher: the field it has");
+        assert!(!same(&record([4, 0, 0])[..16]));
+        let in_arrays = [SymbolIdPlace { array: Some(0), ..places[0] }];
+        assert_eq!(
+            FieldMaps::new(vec![Map::Main], &in_arrays).ids_end,
+            u32::MAX,
+            "elements: by their places"
+        );
+    }
+
+    /// Each field gets the `same` of its map: the table of the messages' symbols, another table, or 0 without one
+    #[test]
+    fn the_same_of_each_field() {
+        let symbols = <nodenative_core::MainSymbol as nodenative_core::Record>::INFO;
+        let place = |offset| SymbolIdPlace { offset, count: 1, array: None, symbols };
+        let mut source = Source::default();
+        source.symbols.same = 3;
+        source.ref_maps.push(RefMap::new(0, None));
+        source.ref_maps[0].symbols.same = 5;
+        let places = [place(0), place(8), place(16)];
+        source.name_maps.push(FieldMaps::new(vec![Map::Main, Map::Table(0), Map::None], &places));
+        source.refresh_same();
+        let fields = &source.name_maps[0];
+        assert_eq!(fields.same, [3, 5, 0]);
+        assert_eq!(fields.ids.iter().map(|id| id.same).collect::<Vec<_>>(), [3, 5, 0]);
     }
 
     fn hello(session: u64, publisher: &str) -> Vec<u8> {

@@ -215,6 +215,13 @@ impl TcpSubscriber {
         self.decoder.gaps.get()
     }
 
+    /// Messages copied to give their `SymbolIdOf` fields our IDs. Those whose fields name only symbols that have the
+    /// same ID here as at the publisher are published as they came: a table that only this subscriber fills gets the
+    /// publisher's IDs.
+    pub fn translated(&self) -> u64 {
+        self.decoder.translated.get()
+    }
+
     /// Messages published that were the latest of their name and symbol, sent instead of those missed
     pub fn conflated(&self) -> u64 {
         self.decoder.conflated.get()

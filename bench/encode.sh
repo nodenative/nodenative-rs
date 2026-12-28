@@ -9,7 +9,8 @@
 # prints the median of ROUNDS rounds (25) of 1000 messages; this script runs them in turns, so that a change of the
 # machine's speed hits all, and prints the median of the turns. RUST is the Rust program, built by the script if not
 # given (a build with other RUSTFLAGS: aligned functions). RUST_BEFORE is a Rust program built before a change: a third
-# one in the turns, `rust-before`. Refuses a busy machine: it gives wrong numbers. FORCE=1 runs anyway.
+# one in the turns, `rust-before`. MODE=same runs both in the mode `same`: the subscriber's tables get the publisher's
+# IDs. Refuses a busy machine: it gives wrong numbers. FORCE=1 runs anyway.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 turns=${1:-7}
@@ -48,9 +49,9 @@ for ((turn = 1; turn <= turns; turn++)); do
   for ((i = 0; i < count; i++)); do
     program=${programs[(i + turn) % count]} # another one is first in each turn
     case $program in
-    cpp) "$cpp" "$rounds" | rows cpp "$turn" >>"$raw" ;;
-    rust) ROUNDS=$rounds "$rust" | rows rust "$turn" >>"$raw" ;;
-    rust-before) ROUNDS=$rounds "$RUST_BEFORE" | rows rust-before "$turn" >>"$raw" ;;
+    cpp) "$cpp" "$rounds" ${MODE:+"$MODE"} | rows cpp "$turn" >>"$raw" ;;
+    rust) ROUNDS=$rounds MODE=${MODE:-} "$rust" | rows rust "$turn" >>"$raw" ;;
+    rust-before) ROUNDS=$rounds MODE=${MODE:-} "$RUST_BEFORE" | rows rust-before "$turn" >>"$raw" ;;
     esac
   done
 done

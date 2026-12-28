@@ -99,6 +99,34 @@ fn places_of_a_record() {
     assert_eq!(OptionSym::INFO.symbol_id_places()[0].offset, offset_of!(OptionSym, underlying) as u32);
 }
 
+/// `all_symbol_ids` reads the IDs as `symbol_ids` does, and stops at the first that fails, in the struct or in the
+/// elements
+#[test]
+fn all_the_ids_of_a_record() {
+    let info = <Flex<BasketMsg>>::INFO;
+    let mut basket = BasketMsg::boxed(4);
+    basket.pair = [Leg { qty: 0, stock: id(1) }, Leg { qty: 0, stock: id(2) }];
+    let mut legs = basket.array_mut(BasketMsg::LEGS);
+    legs.push(Leg { qty: 1, stock: id(3) }).unwrap();
+    legs.push(Leg { qty: 2, stock: id(5) }).unwrap();
+    let places = info.symbol_id_places();
+    let all_below = |limit: u64| {
+        let mut read = Vec::new();
+        let all = info.all_symbol_ids(&places, basket.raw().bytes(), info.size, |place, id| {
+            read.push((place, id.0));
+            id.0 < limit
+        });
+        (all, read)
+    };
+    assert_eq!(all_below(6), (true, vec![(0, 1), (1, 2), (2, 3), (2, 5)]));
+    assert_eq!(all_below(5), (false, vec![(0, 1), (1, 2), (2, 3), (2, 5)]), "the last element");
+    assert_eq!(all_below(3), (false, vec![(0, 1), (1, 2), (2, 3)]), "the first element");
+    assert_eq!(all_below(2), (false, vec![(0, 1), (1, 2)]), "the struct");
+    let dims_end = info.dims_offset as usize + size_of::<Dim>();
+    let elements = info.all_symbol_ids(&places, basket.raw().bytes(), dims_end as u32, |_, id| id.0 >= 3);
+    assert!(elements, "the elements only: the pair is beyond the bytes read");
+}
+
 /// Each ID, in the elements too, read or written; none beyond the bytes read
 #[test]
 fn ids_of_a_record() {
