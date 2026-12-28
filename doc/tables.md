@@ -94,7 +94,8 @@ CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its parents also
 field: `name` for `h.name`, also for a parent of a parent. The cell is converted to the type of the field: a text is
 parsed as in a CSV, and a number must fit. A null cell leaves the default of the field: 0 in a symbol, which has no
 defaults ([versions](records.md#versions)), `SymbolId::UNDEFINED` in a `SymbolIdOf`. Columns without a field are
-ignored; a field without a column is an error. Records with arrays are refused.
+ignored; a field without a column is an error. Records with arrays are refused. A wrong cell gives its place: table,
+row and column. A row of 8 columns takes about 100 ns, as in C++ ([benchmarks](benchmarks.md#tables)).
 
 ```rust
 use nodenative::config::parse_yaml;
