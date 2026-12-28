@@ -506,6 +506,51 @@ next plugins: put TokenAuth after OAuth.
 | `the algorithm none is refused` | Or HS256, or another algorithm |
 | `not a JWT: a part is not base64url`, `the header of the JWT has no alg`, `crit is not supported`, `the payload is not a JSON object` | A JWT that is not well formed |
 
+## KerberosAuth
+
+The users of a Kerberos realm or an Active Directory domain, without a password: the browser of a user logged in to the
+domain sends a ticket for the service (SPNEGO, RFC 4559: `Authorization: Negotiate`). It needs nodenative-http built
+with the feature `gssapi`, the GSSAPI of MIT Kerberos (`brew install krb5`, `apt install libkrb5-dev`): `cargo build
+--features nodenative/gssapi`. Without it, a config with KerberosAuth fails.
+
+The build finds MIT's `krb5-config` in `NNATIVE_GSSAPI_DIR/bin`, in the folder of Homebrew's krb5, then in the `PATH`.
+macOS' own `krb5-config` is Heimdal's, which has no `gss_acquire_cred_from()`: the build refuses it.
+
+```yaml
+plugins:
+  - type: KerberosAuth
+    keytab: /etc/web.keytab                      # the keys of HTTP/web.example.com@EXAMPLE.COM
+    realm: EXAMPLE.COM                           # optional: only its users, named without it: alice
+    users: staff                                 # optional: the user must be in the table, which gives the roles
+```
+
+| Key | Default | |
+|---|---|---|
+| `keytab` | Kerberos' default, `KRB5_KTNAME` | The file of the service's keys, from `kadmin`, or `ktpass` for Active Directory |
+| `principal` | any of the keytab | The service's: `HTTP/web.example.com@EXAMPLE.COM` |
+| `realm` | | Only its users, named without it: `alice`; else the name is the whole principal, `alice@EXAMPLE.COM` |
+| `users` | | A table of users: the user must be there, and gets its roles; else a user without roles, enough for `roles: "*"` |
+| `keepConnection` | `true` | An HTTP/1.1 connection keeps its user for its next requests |
+
+The service's principal is `HTTP/` and the name of the server that the browser has in its URL. The browser sends a
+ticket only to the servers its policy allows (Chrome and Edge: `AuthServerAllowlist`; Firefox:
+`network.negotiate-auth.trusted-uris`). It asks for one after a 401 with `WWW-Authenticate: Negotiate`, so put the
+plugins that need a user behind `roles`.
+
+A ticket is checked on tokio's blocking threads: the keytab and the replay cache, which refuses a token seen before, are
+files. The response has the server's token (`WWW-Authenticate: Negotiate ...`), with which the browser checks that the
+server has the key.
+
+Browsers treat Negotiate as an authentication of the connection: after the handshake they send the next requests of an
+HTTP/1.1 connection without a ticket. With `keepConnection` the connection keeps its user for them, as IIS does
+(`Request::keep_principal()`); a new ticket replaces it, a wrong one removes it. Don't put a proxy that shares its
+connections to the server between users in front of it. HTTP/2 and HTTP/3 have no authentication of the connection (RFC
+9113): there each request needs its ticket, and browsers based on Chromium switch to HTTP/1.1 for a server that asks for
+Negotiate.
+
+A ticket of a user that the realm or the table doesn't have authenticates nobody: the request goes on, and the plugins
+with roles answer 401. A ticket that is wrong, a replay or for another service gets 401.
+
 ## Writing a plugin
 
 A plugin type implements `HttpPlugin`, and is registered with `register_http_plugin!`. Its `new` reads the entry, and its
@@ -605,7 +650,9 @@ any other body, a stream for example, with `Body::boxed`.
 A plugin that authenticates sets the user with `request.set_principal(Principal { name, roles, scheme })`, gives the
 request back, and has a `challenge()` for the 401 of the plugins with `roles`. It refuses wrong credentials with 401 at
 once, and lets a request without credentials go on: the `roles` of the next entries decide. What a plugin leaves for
-the next ones goes in `request.extensions_mut()`.
+the next ones goes in `request.extensions_mut()`, and the headers it adds to their response in
+`request.add_response_header()`. A plugin that authenticates the connection, as Negotiate does, keeps its user for the
+next requests of an HTTP/1.1 connection with `request.keep_principal()`, which they read with `kept_principal()`.
 
 A plugin that works on its own when the server starts, as OAuth reads the keys of its issuer, does it in
 `start(self: Arc<Self>)`. It runs in the server's runtime, so it may `tokio::spawn`; the tasks are dropped when the
@@ -768,4 +815,8 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | OAuth: the keys of the URL may have any size | 1 MiB at most | A wrong URL can't fill the memory |
 | OAuth: a `kid` or `alg` with a control character gets 500 ([nodenative#105](https://github.com/nodenative/nodenative/issues/105)) | 401, the control characters of the reason become `?` | A header can't have them |
 | `crypto::verifyJwt()`, `signJwt()`, `publicJwk()` | Inside the plugin | Nothing else needs them yet |
-| KerberosAuth | None yet | It comes in the next PR |
+| `-DNNATIVE_GSSAPI=ON` | The feature `gssapi` of nodenative-http | Cargo's switch for a part that needs a library of the system |
+| KerberosAuth looks for the principal in the keytab first: `no key of the service HTTP/x in ...` | `gss_acquire_cred_from()` says it: `no key of the service in ...: No key table entry found for HTTP/x@REALM` | C++ avoids a small leak of MIT on that error, once at the configuration |
+| KerberosAuth keeps the users without roles in a cache of each thread | It makes the user of each request | tokio moves the tasks between its threads, and a `Principal` is a value |
+| `ServerConnection::keepPrincipal()` and `keptPrincipal()` | `Request::keep_principal()` and `kept_principal()` | The same: ignored on HTTP/2 and HTTP/3 |
+| KerberosAuth sets the server's token on the response of the connection | `Request::add_response_header()` puts it on the response of the next plugins | A plugin that lets the request go on doesn't have the response |

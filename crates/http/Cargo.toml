@@ -48,6 +48,10 @@ base64 = "0.23"
 x509-parser = { version = "0.18", default-features = false }
 parking_lot.workspace = true
 
+[features]
+# KerberosAuth: the GSSAPI of MIT Kerberos, found with its krb5-config (build.rs)
+gssapi = []
+
 [lints]
 workspace = true
 

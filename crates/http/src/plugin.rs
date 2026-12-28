@@ -10,6 +10,7 @@ use nodenative_engine::{NodeContext, NodeResult};
 use serde::de::DeserializeOwned;
 
 use crate::auth::{BasicAuth, SslAuth, TokenAuth};
+use crate::kerberos::KerberosAuth;
 use crate::messages::{Lvc, MsgPublisher};
 use crate::oauth::OAuth;
 use crate::routes::Routes;
@@ -232,7 +233,7 @@ impl Default for HttpPlugins {
 
 impl HttpPlugins {
     /// With the plugin types of nodenative: [`StaticFile`], [`MsgPublisher`], [`MsgSubscriber`], [`Lvc`],
-    /// [`Symbols`], [`TablePlugin`] (`Table`), [`BasicAuth`], [`TokenAuth`], [`SslAuth`], [`OAuth`]
+    /// [`Symbols`], [`TablePlugin`] (`Table`), [`BasicAuth`], [`TokenAuth`], [`SslAuth`], [`OAuth`], [`KerberosAuth`]
     pub fn new() -> Self {
         let mut plugins = Self { types: BTreeMap::new(), formats: Arc::default() };
         plugins
@@ -246,6 +247,7 @@ impl HttpPlugins {
             .and_then(|plugins| plugins.add_plugin::<TokenAuth>("TokenAuth"))
             .and_then(|plugins| plugins.add_plugin::<SslAuth>("SslAuth"))
             .and_then(|plugins| plugins.add_plugin::<OAuth>("OAuth"))
+            .and_then(|plugins| plugins.add_plugin::<KerberosAuth>("KerberosAuth"))
             .expect("names of their own");
         plugins
     }

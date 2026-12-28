@@ -8,8 +8,10 @@
 
 mod auth;
 mod certificate;
+mod gssapi;
 mod json;
 mod jwt;
+mod kerberos;
 mod messages;
 mod oauth;
 mod plugin;
@@ -36,6 +38,7 @@ pub use auth::{
 pub use certificate::{CertificateError, PeerCertificate};
 /// The types of the `http` crate that routes use, so that a plugin needs no version of its own
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
+pub use kerberos::KerberosAuth;
 pub use messages::{Lvc, MsgPublisher};
 pub use oauth::OAuth;
 pub use plugin::{HttpPlugin, HttpPlugins, HttpRegistryError, PluginContext};

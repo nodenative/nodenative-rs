@@ -94,7 +94,7 @@ pub(crate) fn users_of(
 }
 
 /// Base64 with its padding or without, as C++ reads it
-const BASE64: GeneralPurpose = GeneralPurpose::new(
+pub(crate) const BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );

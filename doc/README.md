@@ -122,7 +122,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugins BasicAuth, TokenAuth and SslAuth of the HTTP server: users and tokens of tables, PBKDF2 passwords, `nn-auth`, client certificates | done |
 | The plugin Table of the HTTP server: the rows of the queries of the config | done, without `sql`: it needs DuckDB |
 | The plugin OAuth of the HTTP server: JWTs of an issuer, its keys of a URL or a file | done, without Ed448 keys |
-| The plugin KerberosAuth of the HTTP server | next |
+| The plugin KerberosAuth of the HTTP server: SPNEGO with the GSSAPI of MIT Kerberos, the feature `gssapi` | done |
 | Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | JSON Schema of the config, shared memory; DuckDB (`parquet`, `sql`) | planned |

@@ -12,7 +12,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use http::{HeaderValue, Method, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -517,21 +517,39 @@ impl Mount {
     }
 }
 
+/// A response with the headers that plugins before added
+fn with_headers(mut response: Response, added: &HeaderMap) -> Response {
+    for (name, value) in added {
+        response.headers_mut().append(name, value.clone());
+    }
+    response
+}
+
 impl Shared {
-    /// Runs the plugins in the order of the config, each on the paths under its own, until one answers
+    /// Runs the plugins in the order of the config, each on the paths under its own, until one answers: its response
+    /// gets the headers that the plugins before it added. Else the request, with them.
     async fn run(&self, mut request: Request) -> Result<Outcome, BoxError> {
+        let mut added = HeaderMap::new();
         for mount in &self.mounts {
             request.set_path_start(0);
             if !request.enter(&mount.template, End::Segments) {
                 continue;
             }
             if let Some(refusal) = mount.refuse(&request, self.challenges.as_ref()) {
-                return Ok(Outcome::Respond(refusal));
+                return Ok(Outcome::Respond(with_headers(refusal, &added)));
             }
             match mount.routes.handle(request).await? {
-                Outcome::Respond(response) => return Ok(Outcome::Respond(response)),
-                Outcome::Next(next) => request = next,
+                Outcome::Respond(response) => return Ok(Outcome::Respond(with_headers(response, &added))),
+                Outcome::Next(mut next) => {
+                    for (name, value) in &next.take_response_headers() {
+                        added.append(name, value.clone());
+                    }
+                    request = next;
+                }
             }
+        }
+        for (name, value) in &added {
+            request.add_response_header(name.clone(), value.clone());
         }
         Ok(Outcome::Next(request))
     }
@@ -590,7 +608,9 @@ impl Shared {
         };
         match ran {
             Ok(Ok(Ok(Outcome::Respond(response)))) => response,
-            Ok(Ok(Ok(Outcome::Next(_)))) => empty(StatusCode::NOT_FOUND),
+            Ok(Ok(Ok(Outcome::Next(mut request)))) => {
+                with_headers(empty(StatusCode::NOT_FOUND), &request.take_response_headers())
+            }
             Ok(Ok(Err(error))) => {
                 tracing::warn!("{method} {uri}: {error}");
                 empty(StatusCode::INTERNAL_SERVER_ERROR)
@@ -660,6 +680,7 @@ async fn serve(
             certificates: None,
             server: Some(server),
             peer: OnceLock::new(),
+            kept: parking_lot::Mutex::new(None),
         });
         return run_connection(TokioIo::new(stream), connection, shared, stop).await;
     };
@@ -675,6 +696,7 @@ async fn serve(
         certificates,
         server: Some(server),
         peer: OnceLock::new(),
+        kept: parking_lot::Mutex::new(None),
     });
     run_connection(TokioIo::new(stream), connection, shared, stop).await
 }
