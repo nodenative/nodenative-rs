@@ -104,6 +104,8 @@ pub struct HttpServer {
     listeners: Vec<Listener>,
     threads: usize,
     shared: Arc<Shared>,
+    /// Started with the runtime
+    plugins: Vec<Arc<dyn HttpPlugin>>,
     running: RefCell<Option<Running>>,
     /// Of the plugins, on the node's thread
     pollers: RefCell<Vec<Poller>>,
@@ -167,12 +169,14 @@ impl HttpServer {
             Some(other) => return Err(other.error("plugins is a list of {type, path, ...}").into()),
             None => Vec::new(),
         };
+        let mut created = Vec::new();
         for entry in &entries {
             let (mount, plugin) = mount(ctx, &mut pollers, plugins, entry, client_certificates)?;
             if let Some(challenge) = plugin.challenge().filter(|c| !c.is_empty() && !challenges.contains(c)) {
                 challenges.push(challenge);
             }
             mounts.push(mount);
+            created.push(plugin);
         }
         let challenges = match challenges.is_empty() {
             true => None,
@@ -195,6 +199,7 @@ impl HttpServer {
             listeners,
             threads,
             shared: Arc::new(shared),
+            plugins: created,
             running: RefCell::new(None),
             pollers: RefCell::new(pollers),
         })
@@ -268,6 +273,9 @@ impl HttpServer {
                 }
             }
             tracing::info!("listening for {} on {address}", listener.protocol);
+        }
+        for plugin in &self.plugins {
+            plugin.clone().start();
         }
         drop(entered);
         *self.running.borrow_mut() = Some(Running { runtime, addresses, stop, done });

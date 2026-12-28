@@ -121,7 +121,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin MsgSubscriber of the HTTP server: messages to browsers, streamed, by WebSocket or long polling | done |
 | The plugins BasicAuth, TokenAuth and SslAuth of the HTTP server: users and tokens of tables, PBKDF2 passwords, `nn-auth`, client certificates | done |
 | The plugin Table of the HTTP server: the rows of the queries of the config | done, without `sql`: it needs DuckDB |
-| The other plugins of the HTTP server: OAuth, Kerberos | next |
+| The plugin OAuth of the HTTP server: JWTs of an issuer, its keys of a URL or a file | done, without Ed448 keys |
+| The plugin KerberosAuth of the HTTP server | next |
 | Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | JSON Schema of the config, shared memory; DuckDB (`parquet`, `sql`) | planned |

@@ -1,15 +1,15 @@
-//! The TLS of an https listener: its certificate, and the authorities of the clients' certificates
+//! The TLS of an https listener: its certificate, and the authorities of the clients' certificates. And the TLS of a
+//! client, the plugin OAuth when it reads the keys of its issuer.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use nodenative_config::{ConfigError, Value};
-use rustls::RootCertStore;
-use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
 
 /// The files of a listener, each with its value for errors
 pub(crate) struct TlsFiles<'a> {
@@ -46,6 +46,37 @@ pub(crate) fn server_config(files: &TlsFiles<'_>, h3: bool) -> Result<Arc<Server
         true => vec![b"h3".to_vec()],
         false => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
     };
+    Ok(Arc::new(config))
+}
+
+/// The config of rustls of a client of HTTP/1.1: the authorities of `ca` (a PEM file, its key in the errors), else
+/// those of the system (an error at `at` when there are none)
+pub(crate) fn client_config(
+    ca: Option<&Value>,
+    at: &Value,
+    key: &str,
+) -> Result<Arc<ClientConfig>, ConfigError> {
+    let mut roots = RootCertStore::empty();
+    match ca {
+        Some(ca) => {
+            for certificate in certificates(ca)? {
+                roots.add(certificate).map_err(|e| ca.error(format!("{key}: {e}")))?;
+            }
+        }
+        None => {
+            let found = rustls_native_certs::load_native_certs();
+            if roots.add_parsable_certificates(found.certs).0 == 0 {
+                let why = found.errors.first().map_or_else(|| "none found".into(), ToString::to_string);
+                return Err(at.error(format!("the authorities of the system: {why}")));
+            }
+        }
+    }
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| at.error(format!("TLS: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 

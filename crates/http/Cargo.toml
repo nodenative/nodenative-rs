@@ -18,7 +18,8 @@ regex = "1"
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-hyper = { version = "1", features = ["server", "http1", "http2"] }
+# The client reads the keys of the issuer of OAuth
+hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "http1", "http2"] }
 http = "1"
 http-body-util = "0.1"
@@ -40,6 +41,8 @@ h3 = "0.0.9"
 h3-quinn = { version = "0.0.12", default-features = false }
 # The passwords of BasicAuth (PBKDF2), the hashes of tokens (SHA-256), random bytes: the crypto of rustls
 aws-lc-rs = "1.20"
+# The authorities of the system, for the https of the keys of OAuth
+rustls-native-certs = "0.8"
 base64 = "0.23"
 # The fields of the certificates of clients, for SslAuth: subject, subjectAltName, serial number
 x509-parser = { version = "0.18", default-features = false }

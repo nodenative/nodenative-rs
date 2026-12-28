@@ -9,7 +9,9 @@
 mod auth;
 mod certificate;
 mod json;
+mod jwt;
 mod messages;
+mod oauth;
 mod plugin;
 mod quic;
 mod request;
@@ -35,6 +37,7 @@ pub use certificate::{CertificateError, PeerCertificate};
 /// The types of the `http` crate that routes use, so that a plugin needs no version of its own
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
 pub use messages::{Lvc, MsgPublisher};
+pub use oauth::OAuth;
 pub use plugin::{HttpPlugin, HttpPlugins, HttpRegistryError, PluginContext};
 pub use request::{
     Body, BoxError, IntoOutcome, Outcome, Principal, Request, Response, body, empty, json, text,
