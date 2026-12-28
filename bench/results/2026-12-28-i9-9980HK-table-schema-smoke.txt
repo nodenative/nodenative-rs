@@ -1,0 +1,27 @@
+# Smoke runs of the cases schema and batch of crates/core/benches/table.rs while RecordSchema was written, 2026-12-28,
+# i9-9980HK, cargo bench (not aligned), 200000 rows unless said. Indicative: the load is given with each.
+
+# 17:16, load 2.6 (5.6 over 5 minutes), ROUNDS=2 ROWS=20000: a call for each cell (Data::put), from_utf8_lossy
+round 2: csv 2294.7 scan 21.2 columns 10.9 rows 200.5 schema 372.4 batch 238.3
+schema        372.4      271.0      372.4
+batch         238.3      206.5      238.3
+
+# A profile of batch alone (REPEAT=400, sample 8 s), the samples at the top of the stack:
+#   madvise 989, Data::put 912, Utf8Chunks::next 618, memmove 494, mach_msg2_trap 227, bzero 191,
+#   from_utf8_lossy 179, load_uint 170
+# Then: a loop for each column into its Vec, the validity bits a word at a time, from_utf8 before from_utf8_lossy.
+
+# 17:19, load 3.0, ROUNDS=3, CASE=schema then batch, twice
+schema        269.3      259.3      291.5
+batch         174.7      153.8      183.8
+schema        275.4      231.8      306.2
+batch         163.2      132.6      173.1
+
+# The profile again: madvise 1314, memmove 739, from_utf8 532, mach_msg2_trap 366, bzero 280, load_uint 235
+# Then: load_uint #[inline(always)].
+
+# 17:20, load 3.3, ROUNDS=3, CASE=batch then schema, twice
+batch         179.5      154.3      242.7
+schema        241.9      224.6      257.2
+batch         148.0      140.6      164.0
+schema        241.5      229.5      266.4

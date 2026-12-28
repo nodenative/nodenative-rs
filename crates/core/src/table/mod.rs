@@ -13,6 +13,7 @@ mod columns;
 mod csv;
 mod json;
 mod rows;
+mod schema;
 
 use std::fmt;
 
@@ -21,6 +22,7 @@ pub use columns::{Kept, TextCells};
 pub use csv::{check_delimiter, parse_csv};
 pub use json::parse_json_rows;
 pub use rows::{RowReader, add_symbols};
+pub use schema::{RecordSchema, SchemaColumn, SchemaRow};
 
 use self::columns::Data;
 use crate::text::json::number_end;
@@ -142,6 +144,26 @@ pub enum TableError {
     /// `first` is `, in row 2` when the symbol comes from an earlier row
     #[error("table {table}, row {row}: symbol {symbol} is there already{first}")]
     SymbolTwice { table: String, row: usize, symbol: String, first: String },
+    /// A field of a [`RecordSchema`] that the records don't have. `what`: `message Order`.
+    #[error("columns: {what} has no field {field}")]
+    NoField { what: String, field: String },
+    #[error("columns: {field}: an empty column")]
+    EmptyColumn { field: String },
+    #[error("columns: the field {field} is named twice")]
+    NamedTwice { field: String },
+    #[error(
+        "{what}: the column {column} is the symbol's name: give the field another column with columns, or the \
+         symbol's column another name with symbol"
+    )]
+    SymbolsColumn { what: String, column: String },
+    #[error("columns: two fields of {what} have the column {column}")]
+    OneColumnTwice { what: String, column: String },
+    /// `symbols`: the name of their type
+    #[error("{what}: the column {column} names symbols of {symbols}, which have no table here")]
+    NoSymbolTable { what: String, column: String, symbols: &'static str },
+    /// `what`: [`SchemaColumn::describe`]
+    #[error("the column {column} ({to}) can't take {what}")]
+    CantTake { column: String, to: ColumnType, what: String },
 }
 
 /// A column: its name and the type of its cells

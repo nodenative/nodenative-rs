@@ -10,18 +10,18 @@ use crate::text::{
 
 /// A value of a record as a column of a CSV
 #[derive(Clone, Debug)]
-struct RecordColumn {
+pub(super) struct RecordColumn {
     /// `price`, `inner.x`, `values.2`, `h.name`
-    name: String,
+    pub(super) name: String,
     /// In a symbol, the name without the field of its parent: `name` for `h.name`. Else the name.
-    alias: String,
-    field: &'static Field,
+    pub(super) alias: String,
+    pub(super) field: &'static Field,
     /// Of the value in the record
-    at: usize,
+    pub(super) at: usize,
 }
 
 /// The columns of a record, in the order of its CSV, without its arrays
-fn record_columns(info: &RecordInfo) -> Vec<RecordColumn> {
+pub(super) fn record_columns(info: &RecordInfo) -> Vec<RecordColumn> {
     let mut columns = Vec::new();
     add_columns(&mut columns, info.fields, "", "", info.parent, 0);
     columns

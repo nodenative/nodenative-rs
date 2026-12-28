@@ -129,6 +129,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin KerberosAuth of the HTTP server: SPNEGO with the GSSAPI of MIT Kerberos, the feature `gssapi` | done |
 | Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
+| Records into a table: the columns of their type (`RecordSchema`), renamed, of other types | done, without paths through symbols and arrays |
 | JSON Schema of the config, shared memory; DuckDB (`parquet`, `sql`) | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).

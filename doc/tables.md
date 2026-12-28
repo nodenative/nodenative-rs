@@ -180,6 +180,51 @@ assert_eq!(venues.at(xlon).lot_size, 1);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Records into a table
+
+The way back: `RecordSchema` gives the columns that the records of a type fill in a table, for the nodes that write
+records into the tables of other formats (PostgreSQL, DuckDB, kdb+). First a column of the symbol's name, if the node
+has one; then a column for each value of the record, as in a CSV (`price`, `inner.x`, `levels.2`, without the arrays of
+a vector record). The map `columns: {field: column}` of the node renames them, all at once: `{a: b, b: a}` swaps two
+columns. A field of a symbol's parent goes by its short name too, and an element by `levels[2]` or `levels.2`.
+
+A column has the type of its values: `int` or `uint`, by the sign of the field; `float`; `string` for a text and for the
+name of the symbol of a `SymbolIdOf`; `timestamp`; `duration`. `set_type()` gives it another type that takes them
+converted: a `string` any value (its text, as in a CSV), a `float` a number, an `int` an unsigned integer of up to 4
+bytes, a time or a duration (nanoseconds), a `uint` the ID of a symbol. Another type can't take them: `the column big
+(int) can't take the field big (u64)`.
+
+`append(&mut table, rows)` adds a row for each record, then sets their cells column by column: a loop for each column,
+without a call for each cell ([benchmarks](benchmarks.md#records-into-a-table)). A `SymbolIdOf` of
+`SymbolId::UNDEFINED`, or of a symbol that its table doesn't have, is null. Each symbol type of a `SymbolIdOf` field
+needs a table: `message Order: the column venue names symbols of test.Venue, which have no table here`.
+
+```rust
+use nodenative::table::{Cell, ColumnType, RecordSchema, SchemaRow};
+use nodenative::{Record, message};
+
+#[message("md.Trade", version = 1)]
+struct TradeMsg {
+    #[text]
+    venue: [u8; 8],
+    qty: u32,
+    _pad0: u32,
+    price: f64,
+}
+
+let mut schema =
+    RecordSchema::new(TradeMsg::INFO, &[("qty", "quantity")], &Vec::new(), "message md.Trade", Some("symbol"))?;
+schema.set_type(1, ColumnType::Int)?; // quantity: a u32 fits an int
+let mut table = schema.table("trades");
+let trade = TradeMsg { venue: *b"XNAS\0\0\0\0", qty: 100, _pad0: 0, price: 1.5 };
+let record = bytemuck::bytes_of(&trade);
+schema.append(&mut table, &[SchemaRow { symbol: Some("AAPL"), record }, SchemaRow { symbol: None, record }]);
+assert_eq!(table.columns().iter().map(|c| c.name()).collect::<Vec<_>>(), ["symbol", "venue", "quantity", "price"]);
+assert_eq!((table.cell(0, 0), table.cell(1, 0)), (Cell::Text("AAPL"), Cell::Null));
+assert_eq!(table.cell(1, 2), Cell::Int(100));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Symbols from a table
 
 `table:` in a symbol table of the config adds a symbol for each row, with `RowReader`: `name` gives the name of a
@@ -248,6 +293,10 @@ table. A `ConfigError` keeps its own location: the reader found the wrong value.
 | `boolean()`, `integer()`, `number()`, `text()` | `cell()`, a `Cell` enum | One getter, and a `match` that the compiler checks. |
 | `setInt()`... throw for another type | `set(row, column, Cell)` returns a `Result` | Also sets a cell to null. |
 | `TableBuilder::setInt(column, v)` | `builder.add_row()` gives a `RowBuilder` | A cell set before the first row doesn't compile. |
+| `RecordSchema(info, columns, tables, what, location, symbolColumn)` takes the map of the config, and throws a `ConfigError` with its place | `RecordSchema::new(info, &[(field, column)], &tables, what, symbol_column)` returns a `TableError` | The core has no config: the node that reads the map adds the place. |
+| Paths in `columns`: `riskFlow.maxQty`, `legs[].qty` (`FieldPath`) | Not yet: a field that the records don't have is an error | Next. |
+| The C++ types in the errors: `uint64_t`, `char[4]`, `NanoTimestamp` | The Rust types: `u64`, `[u8; 4]`, `#[timestamp] i64` | |
+| A `bool` field, and the columns that take it | No `bool` field: a record has a `u8` | |
 | `cells<T>(column)` gives a `ColumnCells<T>`, read with loads that need no alignment | `cells::<T>(column)?` gives a `&[T]`, or `TextCells` for `str` | A slice: its loops lose their bounds checks. A column that keeps the bytes of a kdb+ message can come with kdb+. |
 | `cells<T>()`, `setCells<T>()` throw `std::logic_error` for another type | They return `TableError::NotKeptAs` | |
 | Texts are `std::string_view`s of blocks of 64 KiB | The texts of a column in one `String`, and the start and end of each; copied to their size once a reader is done | Positions, not pointers: a table moves without fixing them. A `realloc` to less keeps the whole block on macOS. |
