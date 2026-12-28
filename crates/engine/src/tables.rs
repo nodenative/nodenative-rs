@@ -2,7 +2,7 @@
 //! `doc/tables.md`.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nodenative_config::{ConfigError, Kind, Value};
 use nodenative_core::table::{
@@ -22,12 +22,20 @@ pub struct TableSource<'a> {
     pub entry: &'a Value,
     /// The value of the format's key: a path, or the rows
     pub value: &'a Value,
+    /// That reads the table: for [`Engine::query`], over the tables above it
+    pub engine: &'a Engine,
 }
 
-impl TableSource<'_> {
+impl<'a> TableSource<'a> {
     /// The value as a path: a relative one is relative to the folder of the config file
     pub fn path(&self) -> Result<PathBuf, ConfigError> {
         self.value.path()
+    }
+
+    /// The folder of the config file: empty if the config has no file
+    pub fn dir(&self) -> &'a Path {
+        let file = self.value.location.as_ref().map(|location| Path::new(&*location.file));
+        file.and_then(Path::parent).unwrap_or(Path::new(""))
     }
 
     /// The text of the file that the value names
@@ -37,6 +45,28 @@ impl TableSource<'_> {
             std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         Ok((path, text))
     }
+}
+
+/// A database of SQL over the tables of an engine, for [`Engine::query`] and the `sql` and `parquet` tables:
+/// [`Registry::set_table_database`](crate::Registry::set_table_database). DuckDB with the crate `nodenative-duckdb`.
+/// One thread uses it at a time.
+pub trait TableDatabase: Send + 'static {
+    /// An empty database: the first query of an engine opens it
+    fn open() -> Result<Self, Box<dyn Error + Send + Sync>>
+    where
+        Self: Sized;
+
+    /// Adds a table under its name; one of that name is replaced
+    fn add(&mut self, table: &Table) -> Result<(), Box<dyn Error + Send + Sync>>;
+
+    /// Runs a query, whose relative paths are relative to `dir` (empty: the current folder), and gives its result.
+    /// `params` are the values of `$1`, `$2`...: texts, never SQL.
+    fn query(
+        &mut self,
+        sql: &str,
+        dir: &Path,
+        params: &[&str],
+    ) -> Result<Table, Box<dyn Error + Send + Sync>>;
 }
 
 /// Reads a table of a format: [`Registry::add_table_format`](crate::Registry::add_table_format). A [`ConfigError`]
@@ -72,6 +102,24 @@ pub(crate) fn read_json(source: &TableSource<'_>) -> Result<Table, Box<dyn Error
 /// rows: the rows in the config
 pub(crate) fn read_rows(source: &TableSource<'_>) -> Result<Table, Box<dyn Error + Send + Sync>> {
     Ok(table_from_config(source.name, source.value)?)
+}
+
+/// parquet: a file, read by the database of the queries
+pub(crate) fn read_parquet(source: &TableSource<'_>) -> Result<Table, Box<dyn Error + Send + Sync>> {
+    // The folder of the config and the value are texts: the path is UTF-8, and the error of the query names it
+    let path = source.path()?;
+    let sql = format!("SELECT * FROM read_parquet({})", sql_text(&path.to_string_lossy()));
+    Ok(source.engine.query(&sql, Path::new(""), &[])?)
+}
+
+/// sql: a query over the tables above it, and files relative to the folder of the config
+pub(crate) fn read_sql(source: &TableSource<'_>) -> Result<Table, Box<dyn Error + Send + Sync>> {
+    Ok(source.engine.query(&source.value.to::<String>()?, source.dir(), &[])?)
+}
+
+/// A text of SQL, between single quotes: those inside are doubled
+fn sql_text(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// A table from a list of maps of the config, one per row. A key is a column; a map inside gives columns `key.inner`, a
@@ -165,7 +213,7 @@ pub(crate) fn load(engine: &Engine, entry: &Value) -> Result<Table, ConfigError>
         return Err(unknown.value.error(error));
     }
     let value = at(entry, &format.name);
-    let source = TableSource { name: &name, format: &format.name, entry, value };
+    let source = TableSource { name: &name, format: &format.name, entry, value, engine };
     let mut table = (format.reader)(&source).map_err(|error| match error.downcast::<ConfigError>() {
         Ok(error) => *error,
         Err(error) => value.error(format!("table {name}: {error}")),

@@ -16,15 +16,20 @@
 //! | `duration` | INTERVAL, in microseconds | INTERVAL without months, TIME (since midnight) |
 //!
 //! Other types (a list, a struct, a blob...) are refused: a query casts them, to VARCHAR for example.
+//!
+//! [`add_to`] makes it the database of an engine's queries, and of its `sql` and `parquet` tables, as
+//! `Registry::collect` does when a program names this crate (`use nodenative_duckdb as _;`).
 
 mod append;
 mod ffi;
 mod result;
 
+use std::error::Error;
 use std::fmt;
 use std::path::Path;
 
 use nodenative_core::table::Table;
+use nodenative_engine::{Registry, RegistryError, TableDatabase};
 
 /// What can go wrong with a [`Database`]: each error names the table, the column or the row
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -135,4 +140,32 @@ impl Database {
         };
         result::table_of(result)
     }
+}
+
+/// The database of an engine
+impl TableDatabase for Database {
+    fn open() -> Result<Self, Box<dyn Error + Send + Sync>> {
+        Ok(Self::new()?)
+    }
+
+    fn add(&mut self, table: &Table) -> Result<(), Box<dyn Error + Send + Sync>> {
+        Ok(Self::add(self, table)?)
+    }
+
+    fn query(
+        &mut self,
+        sql: &str,
+        dir: &Path,
+        params: &[&str],
+    ) -> Result<Table, Box<dyn Error + Send + Sync>> {
+        Ok(Self::query(self, sql, dir, params)?)
+    }
+}
+
+nodenative_engine::register_table_database!(Database);
+
+/// Makes [`Database`] the database of the engines of a registry: of `Engine::query()`, and of the `sql` and `parquet`
+/// tables
+pub fn add_to(registry: &mut Registry) -> Result<&mut Registry, RegistryError> {
+    registry.set_table_database::<Database>()
 }

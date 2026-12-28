@@ -33,9 +33,9 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 
 ```text
 nodenative ──> nodenative-net ───> nodenative-engine ──> nodenative-core ──> nodenative-macros
-          ├──> nodenative-http ──┘       ├────────────> nodenative-config
-          │                              └────────────> nodenative-channel
-          └──> nodenative-duckdb ──> nodenative-core, libduckdb-sys (the C API of DuckDB, and its library)
+          ├──> nodenative-http ──┤       ├────────────> nodenative-config
+          └──> nodenative-duckdb ┘       └────────────> nodenative-channel
+                └──> libduckdb-sys (the C API of DuckDB, and its library)
 ```
 
 `nodenative-core` knows nothing about configs, nodes or logs, so that the hot path stays small. An application depends
@@ -130,11 +130,12 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin Table of the HTTP server: the rows of the queries of the config | done, without `sql`: it needs DuckDB |
 | The plugin OAuth of the HTTP server: JWTs of an issuer, its keys of a URL or a file | done, without Ed448 keys |
 | The plugin KerberosAuth of the HTTP server: SPNEGO with the GSSAPI of MIT Kerberos, the feature `gssapi` | done |
-| Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
+| Tables of reference data: csv, json, rows, parquet, sql, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | Records into a table: the columns of their type (`RecordSchema`), renamed, of other types, and paths through arrays and symbols (`FieldPath`) | done |
 | DuckDB: tables in, query results out as tables, by chunks of columns (`nodenative-duckdb`) | done |
-| DuckDB in the engine: its tables, `sql` and `parquet` tables, `Engine::query()`; the DuckDbPublisher node | next |
+| DuckDB in the engine: its tables, `sql` and `parquet` tables, `Engine::query()`, `Queries` for the nodes | done |
+| The DuckDbPublisher node: messages into DuckDB, by the columns of a `RecordSchema`, and its files | next |
 | JSON Schema of the config, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).

@@ -1,12 +1,14 @@
-//! The tables section of the config: formats, columns, types, the registry of formats and the errors
+//! The tables section of the config: formats, columns, types, the registry of formats, the database of the queries
+//! and the errors
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nodenative::config::{ConfigError, Value, parse_yaml};
-use nodenative::table::{Cell, ColumnType, Table};
+use nodenative::table::{Cell, ColumnType, Table, TableBuilder};
 use nodenative::{
-    Engine, MainSymbol, Node, NodeContext, NodeResult, Registry, TableSource, register_table_format, symbol,
+    Engine, EngineError, MainSymbol, Node, NodeContext, NodeResult, Queries, Registry, TableDatabase,
+    TableSource, register_table_format, symbol,
 };
 
 #[symbol("test.Venue", version = 1)]
@@ -207,7 +209,7 @@ fn entry_errors() {
     check(dir, "  - 1", ("1", 0), "a table is a map: {name: venues, csv: ref/venues.csv}");
     check(dir, "  - { csv: ref/v.csv }", ("{", 0), "missing field `name`");
     check(dir, "  - { name: [1], csv: ref/v.csv }", ("[", 0), "invalid type: sequence, expected a string");
-    check(dir, "  - { name: v }", ("{", 0), "table v has no format: csv, json, rows");
+    check(dir, "  - { name: v }", ("{", 0), "table v has no format: csv, json, parquet, rows, sql");
     check(
         dir,
         "  - { name: v, csv: ref/v.csv, rows: [] }",
@@ -404,7 +406,10 @@ fn formats_of_the_registry() {
     let config = Config::new(&dir, "tables: [{ name: w }]");
     assert_eq!(
         error(&config.text),
-        format!("{}: table w has no format: csv, json, nothing, rows, words", config.at("{", 0))
+        format!(
+            "{}: table w has no format: csv, json, nothing, parquet, rows, sql, words",
+            config.at("{", 0)
+        )
     );
 
     let mut registry = Registry::new();
@@ -416,7 +421,7 @@ fn formats_of_the_registry() {
     assert_eq!(twice.to_string(), "table format x: name is a key of every table");
     let twice = registry.add_table_format("y", read_words, &["columns"]).unwrap_err();
     assert_eq!(twice.to_string(), "table format y: columns is a key of every table");
-    assert!(format!("{registry:?}").contains("table_formats: [\"csv\", \"json\", \"rows\"]"));
+    assert!(format!("{registry:?}").contains(r#"table_formats: ["csv", "json", "parquet", "rows", "sql"]"#));
 }
 
 fn with_venues() -> Registry {
@@ -481,4 +486,207 @@ tables:
         "venues }",
         "table venues, row 2: symbol XNAS is there already, in row 1",
     );
+}
+
+/// A database that keeps the names of its tables, and answers a query with a row of what it got
+#[derive(Default)]
+struct Names(Vec<String>);
+
+impl TableDatabase for Names {
+    fn open() -> Result<Self, Box<dyn Error + Send + Sync>> {
+        Ok(Self::default())
+    }
+
+    fn add(&mut self, table: &Table) -> Result<(), Box<dyn Error + Send + Sync>> {
+        if table.name() == "refused" {
+            return Err("table refused: no room".into());
+        }
+        self.0.push(table.name().to_owned());
+        Ok(())
+    }
+
+    fn query(
+        &mut self,
+        sql: &str,
+        dir: &Path,
+        params: &[&str],
+    ) -> Result<Table, Box<dyn Error + Send + Sync>> {
+        if sql == "wrong" {
+            return Err("Parser Error: wrong".into());
+        }
+        let mut builder = TableBuilder::new("");
+        let mut row = builder.add_row();
+        let dir = dir.display().to_string();
+        let tables = self.0.join(",");
+        for (name, text) in [("sql", sql), ("dir", &dir), ("params", &params.join(",")), ("tables", &tables)]
+        {
+            let column = row.column(name);
+            row.set_text(column, text);
+        }
+        Ok(builder.finish())
+    }
+}
+
+/// A database that doesn't open
+struct Closed;
+
+impl TableDatabase for Closed {
+    fn open() -> Result<Self, Box<dyn Error + Send + Sync>> {
+        Err("can't open".into())
+    }
+
+    fn add(&mut self, _: &Table) -> Result<(), Box<dyn Error + Send + Sync>> {
+        unreachable!("never opened")
+    }
+
+    fn query(&mut self, _: &str, _: &Path, _: &[&str]) -> Result<Table, Box<dyn Error + Send + Sync>> {
+        unreachable!("never opened")
+    }
+}
+
+fn with_names() -> Registry {
+    let mut registry = Registry::new();
+    registry.set_table_database::<Names>().unwrap();
+    registry
+}
+
+/// The text of a column of the one row of a result of [`Names`]
+fn got(result: &Table, column: &str) -> String {
+    result.to_text(0, result.find(column).unwrap())
+}
+
+#[test]
+fn queries_over_the_tables() {
+    let dir = folder("queries", &[]);
+    let mut engine = Engine::new(with_names());
+    engine.add_table(Table::new("venues")).unwrap();
+    let config = Config::new(
+        &dir,
+        "tables:
+  - { name: fees, rows: [{ fee: 1 }] }
+  - { name: listed, sql: SELECT listed }
+  - { name: ticks, parquet: \"ref/it's.parquet\" }
+",
+    );
+    engine.configure(&config.value()).unwrap();
+    // The first query opened the database with the tables above it, and gave it the folder of the config
+    let listed = engine.table("listed").unwrap();
+    assert_eq!(
+        (got(&listed, "sql"), got(&listed, "tables"), got(&listed, "dir")),
+        ("SELECT listed".into(), "venues,fees".into(), dir.display().to_string())
+    );
+    let ticks = engine.table("ticks").unwrap();
+    let path = dir.join("ref/it's.parquet").display().to_string().replace('\'', "''");
+    assert_eq!(got(&ticks, "sql"), format!("SELECT * FROM read_parquet('{path}')"), "a quote doubled");
+    assert_eq!((got(&ticks, "tables"), got(&ticks, "dir")), ("venues,fees,listed".into(), String::new()));
+
+    // A table added later goes into the database too, once, and the params are passed
+    engine.add_table(Table::new("late")).unwrap();
+    assert_eq!(engine.add_table(Table::new("late")).unwrap_err().to_string(), "two tables late");
+    let result = engine.query("SELECT 1", Path::new("in"), &["a", "b"]).unwrap();
+    assert_eq!(
+        (got(&result, "tables"), got(&result, "dir"), got(&result, "params")),
+        ("venues,fees,listed,ticks,late".into(), "in".into(), "a,b".into())
+    );
+
+    // A table that the database refuses is not added
+    let error = engine.add_table(Table::new("refused")).unwrap_err();
+    assert!(matches!(error, EngineError::Database(_)));
+    assert_eq!(error.to_string(), "table refused: no room");
+    assert_eq!(engine.table_names(), ["venues", "fees", "listed", "ticks", "late"]);
+    let error = engine.query("wrong", Path::new(""), &[]).unwrap_err();
+    assert_eq!(error.to_string(), "Parser Error: wrong");
+
+    let config = Config::new(&dir, "tables: [{ name: t, sql: wrong }]");
+    assert_eq!(
+        config.error_with(with_names()),
+        format!("{}: table t: Parser Error: wrong", config.at("wrong", 0))
+    );
+    let config = Config::new(&dir, "tables: [{ name: t, sql: [1] }]");
+    assert_eq!(
+        config.error_with(with_names()),
+        format!("{}: invalid type: sequence, expected a string", config.at("[1]", 0)),
+        "the location of the value"
+    );
+}
+
+/// Queries as it is created, and keeps its queries for later
+struct Querier {
+    first: Result<String, String>,
+    queries: Queries,
+}
+
+impl Node for Querier {
+    fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
+        let queries = ctx.queries();
+        let first = queries.query("SELECT 1", Path::new(""), &[]);
+        Ok(Self { first: first.map(|result| got(&result, "tables")).map_err(|e| e.to_string()), queries })
+    }
+}
+
+#[test]
+fn queries_of_nodes() {
+    let dir = folder("node-queries", &[]);
+    let text =
+        "tables: [{ name: venues, rows: [{ a: 1 }] }]\nnodes: [{ type: Querier, name: q, thread: other }]";
+    let mut registry = with_names();
+    registry.add_node::<Querier>("Querier").unwrap();
+    let mut engine = Config::new(&dir, text).engine(registry).unwrap();
+    engine.start().unwrap();
+    let (first, queries) =
+        engine.with_node("q", |node: &Querier| (node.first.clone(), node.queries.clone())).unwrap();
+    assert_eq!(first, Ok("venues".into()), "on the thread of the node");
+    // From threads of their own, while the engine runs
+    let threads: Vec<_> = (0..4)
+        .map(|k| {
+            let queries = queries.clone();
+            std::thread::spawn(move || {
+                let param = k.to_string();
+                got(&queries.query("SELECT 1", Path::new(""), &[&param]).unwrap(), "params")
+            })
+        })
+        .collect();
+    let mut params: Vec<String> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+    params.sort();
+    assert_eq!(params, ["0", "1", "2", "3"]);
+    assert_eq!(format!("{queries:?}"), "Queries { .. }");
+    engine.stop().unwrap();
+}
+
+#[test]
+fn a_database_that_fails_to_open() {
+    // A table that the database refuses when it opens: every query fails, until another database opens
+    let mut engine = Engine::new(with_names());
+    engine.add_table(Table::new("refused")).unwrap();
+    for _ in 0..2 {
+        let error = engine.query("SELECT 1", Path::new(""), &[]).unwrap_err();
+        assert_eq!(error.to_string(), "table refused: no room");
+    }
+    let mut registry = Registry::new();
+    registry.set_table_database::<Closed>().unwrap();
+    let engine = Engine::new(registry);
+    assert_eq!(engine.query("SELECT 1", Path::new(""), &[]).unwrap_err().to_string(), "can't open");
+}
+
+#[test]
+fn queries_without_a_database() {
+    let engine = Engine::new(Registry::new());
+    let error = engine.query("SELECT 1", Path::new(""), &[]).unwrap_err();
+    assert!(matches!(error, EngineError::NoDatabase));
+    let need = "SQL and Parquet need DuckDB: a registry with its database, from nodenative::duckdb::add_to() or \
+                Registry::collect() with the feature duckdb of nodenative";
+    assert_eq!(error.to_string(), need);
+    let dir = folder("no-database", &[]);
+    check(&dir, "  - { name: t, sql: SELECT 1 }", ("SELECT", 0), &format!("table t: {need}"));
+    check(&dir, "  - { name: t, parquet: t.parquet }", ("t.parquet", 0), &format!("table t: {need}"));
+}
+
+#[test]
+fn one_database_in_a_registry() {
+    let mut registry = with_names();
+    registry.set_table_database::<Names>().unwrap();
+    let error = registry.set_table_database::<Closed>().unwrap_err();
+    assert_eq!(error.to_string(), "two table databases, tables::Names and tables::Closed");
+    assert!(format!("{registry:?}").contains("table_database: Some(\"tables::Names\")"), "{registry:?}");
+    assert!(format!("{:?}", Registry::new()).contains("table_database: None"));
 }

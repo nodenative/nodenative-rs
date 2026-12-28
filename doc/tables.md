@@ -18,8 +18,9 @@ symbols:
 ```
 
 Each entry has a `name` and one format key. The reader of the format reads the key's value: a path, or the rows.
-`columns` renames some columns, and `types` gives the type of some. The formats are in the registry: `csv`, `json` and
-`rows` are built in, and an application adds others (below).
+`columns` renames some columns, and `types` gives the type of some. The formats are in the registry: `csv`, `json`,
+`rows`, `parquet` and `sql` are built in, the last two with [DuckDB](#sql-and-parquet), and an application adds others
+(below).
 
 ## Formats
 
@@ -28,6 +29,8 @@ Each entry has a `name` and one format key. The reader of the format reads the k
 | `csv` | A file: a header with the names of the columns, then a row per line. RFC 4180: a quoted cell may have the delimiter, `""` for a quote, and line breaks. An empty cell is null. | `delimiter`: one character, default `,` |
 | `json` | A file: an array of objects, or an object per line (JSON lines). A key is a column. An object inside gives the columns `key.inner`, an array `key.0`, `key.1`... `null` and missing keys are null. | |
 | `rows` | A list of maps in the config, read like the objects of `json` | |
+| `parquet` | A Parquet file, read by DuckDB | |
+| `sql` | A query of DuckDB over the tables above it, and files relative to the config file | |
 
 ## Columns and their types
 
@@ -315,6 +318,34 @@ assert_eq!(engine.table("fees").unwrap_err().to_string(), "no table fees: the ta
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## SQL and Parquet
+
+With [DuckDB](duckdb.md#in-the-engine) in the registry, every table is also a table of DuckDB, under its name. A query
+reads them, and files with the functions of DuckDB (`read_parquet`, `read_csv`, `read_json`). Its relative paths are
+relative to the config file:
+
+```yaml
+tables:
+  - { name: venues, csv: ref/venues.csv }
+  - { name: ticks, parquet: ref/ticks.parquet }
+  - name: listed                    # from the two tables above
+    sql: >
+      SELECT v.name, v.lotSize, t.tick FROM venues v JOIN ticks t ON t.venue = v.name
+      WHERE v.country <> 'FR'
+symbols:
+  - { type: venue, capacity: 64, table: listed }
+```
+
+- **The database** is that of the registry: `nodenative::duckdb::add_to(&mut registry)`, or `Registry::collect()` in a
+  program with the feature `duckdb` of `nodenative`, on by default. Without one, the `parquet` and `sql` tables and
+  `Engine::query()` fail: `SQL and Parquet need DuckDB: ...`.
+- **The first query opens it**, with the tables there are. A table added later goes in too, or fails `add_table()` if
+  DuckDB refuses it: DuckDB's names are not case-sensitive, so the columns `a` and `A` are one too many.
+- **`engine.query(sql, dir, params)`** gives the result of a query as a table without a name, which is not added.
+  `params` are the values of `$1`, `$2`...: texts that DuckDB casts, never SQL.
+- **A node** queries with `ctx.queries()`: a `Queries` that any thread may use, one query at a time. Queries are for
+  the start and for tools, not for the path of messages.
+
 ## Adding a format
 
 A format is a reader, registered with the key that names it in an entry, and the other keys of the entry it reads:
@@ -364,7 +395,8 @@ table. A `ConfigError` keeps its own location: the reader found the wrong value.
 | `cells<T>(column)` gives a `ColumnCells<T>`, read with loads that need no alignment | `cells::<T>(column)?` gives a `&[T]`, or `TextCells` for `str` | A slice: its loops lose their bounds checks. A column that keeps the bytes of a kdb+ message can come with kdb+. |
 | `cells<T>()`, `setCells<T>()` throw `std::logic_error` for another type | They return `TableError::NotKeptAs` | |
 | Texts are `std::string_view`s of blocks of 64 KiB | The texts of a column in one `String`, and the start and end of each; copied to their size once a reader is done | Positions, not pointers: a table moves without fixing them. A `realloc` to less keeps the whole block on macOS. |
-| `parquet`, `sql`, `Engine::query()` with DuckDB | A table in a `Database` of DuckDB, and the results of its queries as tables ([DuckDB](duckdb.md)); the engine's tables not yet | Next, behind the feature `duckdb`. |
+| `engine().query()` from any thread | `engine.query()` on the engine's thread; `ctx.queries()` on any | An `Engine` stays on its thread: a node keeps a `Queries`. |
+| A build without DuckDB (`-DNNATIVE_DUCKDB=OFF`) | A registry without a database: `nodenative::duckdb::add_to()` or `Registry::collect()` adds DuckDB | The engine has no FFI: the crate of DuckDB registers itself, as the nodes of `nodenative-net` do. |
 | `RowReader(table, info)`, `table.rows<T>()` | `RowReader::new(&table, info)?`, `table.rows::<T>()?` | The fields of any parent go by their short name, the parent's field needs no name `h`. |
 | `NN_REGISTER_TABLE_FORMAT(xml, &readXml, "root")` | `register_table_format!("xml", read_xml, ["root"])` | The readers return a `Result`. |
 | Formats in the order they are registered | By name | The linker decides the order of the registrations: the errors list the formats in the same order everywhere. |
