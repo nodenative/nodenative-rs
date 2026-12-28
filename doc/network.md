@@ -130,6 +130,10 @@ It publishes its `messages` as any node does, so the nodes on its thread get the
 threads through a Disruptor node. It reads the records in place, in a buffer aligned to 8, and publishes them as they are
 when the versions allow it.
 
+A type of `messages` may be a symbol type: the messages of another process's
+[SymbolPublisher](symbols.md#changes-of-a-table-symbolpublisher), which a
+[SymbolSubscriber](symbols.md#symbols-from-messages-symbolsubscriber) adds to a table here.
+
 What it checks:
 
 - **Types**: a name whose type or arrays differ from the local one is logged once as an error, and not published. An

@@ -29,7 +29,7 @@ pub use record::{
     SymbolLevel, TextForm, Upgrade,
 };
 pub use symbol::{
-    MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolChange,
+    Interned, MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolChange,
     SymbolChanges, SymbolError, SymbolHeader, SymbolId, SymbolIdOf, SymbolKey, SymbolStore, SymbolTable,
     SymbolTables, TableFull,
 };

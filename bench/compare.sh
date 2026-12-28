@@ -17,7 +17,8 @@ cpp=${NODENATIVE:-../nodenative}
 cxx=${CXX:-c++}
 openssl=${OPENSSL_ROOT_DIR:-$(brew --prefix openssl 2>/dev/null || echo /usr)}
 includes=(-I"$cpp/include" -I"$cpp/deps/quill/include" -I"$cpp/deps/libuv/include" -I"$cpp/deps/llhttp/include"
-  -isystem "$openssl/include" -isystem "$cpp/deps/re2" -isystem "$cpp/deps/abseil-cpp")
+  -isystem "$openssl/include" -isystem "$cpp/deps/re2" -isystem "$cpp/deps/abseil-cpp"
+  -isystem "$cpp/deps/rapidjson/include")
 defines=(-DNDEBUG -DQUILL_DISABLE_NON_PREFIXED_MACROS -DNNATIVE_USE_RE2=1)
 
 # The C++ sources and the Rust package of each
@@ -30,8 +31,9 @@ sources() {
     $cpp/src/util/SpscRing.cpp" ;;
   lvc_local) echo "$cpp/src/util/LastValueCache.cpp $cpp/src/util/LvcCycleCache.cpp $cpp/src/util/Disruptor.cpp \
     $cpp/src/util/Endpoints.cpp $cpp/src/util/SpscRing.cpp" ;;
+  # The log, RecordText and NanoTime: Symbol.cpp logs a key with other values for filled fields (warnKept)
   symbols) echo "$cpp/src/engine/Symbol.cpp $cpp/src/engine/Record.cpp $cpp/src/engine/SharedMemory.cpp \
-    $cpp/src/util/MappedFile.cpp" ;;
+    $cpp/src/util/MappedFile.cpp $cpp/src/log.cpp $cpp/src/engine/RecordText.cpp $cpp/src/util/NanoTime.cpp" ;;
   latency) echo "$cpp/src/util/LatencyReporter.cpp $cpp/src/util/CpuTicks.cpp $cpp/src/util/NanoTime.cpp" ;;
   uri_template) echo "$cpp/src/UriTemplate.cpp $cpp/src/UriTemplateFormat.cpp $cpp/src/UriTemplateValue.cpp \
     $cpp/src/Regex.cpp" ;;

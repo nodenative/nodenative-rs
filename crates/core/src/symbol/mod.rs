@@ -17,7 +17,7 @@ pub use changes::{SymbolChange, SymbolChanges};
 pub use key::SymbolKey;
 pub use main_symbol::{MainSymbol, NameTooLong};
 pub use messages::{MsgSymbol, MsgSymbols, NoSymbol};
-pub use store::{SymbolStore, TableFull};
+pub use store::{Interned, SymbolStore, TableFull};
 pub use symbol_id_of::{SymbolIdOf, SymbolTables};
 pub use table::SymbolTable;
 

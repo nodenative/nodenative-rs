@@ -58,6 +58,8 @@ pub enum EngineError {
     Disruptor { disruptor: String, reason: String },
     #[error("lvc {lvc}: {reason}")]
     Lvc { lvc: String, reason: String },
+    #[error("symbol subscriber {node}: {reason}")]
+    SymbolSubscriber { node: String, reason: String },
     #[error("latency: {0}")]
     Latency(String),
     #[error("the ring of node {node}: {reason}")]

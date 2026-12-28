@@ -4,11 +4,11 @@
 
 extern crate nodenative_core as nodenative;
 
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 
 use nodenative::{
-    Dim, Flex, MainSymbol, Record, RecordId, RecordInfo, Symbol, SymbolLevel, SymbolStore, SymbolTable,
-    element, symbol,
+    Dim, Flex, Interned, MainSymbol, Record, RecordId, RecordInfo, Symbol, SymbolId, SymbolLevel,
+    SymbolStore, SymbolTable, TableFull, element, symbol,
 };
 
 #[symbol("h.Stock", version = 1)]
@@ -200,4 +200,102 @@ fn arrays_of_another_level() {
     let id = store.intern_received(info.size, info.size, bytes, &mut key).unwrap();
     let venues = listed.at(id).array(ListedSym::VENUES);
     assert_eq!(venues.iter().map(|venue| venue.venue).collect::<Vec<_>>(), [7, 8]);
+}
+
+/// Each field of a symbol is filled once: a record with other values for fields that the symbol filled fills nothing,
+/// and says so. The same values fill the next levels. As `internRecordIfSame` of the C++ nodenative.
+#[test]
+fn received_if_same() {
+    let mut key = Vec::new();
+    let options = table::<OptionSym>(2, &[]);
+    let store = options.store();
+    let (stock_size, option_size) = (size::<StockSym>(), size::<OptionSym>());
+    let mut add =
+        |record: &[u8], from_size| store.intern_received_if_same(from_size, from_size, record, &mut key);
+
+    let stock = StockSym { h: name("A"), currency: 840, lot_size: 100 };
+    let a = add(bytemuck::bytes_of(&stock), stock_size).unwrap();
+    assert!(!a.differs, "added");
+    assert_eq!(add(bytemuck::bytes_of(&stock), stock_size), Ok(a), "the same values");
+    let other = StockSym { currency: 978, ..stock };
+    assert_eq!(add(bytemuck::bytes_of(&other), stock_size), Ok(Interned { differs: true, ..a }), "filled");
+    assert_eq!(options.at(a.id).h.currency, 840);
+
+    // The next level, with other values for the filled fields: nothing is filled
+    let option = OptionSym { h: other, strike: 150 };
+    assert_eq!(add(bytemuck::bytes_of(&option), option_size), Ok(Interned { differs: true, ..a }));
+    assert_eq!((store.filled(a.id), options.at(a.id).strike), (Some(stock_size), 0));
+    let option = OptionSym { h: stock, strike: 150 };
+    assert_eq!(add(bytemuck::bytes_of(&option), option_size), Ok(a), "the same values: filled");
+    assert_eq!((store.filled(a.id), options.at(a.id).strike), (Some(option_size), 150));
+    let option = OptionSym { h: stock, strike: 155 };
+    assert_eq!(add(bytemuck::bytes_of(&option), option_size), Ok(Interned { differs: true, ..a }));
+    assert_eq!(options.at(a.id).strike, 150);
+
+    // A parent's struct has nothing to compare with the next levels
+    let b = add(bytemuck::bytes_of(&name("B")), size::<MainSymbol>()).unwrap();
+    assert!(!b.differs);
+    assert_eq!(add(bytemuck::bytes_of(&StockSym { h: name("B"), ..stock }), stock_size), Ok(b));
+    assert_eq!(add(bytemuck::bytes_of(&name("B")), size::<MainSymbol>()), Ok(b));
+    assert_eq!(add(bytemuck::bytes_of(&name("C")), size::<MainSymbol>()), Err(TableFull("h.Option")));
+
+    // Without if_same, the record fills the next level, and the filled fields keep their values
+    let mut key = Vec::new();
+    let option = OptionSym { h: StockSym { h: name("B"), ..other }, strike: 7 };
+    assert_eq!(
+        store.intern_received(option_size, option_size, bytemuck::bytes_of(&option), &mut key),
+        Ok(b.id)
+    );
+    assert_eq!((options.at(b.id).h.currency, options.at(b.id).strike), (840, 7));
+
+    // A table whose symbols were all added whole compares the values of the slot
+    let whole = table::<OptionSym>(2, &[]);
+    let store = whole.store();
+    let mut add = |record: &[u8]| store.intern_received_if_same(option_size, option_size, record, &mut key);
+    let vod = OptionSym { h: StockSym { h: name("VOD"), ..stock }, strike: 1 };
+    let added = add(bytemuck::bytes_of(&vod)).unwrap();
+    assert_eq!(add(bytemuck::bytes_of(&vod)), Ok(added));
+    assert_eq!(
+        add(bytemuck::bytes_of(&OptionSym { strike: 2, ..vod })),
+        Ok(Interned { differs: true, ..added })
+    );
+    assert_eq!(whole.at(added.id).strike, 1);
+}
+
+/// Two threads add the same symbols, one with the stock's level, the other with the option's level and another
+/// currency: whichever comes first, the other fills nothing, also when it finds the symbol under the lock, added
+/// meanwhile
+#[test]
+fn received_if_same_on_two_threads() {
+    let symbols: u64 = if cfg!(miri) { 20 } else { 2000 };
+    let options = table::<OptionSym>(symbols, &[]);
+    let store = options.store();
+    let names: Vec<MainSymbol> = (0..symbols).map(|i| name(&format!("S{i}"))).collect();
+    let ready = Barrier::new(2);
+    let add = |h: MainSymbol, currency, strike: Option<i64>| {
+        let stock = StockSym { h, currency, lot_size: 100 };
+        let option = OptionSym { h: stock, strike: strike.unwrap_or(0) };
+        let from_size = if strike.is_some() { size::<OptionSym>() } else { size::<StockSym>() };
+        let bytes = &bytemuck::bytes_of(&option)[..from_size as usize];
+        store.intern_received_if_same(from_size, from_size, bytes, &mut Vec::new()).unwrap();
+    };
+    // Both at each symbol at once: one adds it while the other waits for the lock, then finds it under the lock
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for &h in &names {
+                ready.wait();
+                add(h, 840, None);
+            }
+        });
+        for &h in &names {
+            ready.wait();
+            add(h, 978, Some(1));
+        }
+    });
+    assert_eq!(store.len(), symbols);
+    for id in 0..symbols {
+        let option = options.at(SymbolId(id));
+        let values = (option.h.currency, option.strike);
+        assert!(values == (840, 0) || values == (978, 1), "{}: {values:?}", option.h.h.name());
+    }
 }

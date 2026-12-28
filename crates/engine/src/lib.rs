@@ -31,6 +31,7 @@ mod ring;
 #[cfg(feature = "runner")]
 mod runner;
 mod symbol_publisher;
+mod symbol_subscriber;
 mod tables;
 mod thread;
 mod wiring;
@@ -49,6 +50,7 @@ pub use ring::{NodeRing, RingMessage, RingStart};
 #[cfg(feature = "runner")]
 pub use runner::{Args, load_config, run, run_with};
 pub use symbol_publisher::SymbolPublisher;
+pub use symbol_subscriber::SymbolSubscriberNode;
 pub use tables::{TableReader, TableSource, table_from_config};
 pub use thread::{Interest, Sleeps, ThreadWaker, Wait, Watched, Watcher};
 

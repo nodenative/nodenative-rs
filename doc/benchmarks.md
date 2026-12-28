@@ -473,18 +473,21 @@ and [symbols.cpp](../bench/cpp/symbols.cpp). The design: [symbols](symbols.md#th
 
 | Case | C++ | C++ LTO | Rust | Rust LTO |
 |---|---:|---:|---:|---:|
-| find, 10000 symbols | 39.3 | 39.6 | 35.4 | 30.5 |
-| find a symbol that is not there | 25.5 | 27.2 | 18.1 | 15.5 |
-| get_index of a symbol that is there | 40.0 | 42.8 | 34.0 | 33.6 |
-| get_index of a new symbol | 43.3 | 40.8 | 30.9 | 30.5 |
-| at, 10000 symbols | 1.52 | 1.60 | 1.62 | 1.73 |
-| get_index through a parent view, 3 levels | 41.3 | 43.0 | 34.0 | 34.3 |
-| get_index of a known symbol, all its fields | 39.6 | 43.6 | 38.9 | 42.4 |
-| get_index that fills the levels a parent added | 47.7 | 52.2 | 62.0 | 59.6 |
-| find on 4 threads at once | 42.5 | 43.8 | 34.8 | 35.0 |
+| find, 10000 symbols | 38.3 | 37.1 | 36.2 | 32.2 |
+| find a symbol that is not there | 30.0 | 25.2 | 19.9 | 16.5 |
+| get_index of a symbol that is there | 38.1 | 43.1 | 38.5 | 31.8 |
+| get_index of a new symbol | 40.3 | 41.8 | 35.6 | 30.3 |
+| at, 10000 symbols | 1.39 | 1.40 | 1.65 | 1.47 |
+| get_index through a parent view, 3 levels | 38.0 | 38.6 | 37.6 | 31.5 |
+| get_index of a known symbol, all its fields | 50.8 | 42.1 | 44.4 | 39.8 |
+| intern_received_if_same of a known symbol, all its fields | 55.9 | 51.1 | 54.7 | 46.4 |
+| get_index that fills the levels a parent added | 57.9 | 49.1 | 66.8 | 59.6 |
+| find on 4 threads at once | 45.2 | 44.9 | 38.9 | 35.1 |
 
-`bench/compare.sh 5`, nodenative `6123e50` (its PR 62, the fill), 2026-12-24 14:16, load 2.4 to 3.0: indicative for
+`bench/compare.sh 5`, nodenative `0886f25` (its PR 102), 2026-12-28 10:16, load 2.9 to 4.7: indicative for
 differences of a few ns. Raw results:
+[2026-12-28-i9-9980HK-symbols-if-same-cpp.tsv](../bench/results/2026-12-28-i9-9980HK-symbols-if-same-cpp.tsv). The
+run before, with nodenative `6123e50`, on 2026-12-24:
 [2026-12-24-i9-9980HK-symbols-fill.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill.tsv).
 Both hash the key and probe an open-addressing index; Rust hashes with [foldhash](https://crates.io/crates/foldhash).
 The finds on 4 threads at once show that readers don't slow each other down, in both. The cases of 3 levels use
@@ -551,11 +554,11 @@ Three experiments, in turns with both, 10 rounds, 2026-12-24 13:34, load 2.8 to 
   noise (faster in 8 rounds of 10, -11 to +2.5 ns), and it costs every lookup an instruction: not done.
 - The fills don't wait for new pages: memory written in advance changes nothing.
 
-Against C++ (the table above), a fill takes 10 to 14 ns more: C++ writes the fields in place, into a cache line the
-lookup just read, and unlocks with a store; Rust writes a new version ([why](symbols.md#different-from-the-c-version)),
-and `parking_lot` unlocks with a compare-and-swap. A known symbol with all its fields is as fast as in C++, which
-doesn't compare the values. A first run, at 14:09, before `SymbolStore::len` and the ranges of the compare were
-`#[inline]`:
+Against C++ ([the table of Symbols](#symbols)), a fill takes 10 to 14 ns more on 2026-12-24, 9 to 11 on 2026-12-28: C++
+writes the fields in place, into a cache line the lookup just read, and unlocks with a store; Rust writes a new version
+([why](symbols.md#different-from-the-c-version)), and `parking_lot` unlocks with a compare-and-swap. A known symbol with
+all its fields is as fast as in C++, or faster; since nodenative#65, C++ compares the values too. A first run, at
+14:09, before `SymbolStore::len` and the ranges of the compare were `#[inline]`:
 [2026-12-24-i9-9980HK-symbols-fill-uninlined.tsv](../bench/results/2026-12-24-i9-9980HK-symbols-fill-uninlined.tsv).
 Without LTO, `at` called `len` from the bench's crate: 2.0 ns, 1.5 to 1.8 after.
 
@@ -583,6 +586,34 @@ change move by as much. Lookups don't see the log. A first run of 10 rounds, loa
 with rounds from -1.8 to +4.6 ns:
 [2026-12-25-i9-9980HK-symbols-changes.tsv](../bench/results/2026-12-25-i9-9980HK-symbols-changes.tsv). C++ measured
 the same within its noise (nodenative PR 79).
+
+### Symbols filled once
+
+The [SymbolSubscriber](symbols.md#symbols-from-messages-symbolsubscriber) adds a message with
+`intern_received_if_same()`: the lookup of `get_index()` tells whether the values differ, and a fill under the lock
+fills nothing when they do. `get_index()` runs the same code without the answer. The same bench before (`main`,
+`f36d9d4`) and after, in turns, both built with every function aligned to 64 bytes, 2026-12-28 09:49, 30 rounds, load
+2.8 to 3.6: indicative.
+[2026-12-28-i9-9980HK-symbols-if-same.tsv](../bench/results/2026-12-28-i9-9980HK-symbols-if-same.tsv).
+
+| Case | Before | After | After - before, median of the rounds | Rounds slower |
+|---|---:|---:|---:|---:|
+| find, 10000 symbols | 32.2 | 35.3 | +1.12 | 18 of 30 |
+| find a symbol that is not there | 16.8 | 16.9 | -0.13 | 14 of 30 |
+| get_index of a symbol that is there | 36.6 | 36.6 | -0.43 | 12 of 30 |
+| get_index of a new symbol | 32.3 | 30.7 | -1.20 | 9 of 30 |
+| at, 10000 symbols | 1.65 | 1.60 | -0.03 | 13 of 30 |
+| get_index through a parent view, 3 levels | 37.0 | 33.5 | -1.09 | 10 of 30 |
+| get_index of a known symbol, all its fields | 44.1 | 41.4 | -0.90 | 13 of 30 |
+| get_index that fills the levels a parent added | 71.7 | 66.1 | -4.50 | 5 of 30 |
+| find on 4 threads at once | 35.7 | 36.2 | +0.40 | 16 of 30 |
+
+The medians of the rounds, in ns. `get_index()` is no slower. `find`, whose code didn't change, moves by +1.1 ns: the
+noise of the run. The fill is faster in 25 rounds of 30, by 4.5 ns, and its work didn't change: not explained.
+
+Against C++ ([the table above](#symbols)), `intern_received_if_same()` of a known symbol with all its fields takes 54.7
+ns, 46.4 with LTO; `internRecordIfSame()` of C++ 55.9 and 51.1. It costs 6 to 10 ns more than a `get_index()` of the
+same symbol in Rust, 5 to 9 in C++: the record is copied into a key in the table's version, then hashed.
 
 ## Latency
 

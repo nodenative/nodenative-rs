@@ -202,6 +202,66 @@ assert_eq!(seen, [("AAPL".to_string(), 64), ("MSFT".to_string(), 64)]);
 - An add or a fill costs 0.3 ns more for its entry, within the noise; a lookup costs nothing more
   ([benchmarks](benchmarks.md#the-log-of-changes)).
 
+## Symbols from messages: SymbolSubscriber
+
+A `SymbolSubscriber` node does the reverse: it adds the symbols of a message name to a table. They come from elsewhere:
+the SymbolPublisher of another process, through a TcpSubscriber, or JSON posted to an HttpServer's MsgPublisher.
+
+```yaml
+nodes:
+  - type: SymbolSubscriber
+    name: flows
+    params:
+      symbols: risk.Flow              # the table it fills, by its type or the type of a level
+      message: Flows                  # the message name, whose type is a level or a version of the table's type
+```
+
+- A message whose type is a symbol type is a symbol. Each one is added as a key of `get_index()`, with the arrays of a
+  new symbol, or fills the levels that its symbol didn't fill. The `SymbolId` of the message is not read.
+- Where the config names the type of the messages of a name (`messages:` of the network subscribers and of the
+  MsgPublisher plugin), it may name a symbol type: `Registry::message_or_symbol`.
+- A level whose fields are all 0, after the identity, is not filled. The SymbolPublisher writes 0 in the levels that a
+  symbol didn't fill: a later message fills them. A level not filled reads as 0 anyway.
+- The fields of a symbol are filled once. A message with other values for fields that its symbol filled changes
+  nothing, not even the levels that the symbol didn't fill: it is counted in `dropped()`, and logged once per symbol
+  and level, as a `get_index()` with other values. Values that change belong in messages, which an [LVC](lvc.md)
+  keeps.
+- It has no thread: a message is added on the thread that publishes it, as an LVC keeps it. A message that a thread
+  takes from a ring is not added again there.
+- The start fails if the message name has no publisher, or has a type that is not a level of the table's type, or
+  that tells symbols apart with another type.
+- The engine gives it: `engine.symbol_subscriber("flows")`. It counts `received()`, `dropped()`, and `refused()`, the
+  messages of a new symbol when the table was full.
+
+The store adds them with `intern_received_if_same()`: `intern_received()`, but a record that differs from what its
+symbol filled fills nothing, and says so. It looks again under the lock before a fill, and when another thread added
+the symbol meanwhile.
+
+```rust
+use nodenative::{Interned, MainSymbol, Record, SymbolStore, symbol};
+
+#[symbol("equity.Stock", version = 1)]
+struct StockSym {
+    #[parent]
+    h: MainSymbol,
+    currency: u32,
+    lot_size: u32,
+}
+
+let store = SymbolStore::new(StockSym::INFO, 16, &[])?;
+let (size, mut key) = (StockSym::INFO.size, Vec::new());
+let vod = StockSym { h: MainSymbol::new("VOD")?, currency: 826, lot_size: 100 };
+let added = store.intern_received_if_same(size, size, bytemuck::bytes_of(&vod), &mut key)?;
+assert!(!added.differs);
+let other = StockSym { currency: 840, ..vod };
+let found = store.intern_received_if_same(size, size, bytemuck::bytes_of(&other), &mut key)?;
+assert_eq!(found, Interned { id: added.id, differs: true });
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`get_index()` and `intern_received()` are no slower for it
+([benchmarks](benchmarks.md#symbols-filled-once)).
+
 ## Symbols from other processes
 
 An ID is an index in the table of one process. Between processes, a symbol goes with its record, and the other process
@@ -283,4 +343,9 @@ Any thread can use a table, and it is allocated once.
 | The SymbolPublisher's message has empty arrays: the thread that adds a symbol fills them after the symbol has its ID | It has the symbol's arrays | A symbol, arrays included, is complete before its ID is visible (`get_index_with`) |
 | `SymbolChanges::poll(std::span<SymbolChange> out)` fills `out` | `poll(max, \|change\| ...)` calls a closure, as the readers of rings do | No buffer to keep: the closure publishes |
 | ShmSubscriber and an LVC with `from` read the levels of a table in shared memory too | The network nodes only | Shared memory comes later |
-| A key with other values for filled fields keeps the first ones without a word ([nodenative#65](https://github.com/nodenative/nodenative/issues/65)) | It keeps them, and logs a warning, once per symbol and level | Two nodes that disagree on a symbol learn it |
+| A key with other values for filled fields keeps the first ones, logs a warning once per symbol and size of the key, and counts them in `SymbolStore::kept()` | It logs once per symbol and level, and has no count | The SymbolSubscriber counts its messages that differ, in `dropped()` |
+| `SymbolSubscriberNode` is a node: `engine.findNode("flows")` | It is the engine's, as the LVCs: `engine.symbol_subscriber("flows")` | A node lives on one thread; this one adds symbols on every thread that publishes the name |
+| Its counters are atomics that the threads that publish add to | Each thread has its own, on its own cache line; the node adds them up | The threads that publish don't share a line, and a thread counts without a locked add |
+| `internRecordIfSame(record, fixedSize, filled, key, bool &differs)` | `intern_received_if_same(from_size, filled, record, key)` returns `Interned { id, differs }` | Rust returns the two results |
+| `SymbolSubscriber: symbols is missing, the type of the table it fills` | ``missing field `symbols` ``, at the params | The errors of serde, as for the other nodes |
+| The `tables:` of a PgSubscriber may name a symbol type | | Rust has no PostgreSQL nodes yet |

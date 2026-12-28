@@ -1,0 +1,59 @@
+load at start: 10:04  up 11 days, 12:33, 2 users, load averages: 2.77 4.64 6.50
+building
+In file included from <clone of 0886f25>/src/engine/Symbol.cpp:2:
+In file included from <clone of 0886f25>/include/native/log.hpp:12:
+<clone of 0886f25>/deps/quill/include/quill/LogMacros.h:10:12: fatal error: 'quill/core/Attributes.h' file not found
+   10 |   #include "quill/core/Attributes.h"
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+load at end: 10:04  up 11 days, 12:33, 2 users, load averages: 2.70 4.60 6.47
+
+[exited with code 0]
+
+# The second attempt, with the headers of quill whole
+load at start: 10:04  up 11 days, 12:34, 2 users, load averages: 2.77 4.45 6.36
+building
+Undefined symbols for architecture x86_64:
+  "quill::v14::detail::backend_thread_flag()", referenced from:
+      quill::v14::LoggerImpl<quill::v14::FrontendOptions>::_reserve_queue_space_when_full(quill::v14::detail::UnboundedSPSCQueue&, unsigned long, quill::v14::MacroMetadata const*, quill::v14::detail::ThreadContext*) in Symbol-f8784a.o
+      quill::v14::LoggerImpl<quill::v14::FrontendOptions>::_flush_after_log_statement(unsigned int) in Symbol-f8784a.o
+      quill::v14::LoggerImpl<quill::v14::FrontendOptions>::flush_log(unsigned int) in Symbol-f8784a.o
+  "quill::v14::detail::backend_running_flag()", referenced from:
+      quill::v14::LoggerImpl<quill::v14::FrontendOptions>::flush_log(unsigned int) in Symbol-f8784a.o
+      quill::v14::LoggerImpl<quill::v14::FrontendOptions>::flush_log(unsigned int) in Symbol-f8784a.o
+  "quill::v14::detail::get_scoped_thread_context_impl(quill::v14::detail::FrontendOptionsValues const&)", referenced from:
+      bool quill::v14::LoggerImpl<quill::v14::FrontendOptions>::_log_statement_noinline<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, std::__1::basic_string_view<char, std::__1::char_traits<char>>&, std::__1::basic_string_view<char, std::__1::char_traits<char>>, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&>(quill::v14::MacroMetadata const*, unsigned long, quill::v14::detail::StaticRuntimeMetadata const*, quill::v14::detail::slow_path_arg<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>::type, quill::v14::detail::slow_path_arg<std::__1::basic_string_view<char, std::__1::char_traits<char>>&>::type, quill::v14::detail::slow_path_arg<std::__1::basic_string_view<char, std::__1::char_traits<char>>>::type, quill::v14::detail::slow_path_arg<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&>::type) in Symbol-f8784a.o
+      quill::v14::LoggerImpl<quill::v14::FrontendOptions>::_enqueue_flush_event(quill::v14::MacroMetadata const*, unsigned long) in Symbol-f8784a.o
+  "native::log::logger(std::__1::basic_string_view<char, std::__1::char_traits<char>>)", referenced from:
+      native::engine::SymbolStore::warnKept(unsigned long long, void const*, unsigned int) in Symbol-f8784a.o
+  "native::engine::detail::recordColumns(native::engine::RecordInfo const&)", referenced from:
+      native::engine::SymbolStore::warnKept(unsigned long long, void const*, unsigned int) in Symbol-f8784a.o
+  "native::engine::toJson(native::engine::RecordInfo const&, void const*, native::engine::SymbolTables const*)", referenced from:
+      native::engine::SymbolStore::warnKept(unsigned long long, void const*, unsigned int) in Symbol-f8784a.o
+ld: symbol(s) not found for architecture x86_64
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+load at end: 10:04  up 11 days, 12:34, 2 users, load averages: 2.87 4.45 6.35
+
+[exited with code 0]
+
+# The third attempt, compare.sh linking log.cpp and RecordText.cpp
+load at start: 10:05  up 11 days, 12:35, 2 users, load averages: 2.44 4.12 6.13
+building
+Undefined symbols for architecture x86_64:
+  "native::util::parseDuration(std::__1::basic_string_view<char, std::__1::char_traits<char>>)", referenced from:
+      native::engine::(anonymous namespace)::parseScalar(std::__1::basic_string_view<char, std::__1::char_traits<char>>, native::engine::Field const&, std::byte*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, native::engine::SymbolTables const*) in RecordText-3d22f3.o
+  "native::util::formatDuration(std::__1::chrono::duration<long long, std::__1::ratio<1l, 1000000000l>>)", referenced from:
+      native::engine::detail::setFieldNanos(native::engine::Field const&, void*, long long, bool, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&) in RecordText-3d22f3.o
+      native::engine::detail::setFieldNanos(native::engine::Field const&, void*, long long, bool, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)::$_0::operator()() const in RecordText-3d22f3.o
+      native::engine::(anonymous namespace)::appendScalar(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, native::engine::Field const&, std::byte const*, native::engine::(anonymous namespace)::Style, native::engine::SymbolTables const*) in RecordText-3d22f3.o
+  "native::util::parseTimestamp(std::__1::basic_string_view<char, std::__1::char_traits<char>>)", referenced from:
+      native::engine::(anonymous namespace)::parseScalar(std::__1::basic_string_view<char, std::__1::char_traits<char>>, native::engine::Field const&, std::byte*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, native::engine::SymbolTables const*) in RecordText-3d22f3.o
+  "native::util::formatTimestamp(std::__1::chrono::time_point<std::__1::chrono::system_clock, std::__1::chrono::duration<long long, std::__1::ratio<1l, 1000000000l>>>)", referenced from:
+      native::engine::detail::setFieldNanos(native::engine::Field const&, void*, long long, bool, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&) in RecordText-3d22f3.o
+      native::engine::detail::setFieldNanos(native::engine::Field const&, void*, long long, bool, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&)::$_0::operator()() const in RecordText-3d22f3.o
+      native::engine::(anonymous namespace)::appendScalar(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, native::engine::Field const&, std::byte const*, native::engine::(anonymous namespace)::Style, native::engine::SymbolTables const*) in RecordText-3d22f3.o
+ld: symbol(s) not found for architecture x86_64
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+load at end: 10:06  up 11 days, 12:35, 2 users, load averages: 2.45 3.99 6.02
+
+[exited with code 0]
