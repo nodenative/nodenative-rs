@@ -1,7 +1,7 @@
 //! The sockets of the network nodes, as the C++ nodenative opens them
 
 use std::io::{self, ErrorKind, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -164,15 +164,38 @@ pub(crate) fn udp_receiver(
     Ok(socket.into())
 }
 
-/// A TCP connection to `address`, which starts without waiting: [`connected`] says when it is made
-pub(crate) fn tcp_connect(address: SocketAddr) -> io::Result<Socket> {
+/// A TCP socket that listens on `address`, and doesn't wait. `send_buffer` (SO_SNDBUF) is set before `listen()`: the
+/// connections it accepts inherit it.
+pub(crate) fn tcp_listen(address: SocketAddr, send_buffer: Option<usize>) -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
+    // As std: a port that a connection of the last run still holds (TIME_WAIT) can be taken again
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    if let Some(size) = send_buffer {
+        socket.set_send_buffer_size(size).map_err(at("SO_SNDBUF"))?;
+    }
+    socket.bind(&address.into())?;
+    socket.listen(128)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+/// A TCP connection to `address`, which starts without waiting: [`connected`] says when it is made. `receive_buffer`
+/// (SO_RCVBUF) is set before `connect()`: the window scale that the connection agrees on depends on it. With the size
+/// of the receive buffer that the system gave, read before `connect()`: macOS rounds it as TCP connects, which may be
+/// done at once on loopback.
+pub(crate) fn tcp_connect(address: SocketAddr, receive_buffer: Option<usize>) -> io::Result<(Socket, usize)> {
     let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
     socket.set_nonblocking(true)?;
     socket.set_tcp_nodelay(true)?;
+    if let Some(size) = receive_buffer {
+        socket.set_recv_buffer_size(size).map_err(at("SO_RCVBUF"))?;
+    }
+    let size = socket.recv_buffer_size().map_err(at("SO_RCVBUF"))?;
     match socket.connect(&address.into()) {
-        Ok(()) => Ok(socket),
+        Ok(()) => Ok((socket, size)),
         Err(e) if e.kind() == ErrorKind::WouldBlock || e.raw_os_error() == Some(error::IN_PROGRESS) => {
-            Ok(socket)
+            Ok((socket, size))
         }
         Err(e) => Err(e),
     }
@@ -242,5 +265,41 @@ mod tests {
             }
         };
         assert_eq!(&packet[..size], b"next");
+    }
+
+    /// The size of a buffer is what was asked, or up to twice that: Linux doubles it, up to twice `net.core.wmem_max`
+    /// or `rmem_max` (425984 bytes by default), and macOS rounds the buffers of a connection up to a multiple of its
+    /// segment size (16332 bytes on the loopback)
+    fn about(size: usize, asked: usize) -> bool {
+        (asked..=2 * asked).contains(&size)
+    }
+
+    /// Above the defaults of a socket (16 KiB to send on Linux, 128 KiB on macOS, 64 KiB on Windows), and from where
+    /// macOS keeps the receive buffer of a connection on the loopback: below, it raises it, to 473628 bytes for 200000
+    const ASKED: usize = 250_000;
+
+    #[test]
+    fn the_connections_of_a_listener_get_its_send_buffer() {
+        let listener = tcp_listen("127.0.0.1:0".parse().unwrap(), Some(ASKED)).unwrap();
+        let _peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let accepted = loop {
+            match listener.accept() {
+                Ok((accepted, _)) => break accepted,
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::yield_now()
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let size = socket2::SockRef::from(&accepted).send_buffer_size().unwrap();
+        assert!(about(size, ASKED), "{size} bytes");
+    }
+
+    #[test]
+    fn a_connection_gets_its_receive_buffer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (_socket, size) = tcp_connect(listener.local_addr().unwrap(), Some(ASKED)).unwrap();
+        assert!(about(size, ASKED), "{size} bytes");
     }
 }

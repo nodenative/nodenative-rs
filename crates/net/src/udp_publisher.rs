@@ -18,7 +18,7 @@ use serde::de::IgnoredAny;
 use tracing::{info, warn};
 
 use crate::params::{
-    address, bytes, interface, one_second, params, random_session, refuse_later, require_thread,
+    address, buffer_size, bytes, interface, one_second, params, random_session, refuse_later, require_thread,
 };
 use crate::quic::{self, Change, Link, Server};
 use crate::sockets::{error, quic_socket, udp_sender, write_some};
@@ -278,7 +278,7 @@ impl Node for UdpPublisher {
             );
             return Err(value.error(message).into());
         }
-        let send_buffer = bytes(&params, "sendBuffer", i32::MAX as usize)?;
+        let send_buffer = buffer_size(&params, "sendBuffer")?;
         let interface = interface(&params)?;
         let messages = params.get("messages").ok_or_else(|| params.error("messages: the names to send"))?;
         let latency = ctx.latency_param("send")?;

@@ -15,10 +15,11 @@ use nodenative_engine::{Interest, Node, NodeContext, NodeResult, NodeRing, Watch
 use rustls::{ServerConfig, ServerConnection};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use socket2::SockRef;
 use tracing::{info, warn};
 
-use crate::params::{address, one_second, params, random_session, refuse_later, require_thread};
-use crate::sockets::write_some;
+use crate::params::{address, buffer_size, one_second, params, random_session, refuse_later, require_thread};
+use crate::sockets::{tcp_listen, write_some};
 use crate::stream::{BenchStream, Changes, Feed, Hello, Latest, PART, Snapshot, Stream, Tables, Taken};
 use crate::{tls, wire};
 
@@ -42,6 +43,8 @@ struct Params {
     _latency: Option<IgnoredAny>,
     #[serde(rename = "tls", default)]
     _tls: Option<IgnoredAny>,
+    #[serde(rename = "sendBuffer", default)]
+    _send_buffer: Option<IgnoredAny>,
     #[serde(default = "five_seconds", deserialize_with = "duration::deserialize")]
     handshake_timeout: Duration,
     #[serde(default = "default_capacity")]
@@ -103,6 +106,8 @@ pub struct TcpPublisher {
     /// Of its thread: the listener and the subscribers wake it
     watcher: Watcher,
     address: SocketAddr,
+    /// `sendBuffer`
+    send_buffer: Option<usize>,
     symbols: Option<Arc<SymbolStore>>,
     /// With `symbols`, until the start: the tables of the symbols, and of those their `SymbolIdOf` fields name
     tables: RefCell<Option<Tables>>,
@@ -118,6 +123,7 @@ pub struct TcpPublisher {
     latency: Option<Rc<LatencyRecorder>>,
     running: RefCell<Option<Running>>,
     port: Cell<u16>,
+    send_buffer_size: Cell<usize>,
     sent: Cell<u64>,
     clients: Cell<usize>,
     slow_clients: Cell<u64>,
@@ -163,8 +169,9 @@ impl Node for TcpPublisher {
         let info = ctx.info().clone();
         require_thread(&info, "sends from a thread of its own, not one that publishes its messages")?;
         let params = params(&info);
-        refuse_later(&params, &["fullDisruptorReport", "fullDisruptorInterval", "sendBuffer"])?;
+        refuse_later(&params, &["fullDisruptorReport", "fullDisruptorInterval"])?;
         let address = address(&params, "listen")?;
+        let send_buffer = buffer_size(&params, "sendBuffer")?;
         let Params {
             capacity,
             heartbeat,
@@ -200,6 +207,7 @@ impl Node for TcpPublisher {
             name: info.name.clone(),
             watcher: ctx.watcher(),
             address,
+            send_buffer,
             symbols,
             tables: RefCell::new(tables),
             heartbeat,
@@ -212,6 +220,7 @@ impl Node for TcpPublisher {
             latency,
             running: RefCell::new(None),
             port: Cell::new(0),
+            send_buffer_size: Cell::new(0),
             sent: Cell::new(0),
             clients: Cell::new(0),
             slow_clients: Cell::new(0),
@@ -223,10 +232,10 @@ impl Node for TcpPublisher {
 
     fn pre_start_receive(&self) -> NodeResult {
         let feed = Feed::new(self.ring.take().ok_or("the start gives the ring")?, self.tables.take())?;
-        let listener =
-            TcpListener::bind(self.address).map_err(|e| format!("can't listen on {}: {e}", self.address))?;
-        listener.set_nonblocking(true)?;
+        let listener = tcp_listen(self.address, self.send_buffer)
+            .map_err(|e| format!("can't listen on {}: {e}", self.address))?;
         self.port.set(listener.local_addr()?.port());
+        self.send_buffer_size.set(SockRef::from(&listener).send_buffer_size()?);
         let listener = self
             .watcher
             .watch(listener, Interest::Read)
@@ -261,6 +270,13 @@ impl TcpPublisher {
     /// The port it listens on, once started: the one of `listen`, or the one the system chose for port 0
     pub fn port(&self) -> u16 {
         self.port.get()
+    }
+
+    /// The send buffer (SO_SNDBUF) in bytes that the system gave its listener, which its connections inherit:
+    /// `sendBuffer` (Linux doubles it, up to twice `net.core.wmem_max`), or the system's default. macOS rounds that of
+    /// a connection up to a multiple of a segment. 0 before the start.
+    pub fn send_buffer(&self) -> usize {
+        self.send_buffer_size.get()
     }
 
     /// Messages taken from the ring

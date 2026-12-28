@@ -17,7 +17,7 @@ use socket2::Socket;
 use tracing::{info, warn};
 
 use crate::decode::{Decoder, Origin, Source};
-use crate::params::{address, bytes, interface, one_second, params, require_thread};
+use crate::params::{address, buffer_size, interface, one_second, params, require_thread};
 use crate::quic::{self, Client};
 use crate::sockets::{connected, quic_socket, tcp_connect, udp_receiver};
 use crate::{tls, wire};
@@ -194,7 +194,7 @@ impl Node for UdpSubscriber {
             None => None,
         };
         let interface = interface(&params)?;
-        let receive_buffer = bytes(&params, "receiveBuffer", i32::MAX as usize)?;
+        let receive_buffer = buffer_size(&params, "receiveBuffer")?;
         let mut decoder = Decoder::new(ctx, &params, "udp subscriber")?;
         if recover || snapshot {
             decoder.track_keys(); // the latest values and the live messages meet
@@ -544,8 +544,8 @@ impl UdpSubscriber {
                     self.start(source, latest, Instant::now(), |source| {
                         let mut from = *address;
                         from.set_port(source.recovery_port);
-                        let socket = tcp_connect(from)
-                            .and_then(|socket| self.watcher.watch(socket, Interest::Write)) // until it connects
+                        let socket = tcp_connect(from, None) // the system's buffers, as C++
+                            .and_then(|(socket, _)| self.watcher.watch(socket, Interest::Write)) // until it connects
                             .map_err(|e| format!("recovery from {from}: {e}"))?;
                         Ok((Tcp { socket, connecting: true }, format!("from {from}")))
                     })

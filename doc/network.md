@@ -33,6 +33,7 @@ nodes:
       capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
+      sendBuffer: 4194304            # optional: SO_SNDBUF of each connection in bytes, 0 for the default
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
       conflateAfter: 1048576         # optional: with conflate, bytes waiting before it falls behind (1 MiB)
       snapshot: true                 # optional: keeps the latest values for the subscribers that ask (false)
@@ -51,6 +52,10 @@ A subscriber gets the messages published after it connected. Bytes that it doesn
 `maxClientBuffer` it is disconnected and `slow_clients()` counts it, so that a slow subscriber never slows the others.
 `port()` gives the port it listens on, also when the system chose it; `clients()` and `sent()` the subscribers connected
 and the messages sent.
+
+`sendBuffer` is set on the listener before it listens, and its connections inherit it. The system may give another
+size: Linux doubles it, up to twice `net.core.wmem_max`, and macOS rounds that of a connection up to a multiple of a
+segment. `send_buffer()` gives the size that the system gave the listener.
 
 ### Conflation
 
@@ -112,6 +117,7 @@ nodes:
       symbols: equity.Stock            # optional: the symbols it receives go into this table
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+      receiveBuffer: 4194304           # optional: SO_RCVBUF in bytes, 0 for the default
       latency: { publish: true }       # optional: measures the stage publish (see Latency)
       tls: { ca: out-ca.pem }          # optional: TLS, the authorities of the publisher's certificate, see below
       snapshot: true                   # optional: the latest values at each connect, see Snapshot at connect (false)
@@ -144,6 +150,11 @@ It counts as connected at the first frame of the publisher, its Hello, which the
 connection: from then on, every message it publishes comes. The system makes the TCP connection before the publisher
 accepts it, and messages published in between don't come.
 
+`receiveBuffer` is set on the socket before it connects: the window scale that TCP agrees on depends on it. The system
+may give another size: Linux doubles it, up to twice `net.core.rmem_max`. macOS rounds it up to a multiple of a segment
+when TCP connects, and may raise it as data comes. `receive_buffer()` gives the size that the system gave the socket of
+the latest connection before it connected.
+
 ## UdpPublisher
 
 ```yaml
@@ -157,7 +168,7 @@ nodes:
       interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
       ttl: 1                         # optional: hops of multicast datagrams (1)
       maxDatagram: 1400              # optional: bytes of a datagram, 64 to 65507 (1400: no fragments on Ethernet)
-      sendBuffer: 4194304            # optional: SO_SNDBUF in bytes (macOS: also the largest datagram, 9216 bytes)
+      sendBuffer: 4194304            # optional: SO_SNDBUF in bytes, 0 for the default (macOS: the largest datagram)
       announce: 1s                   # optional: how often the names and symbols are sent again (1s)
       announceGap: 10us              # optional: the least time between two datagrams of an announcement (10us)
       capacity: 4096                 # optional: messages in its ring, rounded up to a power of 2 (4096)
@@ -201,7 +212,7 @@ nodes:
       address: 239.1.1.1:9001          # the group it joins, or an address of the host, and the port (0: any free one)
       messages: { Quotes: md.Quote }   # as for a TcpSubscriber
       interface: 10.0.0.5              # optional: the interface that joins the group (any)
-      receiveBuffer: 8388608           # optional: SO_RCVBUF in bytes (the system's default)
+      receiveBuffer: 8388608           # optional: SO_RCVBUF in bytes, 0 for the default
       recover: true                    # optional: after a gap, the latest values from the publisher (false)
       snapshot: true                   # optional: the latest values at each session of a publisher (false)
       symbols: equity.Stock            # optional: the symbols it receives go into this table
@@ -515,6 +526,7 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | The log of a handshake names the peer's certificate (`CN=...`) | It says whether there is one | rustls doesn't parse the names of certificates |
 | Linux: a batch of datagrams in one `sendmmsg()` or `recvmmsg()` | One call per datagram, as C++ on macOS | Later, with a measure on Linux |
 | `sendError()`: an `errno`, 0 for none | `send_error()`: `Option<i32>` | |
+| The sizes of the TCP buffers are not shown | `send_buffer()` and `receive_buffer()`: the sizes the system gave | Linux doubles them and caps them, macOS rounds them up: the config doesn't say what a connection has |
 | An announcement goes at once, and encodes the Symbols again | Its Symbols go a datagram at a time, at most one every `announceGap` (10 µs), between the messages; their frames are kept, and the frame of a symbol filled more is encoded again in its place | The messages that come during an announcement don't wait for all of it ([benchmarks](benchmarks.md#messages-during-an-announcement)) |
 | A heartbeat goes to every TCP subscriber, also one that conflates | Not to one that conflates | Its sequence would make the subscriber count the messages it skips as lost |
 | `conflateAfter` at or above `maxClientBuffer` disconnects a subscriber before it conflates | Refused by the config | A conflation that never happens is a mistake in the config |
@@ -532,4 +544,4 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | An announcement sends a symbol filled more, which names a symbol sent after its first frame, before that symbol | The frame of a symbol whose fields name others goes at the end when it goes again, after theirs | A UDP subscriber that started later kept `UNDEFINED` in that field ([nodenative#88](https://github.com/nodenative/nodenative/issues/88)) |
 | A field that the publisher's older version doesn't have is translated after the conversion: the message is dropped | Only the fields that the publisher sent are translated, before the conversion and `upgrade()` | An older publisher's messages were all dropped ([nodenative#87](https://github.com/nodenative/nodenative/issues/87)) |
 
-Not there yet, refused by the config: `fullDisruptorReport`; `sendBuffer` and `receiveBuffer` of the TCP nodes.
+Not there yet, refused by the config: `fullDisruptorReport` and `fullDisruptorInterval` of the publishers.
