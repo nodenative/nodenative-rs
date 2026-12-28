@@ -63,11 +63,13 @@ pub(crate) fn wire(engine: &mut Engine) -> Result<(), EngineError> {
         route(engine, graph)?;
     }
     check_symbols(engine, &graphs)?;
+    let rings = engine.shared.rings();
     for graph in &graphs {
         info!("message {}", describe(engine, graph));
         if graph.subscribers.is_empty()
             && !engine.lvcs.iter().any(|lvc| lvc.keeps(&graph.name))
             && !engine.symbol_subscribers.iter().any(|node| node.message() == graph.name)
+            && !rings.iter().any(|slot| slot.filter.matches(&graph.name))
         {
             warn!("message {} has no subscriber", graph.name);
         }

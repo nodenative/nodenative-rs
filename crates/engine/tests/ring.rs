@@ -1,6 +1,8 @@
 //! The ring of a node: the messages of the names it matches, from every thread that publishes them
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use nodenative::config::parse_yaml;
 use nodenative::latency::cpu_ticks;
@@ -191,6 +193,40 @@ fn registry() -> Registry {
     registry
 }
 
+/// The tests share the log
+static SERIAL: Mutex<()> = Mutex::new(());
+static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct LogWriter;
+
+impl Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The test alone, and the lines logged from now on, by every thread
+fn serial() -> MutexGuard<'static, ()> {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(|| LogWriter)
+            .with_ansi(false)
+            .without_time()
+            .with_target(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    });
+    let serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    LOG.lock().unwrap().clear();
+    serial
+}
+
 fn start_error(config: &str) -> String {
     let mut engine = Engine::new(registry());
     match engine.configure(&parse_yaml(config, "a.yaml").unwrap()) {
@@ -211,6 +247,7 @@ fn timed_frames() {
 }
 
 fn all_threads(timed: bool) {
+    let _serial = serial();
     let config = format!(
         "
 nodes:
@@ -246,6 +283,7 @@ nodes:
 /// the start would wait for itself
 #[test]
 fn a_full_ring_at_the_start() {
+    let _serial = serial();
     let config = "
 nodes:
   - { type: Feed, name: a, thread: a, params: { first: 0, count: 0, at_start: 1000 } }
@@ -266,6 +304,7 @@ fn column(config: &str, line: usize, text: &str) -> usize {
 
 #[test]
 fn errors() {
+    let _serial = serial();
     let collector = |thread: &str, messages: &str| {
         format!(
             "nodes:\n  - {{ type: Feed, name: a, thread: a, params: {{ first: 0, count: 1 }} }}\n  - {{ type: \
@@ -296,4 +335,23 @@ fn errors() {
             column(capacity, 2, "[Orders]")
         )
     );
+}
+
+/// A name that the ring of a node takes has a subscriber: only the other one is logged as without
+#[test]
+fn a_ring_is_a_subscriber() {
+    let _serial = serial();
+    let config = "
+nodes:
+  - { type: Feed, name: a, thread: a, params: { first: 0, count: 0 } }
+  - { type: Collector, name: out, thread: out, params: { capacity: 16, messages: [Books] } }
+";
+    let mut engine = Engine::new(registry());
+    engine.configure(&parse_yaml(config, "a.yaml").unwrap()).unwrap();
+    engine.start().unwrap();
+    engine.stop().unwrap();
+    let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
+    let warnings: Vec<&str> =
+        log.lines().filter(|line| line.contains("has no subscriber")).map(str::trim).collect();
+    assert_eq!(warnings, ["WARN message Orders has no subscriber"]);
 }
