@@ -1,7 +1,7 @@
 //! The IPC of kdb+ without a socket, in nanoseconds per row: what a publisher writes for a batch of trades,
 //! `.u.upd[`trade; columns]` as tick.q takes it (write), and what a subscriber reads of one: the message checked
 //! (check), then every value of its columns (read, the check included). For batches of 1, 16, 256 and 4096 rows;
-//! then q's compression of the batch of 4096 rows and its expansion.
+//! then q's compression of the batch of 4096 rows and its expansion; then the check of a column of 4096 strings.
 //!
 //! `bench/cpp/kdb_ipc.cpp` has the same cases and the same harness for the C++ nodenative (as its
 //! `samples/kdb_ipc_benchmark.cpp`); `bench/compare.sh` runs both.
@@ -63,6 +63,18 @@ fn write(out: &mut Vec<u8>, rows: &[Trade]) {
     let sizes = writer.vector(Type::Long, rows.len(), Attribute::None).unwrap();
     for (item, row) in sizes.as_chunks_mut::<8>().0.iter_mut().zip(rows) {
         *item = row.size.to_le_bytes();
+    }
+    writer.end().unwrap();
+}
+
+/// A column of `count` strings, as a subscriber gets the notes of orders: `("order-0"; "order-7919"; ...)`
+fn strings(out: &mut Vec<u8>, count: usize) {
+    out.clear();
+    let mut writer = Writer::new(out);
+    writer.begin(MessageType::Async);
+    writer.list(count).unwrap();
+    for i in 0..count {
+        writer.chars(format!("order-{}", i * 7919)).unwrap();
     }
     writer.end().unwrap();
 }
@@ -135,4 +147,11 @@ fn main() {
     });
     uncompress(&compressed, &mut other, message.len()).unwrap();
     assert!(other == message, "the batch expands to other bytes");
+
+    strings(&mut message, 4096);
+    measure("check strings 4096", || {
+        per_row(batches, 4096, || {
+            black_box(read_message(black_box(&message)).unwrap().count());
+        })
+    });
 }

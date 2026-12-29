@@ -50,6 +50,10 @@ a type or a size that doesn't fit, objects nested deeper than 256, a table that 
 one size: each is an `IpcError` that says what is wrong, as `q IPC: a count of -1 in an object of type 7`. Any bytes
 give an object or an error, never a panic.
 
+The items of a list are checked in one loop. A char vector, a string of a column of texts, needs no call of its own:
+its type, attribute and size are tested in the loop, which keeps the rest of the message as a slice. A column of
+4096 strings is checked in about 2 ns a string, as C++.
+
 An `Object` is a view into the message: it copies nothing. Its accessors read what was checked.
 
 | Method | Gives |
@@ -177,6 +181,7 @@ Against C++ in [Benchmarks](benchmarks.md#kdb-ipc): writing a batch of trades, c
 | The `Writer` leaves a message begun in the string | It takes it away when dropped, or when `end()` fails | The vector holds whole messages only. |
 | `Object` keeps its fields of 1 and 4 bytes as they are | Packed into two words of 8 bytes | A copy of an object reads it by words: fields written by smaller stores stall those loads. |
 | The end of a symbol vector: the `'\0'` of 8 bytes counted by `std::popcount`, 12 instructions without `popcnt` | Summed by a multiply, 3 | Checking 4096 trades: 0.63 ns a row against 1.23. |
+| `afterItem()` (`e388fb6`, branch kdb-subscriber) takes a string of a list without the check of its depth: a string 257 deep is read, any other object refused ([#122](https://github.com/nodenative/nodenative/issues/122)) | The loop checks the depth of a string, as `read()` does | Every object deeper than 256 is refused. |
 | `uncompress()` also refuses a copy from `r >= s - 1` | A `debug_assert!` | The table of pairs holds only places before `s - 1`: it can't be. |
 | `Link` takes its `EngineThread` when it is made | `go_on()` and `connect()` take the `Watcher` of the node's thread | A node gets its watcher from its context. The link stays on that thread: it isn't `Send`. |
 | `connectNow()` and `queryNow()` throw `"kdb+ host:port: why"` | `LinkError { address, why }`, displayed the same | |

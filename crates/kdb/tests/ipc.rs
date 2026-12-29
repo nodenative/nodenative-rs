@@ -953,6 +953,17 @@ fn read_errors() {
     table[1] = 9;
     assert_eq!(read_error(&table), "q IPC: an attribute of 9 in an object of type 98");
 
+    // The strings of a list, checked without a call of read() for each: ("a"; then the second), which ends after the
+    // message, has a count below 0 or an attribute that q doesn't have; or ends with it, as a column of strings
+    let a = b"\x00\x00\x02\x00\x00\x00\x0A\x00\x01\x00\x00\x00a";
+    let list = |second: &[u8]| read_error(&[a.as_slice(), second].concat());
+    assert_eq!(list(b"\x0A\x00\x03\x00\x00\x00bc"), "q IPC: the message ends in an object of type 10");
+    assert_eq!(list(b"\x0A\x00\xFF\xFF\xFF\xFF"), "q IPC: a count of -1 in an object of type 10");
+    assert_eq!(list(b"\x0A\x05\x02\x00\x00\x00bc"), "q IPC: an attribute of 5 in an object of type 10");
+    assert_eq!(list(b"\x0A\x00\x02\x00\x00"), "q IPC: the message ends in an object of type 10");
+    assert_eq!(list(b"\x0A\x04\x02\x00\x00\x00bc"), "");
+    assert_eq!(list(b"\x0A\x00\x02\x00\x00\x00bc\x00"), "q IPC: 1 bytes after the object of a message");
+
     let table = |names: &[u8], columns: &[u8]| read_error(&[b"\x62\x00\x63", names, columns].concat());
     let ab = written(|w| {
         w.symbols(2, Attribute::None)?;
@@ -1031,6 +1042,17 @@ fn read_errors() {
     };
     assert_eq!(read_error(&nested(MAX_DEPTH)), "");
     assert_eq!(read_error(&nested(MAX_DEPTH + 1)), "q IPC: objects nested deeper than 256");
+    // A string too, which a list checks without a call of read()
+    let nested_chars = |depth: u32| {
+        written(|w| {
+            for _ in 0..depth {
+                w.list(1)?;
+            }
+            w.chars("ab")
+        })
+    };
+    assert_eq!(read_error(&nested_chars(MAX_DEPTH)), "");
+    assert_eq!(read_error(&nested_chars(MAX_DEPTH + 1)), "q IPC: objects nested deeper than 256");
     let deep = response(&nested(MAX_DEPTH));
     let mut read_ = read_message(&deep).unwrap();
     for _ in 0..MAX_DEPTH {

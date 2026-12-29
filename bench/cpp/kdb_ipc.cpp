@@ -43,6 +43,18 @@ std::vector<Trade> trades(size_t count) {
   return rows;
 }
 
+/// A column of count strings, as a subscriber gets the notes of orders: ("order-0"; "order-7919"; ...)
+void strings(std::string &out, size_t count) {
+  out.clear();
+  Writer writer(out);
+  writer.begin(MessageType::Async);
+  writer.list(uint32_t(count));
+  for (size_t i = 0; i < count; ++i) {
+    writer.chars("order-" + std::to_string(i * 7919));
+  }
+  writer.end();
+}
+
 /// .u.upd[`trade; (time; sym; price; size)]
 void write(std::string &out, std::span<const Trade> rows) {
   out.clear();
@@ -179,4 +191,13 @@ int main() {
     std::fprintf(stderr, "the batch expands to other bytes\n");
     return 1;
   }
+
+  strings(message, 4096);
+  measure("check strings 4096", [&] {
+    return perRow(batches, 4096, [&] {
+      keep(message);
+      const uint32_t count = readMessage(bytesOf(message)).size();
+      keep(count);
+    });
+  });
 }

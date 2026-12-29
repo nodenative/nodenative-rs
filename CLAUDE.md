@@ -72,7 +72,9 @@ the threads.
   `as_chunks` with `enumerate` that stayed rolled (by index, LLVM unrolls it), a branch on random data (selects: `min`,
   an `if` between two values), a `Cell` that LLVM reads again after each atomic store (read it once), `count_ones()`
   without `popcnt` (12 instructions: a mask of `0x80` bytes sums by a multiply), small public functions without
-  `#[inline]` (no LTO: a call each), a struct of 1- and 4-byte fields copied as words (store-forwarding stalls).
+  `#[inline]` (no LTO: a call each), a struct of 1- and 4-byte fields copied as words (store-forwarding stalls), an
+  index in a loop where each step waits for the last (a load at base + index takes a cycle more than through a
+  pointer, and rustc's `lea` of 3 operands 3 cycles, where clang adds twice: keep the rest as a slice).
 - Each case sets up its own state, so that `CASE=` can run it alone: "read a cell" once read an empty cell that way.
 - `../nodenative` changes (its PRs fix what the comparisons find): write its commit (`git -C ../nodenative log -1`)
   under each table, and run the comparison again after a fix there.

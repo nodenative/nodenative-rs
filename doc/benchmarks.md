@@ -1935,6 +1935,37 @@ The last step ran at a load of 2.1 to 3.5: indicative, though its programs ran i
   `popcnt` instruction, which the default target of x86-64 doesn't have. C++ calls `std::popcount`, the same 12.
   Checking 4096 rows: 0.63 ns a row in the table above, against 1.23 for C++.
 
+### Columns of strings
+
+A column of texts comes as a list of char vectors. `check strings 4096` checks a list of 4096 strings of 10 to 14
+chars, in ns a string. Before, `read()` was called for each string, as C++ did before `e388fb6` (branch
+kdb-subscriber). Now both test a char vector in the loop of the list. In turns, 11 rounds, load 2.4 to 3.0, every
+Rust function aligned to 64 bytes, C++ before at `251ba14` and after at `e388fb6`:
+[2026-12-29-i9-9980HK-kdb-ipc-strings.tsv](../bench/results/2026-12-29-i9-9980HK-kdb-ipc-strings.tsv).
+
+| Build | Before | After |
+|---|---:|---:|
+| C++ | 7.17 | 1.82 |
+| C++ LTO | 7.10 | 1.70 |
+| Rust | 7.98 | 1.71 |
+| Rust LTO | 7.79 | 1.74 |
+| Rust LTO, the strings walked by an index | | 2.19 |
+
+- The first port kept the place of the next string as an index into the message: 2.56 ns against 1.86 for C++ in
+  [its run](../bench/results/2026-12-29-i9-9980HK-kdb-ipc-strings-index.tsv) (load 4.2 to 4.9), 2.19 above. Each
+  string waits for the size of the last. A load at base + index takes a cycle more than one through a pointer, and
+  rustc joined the two adds into a `lea` of 3 operands, which takes 3 cycles on this CPU; clang, which tunes for
+  `generic`, kept two `add`s. With that tuning (`-Ctarget-feature=+slow-3ops-lea`, unstable) Rust took 2.31 ns
+  ([smoke runs](../bench/results/2026-12-29-i9-9980HK-kdb-ipc-strings-smoke.txt)). The loop now keeps the rest of
+  the message as a slice: 2.09 ns, and C++ 2.13, in the same smoke runs.
+- Rust also checks the attribute and the depth of each string; C++ checks neither, which lets a string 257 deep
+  through ([nodenative#122](https://github.com/nodenative/nodenative/issues/122)).
+- The other cases have the same code but `Reader::read()`. `read 256` and `read 4096` took 10 to 13% more in the 11
+  rounds: each process of either build runs them in about 6.3 or 7.9 ns, and more processes of the new build hit
+  7.9. In 25 processes of each, only the read cases
+  ([reads](../bench/results/2026-12-29-i9-9980HK-kdb-ipc-strings-reads.tsv), load 2.8 to 3.1), the medians are
+  6.61 and 6.70 ns for `read 4096`, 6.70 and 6.98 for `read 256`.
+
 ## Engine
 
 A message of 32 bytes in a whole engine: from before `publish()` to the handler of a node on the same thread, or of a

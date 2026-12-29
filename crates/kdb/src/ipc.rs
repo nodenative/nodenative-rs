@@ -713,10 +713,7 @@ impl<'a> Reader<'a> {
                 let first = at_count + 4;
                 let mut end = self.0.len();
                 if !last {
-                    end = first;
-                    for _ in 0..count {
-                        end += self.read(end, depth + 1, false)?.bytes.len();
-                    }
+                    end = self.after_items(first, count, depth + 1)?;
                 }
                 Ok(self.object(at, first, end, Shape { attribute, count, objects: count, ..Shape::of(ty) }))
             }
@@ -794,6 +791,32 @@ impl<'a> Reader<'a> {
             place: (head - at) as u64 | u64::from(shape.count) << 32,
             kind: u64::from(shape.objects) | (kind | u64::from(shape.width) << 24) << 32,
         }
+    }
+
+    /// After the `count` items of a list, the first at `at`, which [`count()`](Self::count) has checked. A char
+    /// vector, an item of a column of strings, is checked here: a call of [`read()`](Self::read) for each would cost
+    /// a column of texts most of its check. The loop keeps the rest of the message, not an index: a load through a
+    /// pointer is a cycle shorter than one at an index, and each item waits for the size of the last.
+    #[inline(always)]
+    fn after_items(&self, at: usize, count: u32, depth: u32) -> Result<usize, IpcError> {
+        let strings = depth <= MAX_DEPTH;
+        let mut rest = &self.0[at..];
+        for _ in 0..count {
+            if let Some((&[code, attribute, a, b, c, d], chars)) = rest.split_first_chunk::<6>()
+                && code == Type::Char as u8
+                && attribute <= Attribute::Grouped as u8
+                && strings
+                // A count below 0 is 2^31 or more here: more than a message has
+                && let Some(next) = chars.get(u32::from_le_bytes([a, b, c, d]) as usize..)
+            {
+                rest = next;
+                continue;
+            }
+            // Not a char vector, or one that read() refuses with why
+            let item = self.0.len() - rest.len();
+            rest = &self.0[item + self.read(item, depth, false)?.bytes.len()..];
+        }
+        Ok(self.0.len() - rest.len())
     }
 
     #[inline(always)]
