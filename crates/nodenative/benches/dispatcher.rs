@@ -55,6 +55,27 @@ impl UpOrderV2Msg {
     }
 }
 
+#[message("trading.DefOrder", version = 1)]
+#[derive(Default)]
+struct DefOrderMsg {
+    order_id: u64,
+    price: i64,
+    qty: u32,
+    _pad0: u32,
+}
+
+/// The conversion copies the default of the new field, where it writes 0 for `OrderV2Msg`
+#[message("trading.DefOrder", version = 2)]
+struct DefOrderV2Msg {
+    order_id: u64,
+    price: i64,
+    qty: u32,
+    _pad0: u32,
+    #[default(1)]
+    flags: u32,
+    _pad1: u32,
+}
+
 /// The orders that the cases publish
 trait Order: Message + Sized {
     fn new(order_id: u64) -> Self;
@@ -79,6 +100,15 @@ impl Order for UpOrderMsg {
     }
 }
 
+impl Order for DefOrderMsg {
+    fn new(order_id: u64) -> Self {
+        Self { order_id, price: 100, qty: 5, ..Default::default() }
+    }
+    fn set_id(&mut self, order_id: u64) {
+        self.order_id = order_id;
+    }
+}
+
 #[element]
 struct Level {
     price: i64,
@@ -91,6 +121,17 @@ struct LevelV2 {
     price: i64,
     qty: u32,
     _pad0: u32,
+    orders: u32,
+    _pad1: u32,
+}
+
+/// `LevelV2` whose new field has a default
+#[element]
+struct DefLevelV2 {
+    price: i64,
+    qty: u32,
+    _pad0: u32,
+    #[default(1)]
     orders: u32,
     _pad1: u32,
 }
@@ -115,10 +156,20 @@ struct BookV2Msg {
     flags: u64,
 }
 
+/// `BookV2Msg` whose levels have a default in their new field, in a dispatcher of its own
+#[message("md.Book", version = 2, arrays(levels: DefLevelV2, trades: Trade))]
+struct DefBookV2Msg {
+    instrument_id: u64,
+    seq: u64,
+    flags: u64,
+}
+
 /// A subscriber as the engine makes it: the handler has an `Rc` of the node
 #[derive(Default)]
 struct Node {
     sum: Cell<u64>,
+    /// The field with a default of the last converted message
+    defaulted: Cell<u32>,
 }
 
 impl Node {
@@ -134,6 +185,10 @@ impl Node {
     fn on_up_order_v2(&self, symbol: SymbolId, order: &UpOrderV2Msg) {
         self.add(order.order_id + symbol.0 + u64::from(order.flags));
     }
+    fn on_def_order_v2(&self, symbol: SymbolId, order: &DefOrderV2Msg) {
+        self.add(order.order_id + symbol.0 + u64::from(order.flags));
+        self.defaulted.set(order.flags);
+    }
     fn on_book(&self, symbol: SymbolId, book: &Flex<BookMsg>) {
         let prices = book.array(BookMsg::LEVELS).iter().map(|level| level.price as u64);
         self.add(prices.sum::<u64>() + symbol.0);
@@ -141,6 +196,11 @@ impl Node {
     fn on_book_v2(&self, symbol: SymbolId, book: &Flex<BookV2Msg>) {
         let prices = book.array(BookV2Msg::LEVELS).iter().map(|level| level.price as u64);
         self.add(prices.sum::<u64>() + symbol.0);
+    }
+    fn on_def_book_v2(&self, symbol: SymbolId, book: &Flex<DefBookV2Msg>) {
+        let levels = book.array(DefBookV2Msg::LEVELS);
+        self.add(levels.iter().map(|level| level.price as u64).sum::<u64>() + symbol.0);
+        self.defaulted.set(levels[0].orders);
     }
 }
 
@@ -228,6 +288,18 @@ fn upgraded_order() {
     black_box(node);
 }
 
+fn defaulted_order() {
+    let dispatcher = Dispatcher::of::<DefOrderV2Msg>("DefOrders", &[]).unwrap();
+    let node = Rc::new(Node::default());
+    carry(&dispatcher, &node, Node::on_def_order_v2);
+    let publisher = dispatcher.publisher::<DefOrderMsg, NoSymbol>(None).unwrap();
+    dispatcher.start().unwrap();
+    publisher.publish(SymbolId(0), &DefOrderMsg::new(1)).unwrap();
+    assert_eq!(node.defaulted.get(), 1, "the default of the new field");
+    publish_orders("order v1 to a v2 subscriber, the new field has a default (copy)", &publisher);
+    black_box(node);
+}
+
 /// Each node publishes what it gets under the next name: feed -> book -> risk -> ...
 fn chain() {
     let last = Rc::new(Node::default());
@@ -277,6 +349,29 @@ fn books(name: &str, both_versions: bool) {
     black_box(node);
 }
 
+/// `books` with a v2 subscriber whose levels have a default in their new field
+fn defaulted_books() {
+    let dispatcher = Dispatcher::of::<Flex<DefBookV2Msg>>("Book", &[64, 256]).unwrap();
+    let node = Rc::new(Node::default());
+    let subscriber = node.clone();
+    dispatcher.subscribe::<_, NoSymbol>(None, move |symbol, book| subscriber.on_book(symbol, book)).unwrap();
+    carry(&dispatcher, &node, Node::on_def_book_v2);
+    let publisher = dispatcher.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
+    dispatcher.start().unwrap();
+    let mut book = BookMsg::boxed(64, 256);
+    for price in 0..10 {
+        book.array_mut(BookMsg::LEVELS).push(Level { price, qty: 1, _pad0: 0 }).unwrap();
+    }
+    publisher.publish(SymbolId(0), &*book).unwrap();
+    assert_eq!(node.defaulted.get(), 1, "the default of the new field of the levels");
+    measure("book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)", |i| {
+        book.seq = i;
+        let result = publisher.publish(SymbolId(i & 63), black_box(&*book));
+        let _ = black_box(result);
+    });
+    black_box(node);
+}
+
 fn main() {
     orders("order, no subscriber", 0);
     orders("order, 1 subscriber", 1);
@@ -285,6 +380,8 @@ fn main() {
     chain();
     converted_order();
     upgraded_order();
+    defaulted_order();
     books("book of 10 levels, 1 subscriber", false);
     books("book v1, a v1 and a v2 subscriber (copy)", true);
+    defaulted_books();
 }

@@ -91,6 +91,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Dispatcher on one thread, `Publisher`, raw subscribers | done |
 | Symbols of a message: publishers, subscribers and readers name the symbol type, the start checks that they fit | done |
 | Versions in a process: no subscriber newer than a publisher of its thread, `upgrade()` sets new fields | done |
+| Defaults of the fields that an older version doesn't have: `#[default(...)]`, `T::DEFAULT`, elements too | done |
 | `SymbolIdOf<T>`: a field that names a symbol, its text with the engine's tables | done |
 | The changes of a symbol table (`SymbolChanges`), the SymbolPublisher node | done |
 | The SymbolSubscriber node: symbols from messages, each field filled once; symbol types in `messages:` of the config | done |

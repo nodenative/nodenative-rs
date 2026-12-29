@@ -801,7 +801,7 @@ fn read_json_value(
         return fail("", format!("{} is not an object", json.describe()));
     };
     clear(info, record);
-    let of = Fields { name: info.name, fields: info.fields };
+    let of = Fields { name: info.name, fields: info.fields, defaults: info.defaults };
     read_object(members, &of, record, 0, "", Some(info), tables)
 }
 

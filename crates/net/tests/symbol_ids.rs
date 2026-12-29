@@ -421,7 +421,7 @@ impl Names<'_> {
                     option.get(fill.option.id).map_or("?".into(), |option| option.h.name().into_owned());
                 format!("{weekly} {option}")
             }
-            Got::Order(order) => format!("order {} {}", order.qty, order.stock.id.0),
+            Got::Order(order) => format!("order {} {}", order.qty, order.stock.id),
         }
     }
 }
@@ -729,7 +729,7 @@ fn subscriber_without_symbols() {
 }
 
 /// A field of our version of a message that the publisher's version doesn't have: it sends no ID there, the message
-/// is published with the value of the conversion
+/// is published with the default of the field
 #[test]
 fn a_field_of_a_newer_version() {
     let _serial = serial();
@@ -752,7 +752,11 @@ fn a_field_of_a_newer_version() {
     link.connected();
     publish(Out::Order(5));
     link.wait((1, 0));
-    assert_eq!(link.texts(), ["order 5 0"], "0, as a field that the older version doesn't have");
+    assert_eq!(
+        link.texts(),
+        ["order 5 -"],
+        "UNDEFINED, the default of a field that the older version doesn't have"
+    );
     assert_eq!(errors(), Vec::<String>::new());
 }
 

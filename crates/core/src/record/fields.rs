@@ -55,6 +55,9 @@ pub struct Fields {
     /// Of the Rust struct, e.g. `BookLevel`
     pub name: &'static str,
     pub fields: &'static [Field],
+    /// The bytes of the struct with the defaults of its fields, `T::DEFAULT`: those of `#[default(...)]`,
+    /// `SymbolId::UNDEFINED` in a [`SymbolIdOf`], else 0. `None` when they are all 0.
+    pub defaults: Option<&'static [u8]>,
 }
 
 /// A type whose values have a text form: integers, `f32`, `f64`, [`SymbolId`], [`SymbolIdOf`], the structs of the

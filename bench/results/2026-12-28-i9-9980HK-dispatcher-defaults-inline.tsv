@@ -1,0 +1,144 @@
+# dispatcher bench, before = main f36d9d4, after = record-defaults, the struct copied inline, the arrays out of line, tails by size; both -align-all-functions=6
+# load before: 11:08  up 11 days, 13:37, 2 users, load averages: 2.93 3.81 5.83
+round	build	case	fastest_ns	median_ns	p99_ns
+1	before	order, no subscriber	3.07	3.07	3.19
+1	before	order, 1 subscriber	3.64	3.89	6.09
+1	before	order, 4 subscribers	9.44	10.29	22.58
+1	before	order, 16 subscribers	23.75	24.83	38.66
+1	before	order through a chain of 3 nodes	13.96	15.22	25.33
+1	before	order v1 to a v2 subscriber (copy)	13.86	14.92	28.68
+1	before	order v1 to a v2 subscriber with upgrade() (copy)	15.15	16.56	29.96
+1	before	book of 10 levels, 1 subscriber	13.28	13.75	29.26
+1	before	book v1, a v1 and a v2 subscriber (copy)	62.27	69.33	117.06
+1	after	order, no subscriber	2.40	2.98	3.64
+1	after	order, 1 subscriber	3.71	4.79	10.37
+1	after	order, 4 subscribers	8.06	8.24	15.88
+1	after	order, 16 subscribers	23.75	24.85	41.59
+1	after	order through a chain of 3 nodes	12.70	13.29	28.51
+1	after	order v1 to a v2 subscriber (copy)	13.73	14.87	25.66
+1	after	order v1 to a v2 subscriber with upgrade() (copy)	15.04	17.00	22.42
+1	after	order v1 to a v2 subscriber, the new field has a default (copy)	14.60	15.62	29.43
+1	after	book of 10 levels, 1 subscriber	14.03	14.58	27.11
+1	after	book v1, a v1 and a v2 subscriber (copy)	65.35	73.90	116.13
+1	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	75.61	81.98	105.39
+2	before	order, no subscriber	2.40	2.40	6.68
+2	before	order, 1 subscriber	3.71	4.79	9.99
+2	before	order, 4 subscribers	8.06	8.28	14.16
+2	before	order, 16 subscribers	23.75	24.33	36.86
+2	before	order through a chain of 3 nodes	13.72	14.83	31.93
+2	before	order v1 to a v2 subscriber (copy)	14.19	18.06	34.03
+2	before	order v1 to a v2 subscriber with upgrade() (copy)	14.72	16.40	26.73
+2	before	book of 10 levels, 1 subscriber	12.80	13.09	23.50
+2	before	book v1, a v1 and a v2 subscriber (copy)	62.98	71.27	94.07
+2	after	order, no subscriber	2.40	2.83	5.02
+2	after	order, 1 subscriber	3.71	4.63	11.73
+2	after	order, 4 subscribers	8.24	8.40	12.85
+2	after	order, 16 subscribers	23.75	24.28	44.63
+2	after	order through a chain of 3 nodes	12.53	12.96	25.72
+2	after	order v1 to a v2 subscriber (copy)	13.52	14.98	24.54
+2	after	order v1 to a v2 subscriber with upgrade() (copy)	15.73	18.78	31.14
+2	after	order v1 to a v2 subscriber, the new field has a default (copy)	15.44	15.84	29.60
+2	after	book of 10 levels, 1 subscriber	13.73	14.58	22.94
+2	after	book v1, a v1 and a v2 subscriber (copy)	65.28	72.00	97.94
+2	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	75.88	88.13	132.70
+3	before	order, no subscriber	2.40	2.63	5.77
+3	before	order, 1 subscriber	3.58	4.77	11.14
+3	before	order, 4 subscribers	8.06	8.48	19.66
+3	before	order, 16 subscribers	24.83	29.74	32.40
+3	before	order through a chain of 3 nodes	14.50	16.55	19.35
+3	before	order v1 to a v2 subscriber (copy)	15.29	18.05	19.94
+3	before	order v1 to a v2 subscriber with upgrade() (copy)	15.37	18.72	26.41
+3	before	book of 10 levels, 1 subscriber	13.08	13.60	27.24
+3	before	book v1, a v1 and a v2 subscriber (copy)	63.12	71.60	103.84
+3	after	order, no subscriber	2.63	2.63	2.69
+3	after	order, 1 subscriber	3.79	4.80	9.36
+3	after	order, 4 subscribers	8.24	8.27	18.37
+3	after	order, 16 subscribers	24.28	24.32	51.85
+3	after	order through a chain of 3 nodes	12.73	12.96	23.98
+3	after	order v1 to a v2 subscriber (copy)	13.51	14.59	32.20
+3	after	order v1 to a v2 subscriber with upgrade() (copy)	15.57	18.63	25.33
+3	after	order v1 to a v2 subscriber, the new field has a default (copy)	14.93	16.87	24.04
+3	after	book of 10 levels, 1 subscriber	14.04	17.30	23.51
+3	after	book v1, a v1 and a v2 subscriber (copy)	66.71	84.56	102.06
+3	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	75.72	83.97	101.30
+4	before	order, no subscriber	2.51	2.98	3.65
+4	before	order, 1 subscriber	3.57	3.88	8.79
+4	before	order, 4 subscribers	8.24	8.25	16.98
+4	before	order, 16 subscribers	23.75	24.29	40.32
+4	before	order through a chain of 3 nodes	13.72	14.87	29.16
+4	before	order v1 to a v2 subscriber (copy)	13.87	16.44	35.62
+4	before	order v1 to a v2 subscriber with upgrade() (copy)	15.05	17.22	25.76
+4	before	book of 10 levels, 1 subscriber	13.09	13.67	19.43
+4	before	book v1, a v1 and a v2 subscriber (copy)	61.63	68.46	101.07
+4	after	order, no subscriber	2.40	2.83	5.35
+4	after	order, 1 subscriber	3.71	4.80	9.72
+4	after	order, 4 subscribers	8.06	8.58	16.57
+4	after	order, 16 subscribers	23.75	24.76	40.48
+4	after	order through a chain of 3 nodes	12.83	15.28	26.16
+4	after	order v1 to a v2 subscriber (copy)	13.81	14.69	21.09
+4	after	order v1 to a v2 subscriber with upgrade() (copy)	15.10	19.30	37.29
+4	after	order v1 to a v2 subscriber, the new field has a default (copy)	14.60	16.47	22.96
+4	after	book of 10 levels, 1 subscriber	13.88	15.28	20.30
+4	after	book v1, a v1 and a v2 subscriber (copy)	64.47	76.00	121.81
+4	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	74.53	84.06	125.98
+5	before	order, no subscriber	2.51	2.51	2.56
+5	before	order, 1 subscriber	3.87	4.96	7.84
+5	before	order, 4 subscribers	8.24	8.63	13.89
+5	before	order, 16 subscribers	24.28	24.86	46.55
+5	before	order through a chain of 3 nodes	13.72	15.11	22.98
+5	before	order v1 to a v2 subscriber (copy)	13.88	14.51	23.42
+5	before	order v1 to a v2 subscriber with upgrade() (copy)	15.04	15.89	33.33
+5	before	book of 10 levels, 1 subscriber	13.37	13.62	23.24
+5	before	book v1, a v1 and a v2 subscriber (copy)	63.33	68.43	117.11
+5	after	order, no subscriber	3.07	3.07	4.68
+5	after	order, 1 subscriber	4.61	5.98	6.83
+5	after	order, 4 subscribers	8.83	9.28	11.77
+5	after	order, 16 subscribers	23.75	26.02	48.74
+5	after	order through a chain of 3 nodes	12.70	14.48	20.75
+5	after	order v1 to a v2 subscriber (copy)	13.73	17.55	23.83
+5	after	order v1 to a v2 subscriber with upgrade() (copy)	14.96	15.90	28.01
+5	after	order v1 to a v2 subscriber, the new field has a default (copy)	14.60	15.72	24.10
+5	after	book of 10 levels, 1 subscriber	13.73	14.26	23.37
+5	after	book v1, a v1 and a v2 subscriber (copy)	65.46	72.89	101.24
+5	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	76.00	82.31	113.09
+6	before	order, no subscriber	2.40	2.83	4.85
+6	before	order, 1 subscriber	3.71	4.90	8.13
+6	before	order, 4 subscribers	8.43	8.83	11.47
+6	before	order, 16 subscribers	23.25	23.75	41.72
+6	before	order through a chain of 3 nodes	13.59	15.24	26.68
+6	before	order v1 to a v2 subscriber (copy)	13.86	14.81	29.67
+6	before	order v1 to a v2 subscriber with upgrade() (copy)	15.04	17.19	35.48
+6	before	book of 10 levels, 1 subscriber	13.39	16.05	32.47
+6	before	book v1, a v1 and a v2 subscriber (copy)	63.08	69.54	97.87
+6	after	order, no subscriber	2.51	2.51	3.52
+6	after	order, 1 subscriber	3.79	4.80	10.21
+6	after	order, 4 subscribers	8.24	8.97	16.96
+6	after	order, 16 subscribers	23.75	24.84	45.21
+6	after	order through a chain of 3 nodes	12.46	13.13	23.02
+6	after	order v1 to a v2 subscriber (copy)	13.51	15.15	30.27
+6	after	order v1 to a v2 subscriber with upgrade() (copy)	14.92	15.85	26.56
+6	after	order v1 to a v2 subscriber, the new field has a default (copy)	14.60	15.99	38.30
+6	after	book of 10 levels, 1 subscriber	14.05	15.28	22.01
+6	after	book v1, a v1 and a v2 subscriber (copy)	64.83	73.46	101.44
+6	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	75.83	85.75	108.86
+7	before	order, no subscriber	2.40	2.40	4.59
+7	before	order, 1 subscriber	3.56	3.74	8.21
+7	before	order, 4 subscribers	8.30	10.53	21.78
+7	before	order, 16 subscribers	23.75	25.01	36.01
+7	before	order through a chain of 3 nodes	13.72	15.04	26.54
+7	before	order v1 to a v2 subscriber (copy)	14.17	14.96	22.57
+7	before	order v1 to a v2 subscriber with upgrade() (copy)	15.37	17.30	28.82
+7	before	book of 10 levels, 1 subscriber	13.37	13.56	26.31
+7	before	book v1, a v1 and a v2 subscriber (copy)	63.44	72.86	114.52
+7	after	order, no subscriber	2.45	2.57	6.52
+7	after	order, 1 subscriber	3.64	3.99	9.80
+7	after	order, 4 subscribers	8.44	10.41	16.20
+7	after	order, 16 subscribers	23.75	26.02	36.33
+7	after	order through a chain of 3 nodes	12.46	12.73	28.88
+7	after	order v1 to a v2 subscriber (copy)	13.81	16.04	21.92
+7	after	order v1 to a v2 subscriber with upgrade() (copy)	15.04	16.18	20.91
+7	after	order v1 to a v2 subscriber, the new field has a default (copy)	14.29	15.62	25.46
+7	after	book of 10 levels, 1 subscriber	13.51	14.92	26.30
+7	after	book v1, a v1 and a v2 subscriber (copy)	64.23	73.58	94.76
+7	after	book v1, a v1 and a v2 subscriber, the new field of the levels has a default (copy)	75.17	84.48	143.94
+# load after: 11:09  up 11 days, 13:38, 2 users, load averages: 2.99 3.74 5.72

@@ -138,7 +138,7 @@ What it checks:
 
 - **Types**: a name whose type or arrays differ from the local one is logged once as an error, and not published. An
   older or newer version of the same type is converted, as for any subscriber of another version: an older one with
-  the `upgrade()` of the local struct, given the version of the publisher.
+  the defaults and the `upgrade()` of the local struct, given the version of the publisher.
 - **Records**: each record (`RecordInfo::check_received`): aligned, its arrays inside it, after the struct. Arrays
   larger than the capacities of the name are dropped too: the dispatchers and rings are sized for them.
 - **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()`, also at the end with a
@@ -348,7 +348,7 @@ name other symbols (an option's underlying stock):
 - Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
   other, and names `UNDEFINED` in the subscriber's table.
 - Only the fields that the publisher sent are translated. A field that its older version of the message doesn't have
-  keeps the value of the conversion: 0, or what `upgrade()` sets.
+  keeps the value of the conversion: its default (`UNDEFINED`), or what `upgrade()` sets.
 - Each process needs a table for each type that its fields name, else its start fails: "the SymbolIdOf fields of
   message Fills go to other processes by the symbols they name, and symbol type xref.Option is not activated". Without
   `symbols`, the IDs go as they are, as the indexes of the messages' symbols do. A subscriber with `symbols` drops the
