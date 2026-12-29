@@ -992,6 +992,11 @@ name = "nodenative-kdb"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "libc",
+ "nodenative-config",
+ "nodenative-engine",
+ "polling",
+ "socket2",
  "thiserror",
 ]
 

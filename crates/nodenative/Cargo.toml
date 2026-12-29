@@ -16,7 +16,7 @@ http = ["dep:nodenative-http"]
 gssapi = ["http", "nodenative-http/gssapi"]
 # SQL over the tables, in DuckDB: its library is downloaded as the crate builds
 duckdb = ["dep:nodenative-duckdb"]
-# kdb+: the IPC of q (doc/kdb.md)
+# kdb+: the IPC of q and the link to q (doc/kdb.md)
 kdb = ["dep:nodenative-kdb"]
 
 [dependencies]
