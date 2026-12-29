@@ -1,0 +1,28 @@
+# kdb_ipc, CASE='check strings 4096', 3 processes of each program in turns, by hand: why Rust took 2.56 ns a string
+# where C++ took 2.13. 2026-12-29 03:08, load 3.70 (8.86 over 5 minutes), C++ e388fb6 (branch kdb-subscriber).
+# rust-lto-after: the first port, the strings walked by an index. rust-lto-lea: the same, with
+# RUSTFLAGS=-Ctarget-feature=+slow-3ops-lea (unstable: LLVM splits a lea of 3 operands into two adds).
+# Columns: program, case, fastest, median, p99 (ns a string).
+rust-lto-after	check strings 4096	2.55	2.57	3.31
+rust-lto-lea	check strings 4096	2.30	2.31	2.35
+cpp-lto-after	check strings 4096	2.11	2.13	2.14
+rust-lto-after	check strings 4096	2.55	2.56	2.57
+rust-lto-lea	check strings 4096	2.30	2.31	2.39
+cpp-lto-after	check strings 4096	2.12	2.13	2.29
+rust-lto-after	check strings 4096	2.49	2.56	2.79
+rust-lto-lea	check strings 4096	2.24	2.31	2.52
+cpp-lto-after	check strings 4096	2.07	2.12	3.16
+
+# 03:09, load 3.01 (7.66): rust-lto-slice, the loop over the rest of the message as a slice (the one kept).
+rust-lto-after	check strings 4096	2.55	2.57	2.93
+rust-lto-slice	check strings 4096	2.09	2.09	2.95
+cpp-lto-after	check strings 4096	2.12	2.14	2.51
+cpp-after	check strings 4096	2.12	2.14	2.44
+rust-lto-after	check strings 4096	2.56	2.60	4.17
+rust-lto-slice	check strings 4096	2.08	2.09	2.49
+cpp-lto-after	check strings 4096	2.12	2.18	2.98
+cpp-after	check strings 4096	2.14	2.19	3.31
+rust-lto-after	check strings 4096	2.55	2.55	2.63
+rust-lto-slice	check strings 4096	2.09	2.10	2.13
+cpp-lto-after	check strings 4096	2.11	2.18	2.98
+cpp-after	check strings 4096	2.14	2.19	3.31
