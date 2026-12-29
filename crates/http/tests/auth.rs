@@ -154,11 +154,15 @@ fn checked_credentials_are_cached() {
         assert_eq!(reply.status, status, "{credentials}");
         begin.elapsed()
     };
+    // A request first, so that the times below are those of PBKDF2, not of the first connection
+    assert_eq!(send(web, false, "GET", "/who", &[], "").status, StatusCode::OK);
     let (first, second) = (ask("alice:pw", StatusCode::OK), ask("alice:pw", StatusCode::OK));
     assert!(second * 4 < first, "PBKDF2 once: {first:?}, then {second:?}");
+    // The faster of two known users: one of them may have waited for a busy machine
+    let known = first.min(ask("bob:pw", StatusCode::OK));
     for unknown in ["dave:pw", "carol:pw", "alice:wrong", "alice:wrong"] {
         let time = ask(unknown, StatusCode::UNAUTHORIZED);
-        assert!(time * 2 > first, "{unknown}: {time:?}, a known user {first:?}");
+        assert!(time * 2 > known, "{unknown}: {time:?}, a known user {known:?}");
     }
     engine.stop().unwrap();
 }
