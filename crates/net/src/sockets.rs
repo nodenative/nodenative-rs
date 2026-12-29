@@ -201,7 +201,8 @@ pub(crate) fn tcp_connect(address: SocketAddr, receive_buffer: Option<usize>) ->
     }
 }
 
-/// Whether the connection that [`tcp_connect`] started is made; its error once it failed
+/// Whether the connection that [`tcp_connect`] started is made; its error once it failed. A connect that fails
+/// between the two calls: macOS says `EINVAL` for the peer, and `SO_ERROR` why.
 #[cfg(not(windows))]
 pub(crate) fn connected(socket: &Socket) -> io::Result<bool> {
     if let Some(e) = socket.take_error()? {
@@ -210,7 +211,7 @@ pub(crate) fn connected(socket: &Socket) -> io::Result<bool> {
     match socket.peer_addr() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotConnected => Ok(false),
-        Err(e) => Err(e),
+        Err(e) => Err(socket.take_error()?.unwrap_or(e)),
     }
 }
 
@@ -326,5 +327,29 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (_socket, size) = tcp_connect(listener.local_addr().unwrap(), Some(ASKED)).unwrap();
         assert!(about(size, ASKED), "{size} bytes");
+    }
+
+    /// A refused connect fails with why, also when the refusal comes between the two checks of `connected()`, where
+    /// macOS says `EINVAL`. Many connects, each checked again and again, as a thread steps its subscriber while awake.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_connect_says_why() {
+        let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed at once
+        for _ in 0..200 {
+            let why = match tcp_connect(address, None) {
+                Ok((socket, _)) => {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        match connected(&socket) {
+                            Ok(false) => assert!(Instant::now() < deadline, "no answer to the connect"),
+                            Ok(true) => panic!("connected to {address}"),
+                            Err(e) => break e,
+                        }
+                    }
+                }
+                Err(e) => e, // at once
+            };
+            assert_eq!(why.kind(), ErrorKind::ConnectionRefused, "{why}");
+        }
     }
 }
