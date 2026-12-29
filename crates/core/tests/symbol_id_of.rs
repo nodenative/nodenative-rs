@@ -158,7 +158,7 @@ fn text() {
     assert_eq!(back.stock.id, t.aapl, "an ID");
     assert_eq!(back.option, SymbolIdOf::default(), "null");
     assert_eq!(back.legs[0].id, t.msft);
-    assert_eq!(back.legs[1].id, SymbolId(0), "missing: 0, as the other fields");
+    assert_eq!(back.legs[1], SymbolIdOf::default(), "missing: its default, as the other fields");
 
     // A symbol that names another
     let call = bytemuck::bytes_of(t.options.at(t.call));

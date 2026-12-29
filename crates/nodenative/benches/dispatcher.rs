@@ -372,6 +372,28 @@ fn defaulted_books() {
     black_box(node);
 }
 
+/// A book of 10 levels built for each publish: `clear()`, then `push()` of each level, to a subscriber of its version
+fn built_books() {
+    let dispatcher = Dispatcher::of::<Flex<BookMsg>>("Book", &[64, 256]).unwrap();
+    let node = Rc::new(Node::default());
+    let subscriber = node.clone();
+    dispatcher.subscribe::<_, NoSymbol>(None, move |symbol, book| subscriber.on_book(symbol, book)).unwrap();
+    let publisher = dispatcher.publisher::<Flex<BookMsg>, NoSymbol>(None).unwrap();
+    dispatcher.start().unwrap();
+    let mut book = BookMsg::boxed(64, 256);
+    measure("book of 10 levels built for each publish, 1 subscriber", |i| {
+        book.clear();
+        book.seq = i;
+        let mut levels = book.array_mut(BookMsg::LEVELS);
+        for k in 0..10 {
+            levels.push(Level { price: (i + k) as i64, qty: k as u32, ..Level::DEFAULT }).unwrap();
+        }
+        let result = publisher.publish(SymbolId(i & 63), black_box(&*book));
+        let _ = black_box(result);
+    });
+    black_box(node);
+}
+
 fn main() {
     orders("order, no subscriber", 0);
     orders("order, 1 subscriber", 1);
@@ -384,4 +406,5 @@ fn main() {
     books("book of 10 levels, 1 subscriber", false);
     books("book v1, a v1 and a v2 subscriber (copy)", true);
     defaulted_books();
+    built_books();
 }

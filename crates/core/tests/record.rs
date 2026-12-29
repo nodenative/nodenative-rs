@@ -74,6 +74,22 @@ fn an_older_reader_sees_the_beginning_of_a_newer_record() {
     assert!(levels.as_slice().is_none());
 }
 
+/// An older writer of a newer record: `push()` writes what its version has, and 0 in the fields that it doesn't know
+#[test]
+fn an_older_writer_pushes_into_a_newer_record() {
+    let mut book = BookV2Msg::boxed(2, 1);
+    book.array_mut(BookV2Msg::LEVELS)
+        .push(BookLevelV2 { price: 1, orders: 8, ..Default::default() })
+        .unwrap();
+    book.clear(); // the level stays in the memory of the array
+    let mut words = received(book.raw().bytes());
+    let old = Flex::<BookMsg>::from_bytes_mut(bytemuck::cast_slice_mut(&mut words));
+    old.array_mut(BookMsg::LEVELS).push(level(5)).unwrap();
+    let newer = Flex::<BookV2Msg>::from_bytes_mut(bytemuck::cast_slice_mut(&mut words));
+    let levels = newer.array(BookV2Msg::LEVELS);
+    assert_eq!((levels.len(), levels[0].price, levels[0].orders), (1, 5, 0), "orders was 8");
+}
+
 /// Any code can write the descriptors, e.g. by swapping the headers of two records: that must not read outside
 #[test]
 #[should_panic = "doesn't fit its record"]

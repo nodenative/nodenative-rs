@@ -70,8 +70,8 @@ struct Binding {
 /// Reads the rows of a table as records of one type. Each field comes from the column of its name in a CSV: `price`,
 /// `inner.x`, `values.2`. In a symbol, the fields of its parent also go without the name of the parent's field:
 /// `name` for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null
-/// cell leaves 0, or [`SymbolId::UNDEFINED`] in a [`SymbolIdOf`](crate::SymbolIdOf). Columns without a field are
-/// ignored.
+/// cell leaves the default of the field ([`RecordInfo::set_defaults`]: 0 in a symbol), or [`SymbolId::UNDEFINED`] in a
+/// [`SymbolIdOf`](crate::SymbolIdOf). Columns without a field are ignored.
 ///
 /// ```
 /// use nodenative_core::table::{RowReader, parse_csv};
@@ -112,9 +112,9 @@ impl<'a> RowReader<'a> {
         Ok(Self { table, info, bindings })
     }
 
-    /// Clears the struct of the record, then sets its fields from a row. The error names the row and the column:
-    /// `table venues, row 3, column tick: x is not a number`. A text in a [`SymbolIdOf`](crate::SymbolIdOf) is the
-    /// text of a symbol of `tables`, looked up: without them, an ID.
+    /// Gives the struct of the record the defaults of its fields, then sets its fields from a row. The error names the
+    /// row and the column: `table venues, row 3, column tick: x is not a number`. A text in a
+    /// [`SymbolIdOf`](crate::SymbolIdOf) is the text of a symbol of `tables`, looked up: without them, an ID.
     ///
     /// # Panics
     ///
@@ -127,7 +127,7 @@ impl<'a> RowReader<'a> {
     ) -> Result<(), TableError> {
         let size = self.info.size as usize;
         assert!(record.len() >= size, "{} bytes are not a record {}", record.len(), self.info);
-        record[..size].fill(0);
+        self.info.set_defaults(record);
         for binding in &self.bindings {
             let cell = self.table.cell(row, binding.column);
             if cell == Cell::Null {

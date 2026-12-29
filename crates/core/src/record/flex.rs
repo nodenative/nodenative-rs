@@ -100,12 +100,14 @@ fn locate<E: Pod>(dim: Dim, count: u32, header: usize, tail_len: usize) -> usize
 }
 
 impl<H: ArrayHeader> Flex<H> {
-    /// An empty record with these capacities, one for each array. Panics for another number of capacities, or a record
-    /// of 4 GB or more: `H::boxed()` takes the right number.
+    /// An empty record with these capacities, one for each array, whose fields have their defaults
+    /// ([`RecordInfo::set_defaults`]). Panics for another number of capacities, or a record of 4 GB or more:
+    /// `H::boxed()` takes the right number.
     pub fn boxed(capacities: &[u32]) -> Box<Self> {
         let info = <H as ArrayHeader>::INFO;
         let size = info.required_size(capacities).expect("one capacity for each array, less than 4 GB");
-        let words = vec![0_u64; size / 8].into_boxed_slice();
+        let mut words = vec![0_u64; size / 8].into_boxed_slice();
+        info.set_defaults(bytemuck::cast_slice_mut(&mut words));
         let ptr = Self::fat(Box::into_raw(words).cast(), size);
         // SAFETY: the allocation has the size and alignment of this Flex (fat()), and zeros are a valid record: Pod
         let mut record = unsafe { Box::from_raw(ptr) };
@@ -409,17 +411,26 @@ impl<E: Pod> ArrayMut<'_, E> {
             .then(|| bytemuck::from_bytes_mut(&mut self.memory[index * stride..][..size_of::<E>()]))
     }
 
-    /// Adds an element
+    /// Adds an element, and 0 in the fields of a newer version that the record may have. Gives it back when the array
+    /// is full.
     #[inline]
     pub fn push(&mut self, element: E) -> Result<(), ArrayFull<E>> {
         if self.dim.count >= self.dim.capacity {
             return Err(ArrayFull(element));
         }
         let stride = self.dim.elem_size as usize;
-        let memory = &mut self.memory[self.dim.count as usize * stride..][..stride];
-        let (known, newer) = memory.split_at_mut(size_of::<E>());
-        known.copy_from_slice(bytemuck::bytes_of(&element));
-        newer.fill(0); // fields of a newer version of E
+        let at = self.dim.count as usize * stride;
+        // SAFETY: count < capacity, and memory has capacity elements of stride bytes (array_mut())
+        let memory = unsafe { self.memory.get_unchecked_mut(at..at + stride) };
+        let element = bytemuck::bytes_of(&element);
+        if stride == size_of::<E>() {
+            // A copy of a size known when it compiles: a few moves. fill() of the 0 bytes after it called bzero.
+            memory.copy_from_slice(element);
+        } else {
+            let (known, newer) = memory.split_at_mut(size_of::<E>());
+            known.copy_from_slice(element);
+            newer.fill(0); // fields of a newer version of E
+        }
         self.dim.count += 1;
         Ok(())
     }
