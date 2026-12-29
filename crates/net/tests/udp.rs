@@ -52,6 +52,8 @@ struct StockSym {
 static SERIAL: Mutex<()> = Mutex::new(());
 /// The feed publishes quotes up to this one
 static TO_SEND: AtomicU64 = AtomicU64::new(0);
+/// The last quote that the feed published, and its book
+static FED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +126,7 @@ impl FeedNode {
             }
             self.books.publish(SymbolIdOf::new(symbol), &book).unwrap();
         }
+        FED.store(seq, Ordering::Release);
         true
     }
 }
@@ -513,7 +516,9 @@ fn datagrams_announcements_and_heartbeats() {
         }
         frames.push(datagram);
     }
-    let first: Vec<_> = frames.iter().flatten().take(12).copied().collect();
+    // Heartbeats may come before the first quotes, which wait for a test that runs late
+    let first: Vec<_> =
+        frames.iter().flatten().filter(|frame| frame.0 != wire::Kind::Heartbeat).take(12).copied().collect();
     let mut expected = vec![(wire::Kind::Hello, 0), (wire::Kind::Name, 0)];
     expected.extend((1..=10).map(|sequence| (wire::Kind::Message, sequence)));
     assert_eq!(first, expected, "in {} datagrams", frames.len());
@@ -593,7 +598,7 @@ fn an_announcement_goes_between_the_messages() {
     /// `announceGap`: the test reads a datagram in less, with ThreadSanitizer too, and its receive buffer holds the
     /// datagrams of about 15 ms (Linux caps it at `net.core.rmem_max`, 416 KB by default)
     const GAP: Duration = Duration::from_micros(30);
-    /// Quotes after one for each symbol: one every 150 µs, for 60 ms
+    /// Quotes after one for each symbol, one every 150 µs: at least these, for 60 ms
     const MORE: u64 = 400;
     /// Datagrams are read for that long after the first quotes: several announcements
     const WINDOW: Duration = Duration::from_millis(60);
@@ -657,16 +662,34 @@ nodes:
     }
     assert_eq!(first.len(), SYMBOLS as usize);
     // The announcements that follow have them all. Quotes go on meanwhile: the test may read datagrams that waited, so
-    // they go by the clock, through several announcements.
+    // they go by the clock, through several announcements, until one of them has some between its Symbols. A test that
+    // ran late sends many at once, which may fall between two announcements.
     let after = frames.len();
     let quotes = Instant::now();
     let (mut last, mut hellos) = (false, 0);
+    // Quotes between the Symbols of the announcements that ended, and of the one going on: after its last Symbol
+    let (mut between, mut announcement, mut after_symbol) = (0, 0, None::<usize>);
     receive_until(&mut frames, &mut |frames| {
         let due = (quotes.elapsed().as_micros() / 150) as u64;
-        TO_SEND.store(SYMBOLS + due.min(MORE), Ordering::Release);
+        TO_SEND.store(SYMBOLS + due, Ordering::Release);
         last |= message(frames, SYMBOLS + MORE);
-        hellos += frames.iter().filter(|frame| frame.0 == wire::Kind::Hello).count();
-        last && hellos >= 3 && quotes.elapsed() >= WINDOW
+        for frame in frames {
+            match frame.0 {
+                wire::Kind::Hello => {
+                    between += announcement;
+                    (announcement, after_symbol) = (0, None);
+                    hellos += 1;
+                }
+                wire::Kind::Symbol if hellos > 0 => announcement += after_symbol.replace(0).unwrap_or(0),
+                wire::Kind::Message => {
+                    if let Some(count) = &mut after_symbol {
+                        *count += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        last && hellos >= 3 && between > 0 && quotes.elapsed() >= WINDOW
     });
     let elapsed = started.elapsed();
     let hellos: Vec<usize> = (after..frames.len()).filter(|&at| frames[at].0 == wire::Kind::Hello).collect();
@@ -734,7 +757,17 @@ fn a_datagram_too_large() {
     let mut a = engine(&publishing(&address, "levels: 4000", params));
     send_up_to(&mut a, 9, 9);
     assert_eq!(publisher(&mut a, |node| (node.lost_datagrams(), node.send_error())), (0, None));
-    send_up_to(&mut a, 10, 11); // a book of 32 KB: above macOS's 9216 bytes
+    // Quote 10 and a book of 32 KB, above macOS's 9216 bytes, which the publisher's thread takes together: they go in
+    // one datagram, both lost. Without the wait, they came together or apart, by the speed of the threads.
+    publisher(&mut a, |_| {
+        TO_SEND.store(10, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while FED.load(Ordering::Acquire) < 10 {
+            assert!(Instant::now() < deadline, "waited 20 s for the feed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    wait_for("the feed", || publisher(&mut a, |node| node.sent()) == 11);
     wait_for("the lost datagram", || publisher(&mut a, |node| node.lost_datagrams()) == 1);
     assert_eq!(publisher(&mut a, |node| node.send_error()), Some(libc::EMSGSIZE));
     send_up_to(&mut a, 11, 12); // quote 11, message 12
@@ -763,7 +796,7 @@ fn a_datagram_too_large() {
     socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
     let quiet = Instant::now() + Duration::from_millis(200);
     while Instant::now() < quiet && read(&mut sequences, &mut heartbeats) {} // until nothing comes for 50 ms
-    assert_eq!(sequences, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12], "the book, 11, lost");
+    assert_eq!(sequences, [1, 2, 3, 4, 5, 6, 7, 8, 9, 12], "quote 10 and the book, 11, lost");
     assert!(heartbeats == [11] || heartbeats == [12], "one heartbeat after the loss: {heartbeats:?}");
     a.stop().unwrap();
 }
