@@ -998,6 +998,7 @@ dependencies = [
  "polling",
  "socket2",
  "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

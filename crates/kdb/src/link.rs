@@ -708,6 +708,7 @@ impl std::fmt::Debug for Link {
 }
 
 /// Whether the connection that [`Link::open`] started is made; its error once it failed
+#[cfg(not(windows))]
 fn connected(socket: &Socket) -> io::Result<bool> {
     if let Some(e) = socket.take_error()? {
         return Err(e);
@@ -716,6 +717,29 @@ fn connected(socket: &Socket) -> io::Result<bool> {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotConnected => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+/// Whether the connection that [`Link::open`] started is made; its error once it failed. Windows took a connect that
+/// went on for one made, and the login then failed with `WSAENOTCONN`: the socket is polled first, without waiting,
+/// as socket2's `connect_timeout()` does. Writable: made. An error or a hang-up: failed, and `SO_ERROR` says why.
+#[cfg(windows)]
+fn connected(socket: &Socket) -> io::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLERR, POLLHUP, POLLWRNORM, SOCKET_ERROR, WSAPOLLFD, WSAPoll,
+    };
+
+    let mut poll = WSAPOLLFD { fd: socket.as_raw_socket() as usize, events: POLLWRNORM, revents: 0 };
+    // SAFETY: one WSAPOLLFD, which outlives the call; `socket` stays open through it; a timeout of 0: no wait
+    match unsafe { WSAPoll(&mut poll, 1, 0) } {
+        SOCKET_ERROR => Err(io::Error::last_os_error()), // WSAGetLastError is GetLastError
+        0 => Ok(false),
+        _ if poll.revents & (POLLERR | POLLHUP) != 0 => Err(socket
+            .take_error()?
+            .unwrap_or_else(|| io::Error::other("the connection failed, without a reason"))),
+        _ => Ok(true),
     }
 }
 
