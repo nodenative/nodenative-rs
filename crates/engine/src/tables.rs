@@ -1,6 +1,7 @@
 //! The `tables` section of the config: tables of reference data, read by the formats of the registry. See
 //! `doc/tables.md`.
 
+use std::any::Any;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -49,8 +50,9 @@ impl<'a> TableSource<'a> {
 
 /// A database of SQL over the tables of an engine, for [`Engine::query`] and the `sql` and `parquet` tables:
 /// [`Registry::set_table_database`](crate::Registry::set_table_database). DuckDB with the crate `nodenative-duckdb`.
-/// One thread uses it at a time.
-pub trait TableDatabase: Send + 'static {
+/// One thread uses it at a time. A node reaches the database itself with
+/// [`Queries::with_database`](crate::Queries::with_database), and its type with a downcast.
+pub trait TableDatabase: Any + Send {
     /// An empty database: the first query of an engine opens it
     fn open() -> Result<Self, Box<dyn Error + Send + Sync>>
     where

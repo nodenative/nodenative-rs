@@ -650,6 +650,13 @@ fn queries_of_nodes() {
     params.sort();
     assert_eq!(params, ["0", "1", "2", "3"]);
     assert_eq!(format!("{queries:?}"), "Queries { .. }");
+    // The database itself, of the type of the registry
+    let tables = queries.with_database(|database| {
+        let names =
+            (database as &mut dyn std::any::Any).downcast_mut::<Names>().expect("the type of the registry");
+        names.0.join(",")
+    });
+    assert_eq!(tables.unwrap(), "venues");
     engine.stop().unwrap();
 }
 

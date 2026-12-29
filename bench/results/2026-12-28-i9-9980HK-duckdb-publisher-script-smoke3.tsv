@@ -1,0 +1,7 @@
+program	turn	case	ns_per_row	ns_per_batch
+rust	1	latest 16	296761.2	4748179
+rust	1	latest 256	22311.8	5711808
+rust	1	latest 4096	2072.7	8489855
+cpp	1	latest 16	309046.0	4944736
+cpp	1	latest 256	25189.9	6448623
+cpp	1	latest 4096	2351.3	9630811

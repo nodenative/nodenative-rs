@@ -4,7 +4,8 @@ The crate `nodenative-duckdb` holds [tables](tables.md) in a database of [DuckDB
 them: `Database::add()` puts a table in, and `Database::query()` gives the result of a query as a table. It is the C API
 of DuckDB 2.0.1, as in C++ nodenative: a database in memory, on one thread, that installs and loads no extension on its
 own. `nodenative` has it as `nodenative::duckdb`, with the feature `duckdb`, on by default. In an engine, it holds the
-tables of the config, and runs `Engine::query()` and the `sql` and `parquet` tables ([below](#in-the-engine)).
+tables of the config, and runs `Engine::query()` and the `sql` and `parquet` tables ([below](#in-the-engine)). The
+node DuckDbPublisher writes messages into its tables ([Publisher](#publisher)).
 
 ```rust
 use std::path::Path;
@@ -65,6 +66,84 @@ assert_eq!(gb.to_text(0, 0), "XLON");
 
 `Engine::query()` runs on the engine's thread. A node gets a `Queries` from `ctx.queries()`, which runs them from any
 thread, one at a time, through a lock: queries are for the start and for tools, not for the path of messages.
+
+## Publisher
+
+The node `DuckDbPublisher` writes the messages of its names into tables of the engine's database: every message
+(`append`), or the latest of each symbol (`latest`). `add_to()` registers it with the database. `Engine::query()` and
+the `Queries` of the nodes read what it committed.
+
+```yaml
+threads:
+  - { name: duck }                     # the node's own thread: it writes, the publishers don't wait
+nodes:
+  - type: DuckDbPublisher
+    name: toDuck
+    thread: duck                       # required
+    params:
+      messages:
+        Executions: { mode: append }
+        Positions: { table: md.positions, mode: latest }
+        Fills: { table: fills, symbol: ticker, columns: { price: px, flow.max_qty: max_qty } }
+      file: data/store.duckdb
+```
+
+| Param | Does |
+|---|---|
+| `messages` | required: a map of message names to `{table, mode, symbol, columns}` |
+| `table` | `name` or `schema.name`; the message name in lower case by default |
+| `mode` | `append` (by default) or `latest` |
+| `symbol` | the column of the symbol's name, `symbol` by default |
+| `columns` | renames fields and adds [paths](tables.md#paths), as in [records into a table](tables.md#records-into-a-table) |
+| `file` | a file of DuckDB, relative to the folder of the config, attached under its name without its extension: `store.positions`; the engine's database by default |
+| `symbols` | the symbol table that names the symbols, `main` by default if the engine has it |
+| `create` | creates the schemas and the tables that are not there (default true) |
+| `capacity` | messages in the ring (default 4096) |
+
+The columns are those of a `RecordSchema`: the symbol's name, then a column for each value of the record (`price`,
+`inner.x`, `levels.0`), then one for each path. A table that the node creates has the types of
+[Types](#types) (`BIGINT`, `UBIGINT`, `DOUBLE`, `VARCHAR`, `TIMESTAMP_NS`, `INTERVAL`), and a `VARCHAR` for the
+symbol: its primary key with `latest`, null without a symbol.
+
+A table that exists may have its columns in another order, and more columns, which get their default. Its types may
+differ too. A value goes into a `VARCHAR` as its text, and DuckDB casts the others: a signed integer into a `SMALLINT`
+or a `HUGEINT`, an unsigned one into a `UINTEGER`, a number into a `DECIMAL` or a `FLOAT`, a time into a `TIMESTAMP` or
+a `DATE`, a text into an `ENUM` that has it. The start fails, with the place of the message in the config, for:
+
+- a column that is missing: `table trades has no column qty for message Trades`;
+- a type that can't take its value: `table t: the column p (BLOB) can't take the field price (i64) of message
+  Trades`. A list, a struct or a blob takes none, and a signed column no unsigned field: `the column id (INTEGER)
+  can't take the field id (u64)`;
+- a symbol column that is not a `VARCHAR`;
+- a table of `latest` without a primary key, a unique constraint or a unique index of the symbol's column alone.
+
+The node needs a thread of its own: its messages go into a ring on the threads of their publishers. On its thread it
+takes what the ring has, puts the rows of each table into a batch by column, and hands the batch to an appender of
+DuckDB by [chunks](#by-chunks). Then it commits. While it writes, the next batch gathers in the ring: batches grow when
+DuckDB is slow, and a publisher only waits for a full ring.
+
+- **append** writes every message, a row each.
+- **latest** writes the latest message of each symbol in the batch with `INSERT ... ON CONFLICT (symbol) DO UPDATE`.
+  This is an appender of DuckDB that runs that query over its rows. A message without a symbol has no row; it is
+  counted in `dropped()`.
+- **Each table** commits its batch on its own: a batch of two tables is two commits.
+- **A batch that DuckDB refuses** is not written at all: a value beyond the range of its column, a constraint. It is
+  logged once until another error, and its rows are counted in `failed()`. The next batch goes on.
+- **The name of a symbol** is its `MainSymbol` name, when the table of `symbols` is that of `MainSymbol` or of a type
+  derived from it. Otherwise it is the decimal ID, as for an ID that is not in the table.
+- **`file`** is created if it is not there. Its tables last: a process that runs again appends to them. A file that the
+  database has already, from a `sql` table for example, is taken as it is.
+- **At the stop**, the node writes what is still in the ring.
+
+`counters()` gives a `DuckDbCounters`, which any thread reads: `written()` (rows committed), `commits()`, `failed()`
+and `dropped()`. Read `written()` first: the others are then at least those of the same batch. Not there yet, refused
+by the config: `files` (the tables rolled into files of Parquet, CSV or JSON), `fullDisruptorReport` and
+`fullDisruptorInterval`.
+
+A commit costs DuckDB about 0.7 ms whatever the size of the batch, and about 3 ms with `latest`. A trade alone is in
+its table about 0.8 ms after its publish. A batch of 4096 rows takes about 0.53 µs a row with `append`, and 1.3 µs
+with `latest`: as C++ ([benchmarks](benchmarks.md#duckdb-publisher)). DuckDB is for the history and the queries, not
+for the path of the messages: the node is on a thread of its own, and its batches grow under load.
 
 ## Types
 
@@ -161,3 +240,11 @@ fn main() {
 | A `CREATE` that fails: the error of DuckDB | `table t: ` before it | The error names the table. |
 | `std::invalid_argument` | `DuckError`, a variant for each error | |
 | `query(sql, dir, params)` of `std::string` | `query(&str, &Path, &[&str])` | A NUL in a text is refused: C strings end there. |
+| `DuckDbPublisherNode`, in the engine's library | `DuckDbPublisher` of `nodenative-duckdb`, registered by `add_to()` or `Registry::collect()` | The engine has no FFI. |
+| `written()`, `commits()`, `failed()`, `dropped()` of the node | The same of `counters()`, a handle | The node stays on its thread; the handle goes to any. |
+| `latest` keeps a record for each ID in a vector of that length, and the IDs of changed symbols as `uint32_t` (nodenative issue 114) | By ID below the capacity of the table, other IDs in a map | Without a table an ID can be any number: `1 << 40` filled the memory, and an ID of 2^32 or more read another symbol's record. |
+| A text field that is not UTF-8 fails its batch | Its bytes that are not UTF-8 become U+FFFD, and the row is written | A text of a record is read as `String::from_utf8_lossy` reads it ([records](records.md)). |
+| The name of a symbol beyond the table: null | Its decimal ID | The row keeps its symbol. |
+| A `symbols` table whose type has no `name` field is refused | Its decimal IDs | As without a table. |
+| `files`: the tables rolled into files | Not there yet | The next step. |
+| Errors with C++ names: `maxQty`, `uint64_t` | Rust names: `max_qty`, `u64` | The names of the records. |

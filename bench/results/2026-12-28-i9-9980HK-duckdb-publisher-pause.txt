@@ -1,0 +1,34 @@
+the latency case alone: Rust with PAUSE_US=200 (as C++) and 2000 (its thread then sleeps, after 1 ms), and C++
+(200 us); 3 rounds each, 3 turns; nodenative c29085d
+start: 21:32  up 12 days, 1 min, 2 users, load averages: 3.31 3.16 4.45
+=== turn 1
+--- rust 200
+median of 3 rounds (min, max)
+latency      p50    821962 ns (819320, 840846)  p99   1411689 ns
+--- rust 2000
+median of 3 rounds (min, max)
+latency      p50    884161 ns (863950, 891329)  p99   1570551 ns
+--- cpp 200
+median of 3 rounds (min, max)
+latency      p50    856999 ns (846453, 857273)  p99   1426198 ns
+=== turn 2
+--- rust 200
+median of 3 rounds (min, max)
+latency      p50    818324 ns (815800, 823980)  p99   1370040 ns
+--- rust 2000
+median of 3 rounds (min, max)
+latency      p50    874510 ns (857109, 893042)  p99   1539459 ns
+--- cpp 200
+median of 3 rounds (min, max)
+latency      p50    850870 ns (849557, 851604)  p99   1421386 ns
+=== turn 3
+--- rust 200
+median of 3 rounds (min, max)
+latency      p50    810547 ns (805141, 819414)  p99   1368077 ns
+--- rust 2000
+median of 3 rounds (min, max)
+latency      p50    874130 ns (863860, 888396)  p99   1600929 ns
+--- cpp 200
+median of 3 rounds (min, max)
+latency      p50    841328 ns (837436, 865844)  p99   1431745 ns
+end: 21:34  up 12 days, 3 mins, 2 users, load averages: 4.31 3.54 4.44
