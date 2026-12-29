@@ -768,7 +768,7 @@ loaded from the same CSV text in both: symbol (a text of 9 bytes), venue (4 byte
 of a few ns. The medians of 7 turns of 5 rounds each. Raw results:
 [2026-12-28-i9-9980HK-table-columns.tsv](../bench/results/2026-12-28-i9-9980HK-table-columns.tsv).
 
-C++ has cases that Rust doesn't have yet: `add` and `query` with DuckDB. The cases `schema` and `batch` are in
+The cases `add` and `query` of C++, with DuckDB, are in [DuckDB](#duckdb); `schema` and `batch` in
 [records into a table](#records-into-a-table).
 
 The scan is faster in Rust: one `cell()` gives the type and the value, where C++ calls `null()` and then the getter of
@@ -868,6 +868,45 @@ indicative. In turn 2 the build after took twice as long in every case. Raw resu
   instructions in both builds, one store before it aside. The turns spread from 102 to 122 ns after, 102 to 117
   before.
 - A path walks its steps for each record. A path with `[]` writes its JSON text with `write!`.
+
+### DuckDB
+
+A table into DuckDB and back, in ns per row ([DuckDB](duckdb.md#by-chunks)). `add` is `Database::add()` of the table
+above, and `query` is `query("SELECT * FROM t")` into a new table. The Rust side is
+[table.rs](../crates/duckdb/benches/table.rs) of `nodenative-duckdb`. The C++ side is the same cases of
+`samples/table_benchmark.cpp`, built with DuckDB 2.0.1, nodenative `c29085d` (its PR 108). `bench/table.sh 7` ran them
+in turns, with the Rust build from before the inline ASCII check (`rust-before`):
+
+| Case | C++ | Rust before | Rust |
+|---|---:|---:|---:|
+| add | 366.7 | 321.3 | 316.8 |
+| query | 299.1 | 293.5 | 279.6 |
+
+2026-12-28 19:42 to 19:49. The load was 2.0 to 2.6 in turns 1 to 3, then 8.8 to 17.8: indicative. These are the
+medians of the 7 turns. The quiet turns:
+
+| Turn (load) | add: C++ | Rust | query: C++ | Rust before | Rust |
+|---|---:|---:|---:|---:|---:|
+| 1 (2.6) | 294.3 | 274.2 | 232.8 | 293.5 | 256.9 |
+| 2 (2.4) | 315.4 | 316.8 | 255.7 | 290.5 | 286.9 |
+| 3 (2.0) | 701.8 | 287.1 | 619.8 | 277.4 | 252.0 |
+
+The raw results are in [2026-12-28-i9-9980HK-table-duckdb.tsv](../bench/results/2026-12-28-i9-9980HK-table-duckdb.tsv).
+The first run, of the code before, is in
+[2026-12-28-i9-9980HK-table-duckdb-before.tsv](../bench/results/2026-12-28-i9-9980HK-table-duckdb-before.tsv): add 281.2
+against 304.8 in C++, query 279.7 against 230.1. The probe of the texts is in
+[2026-12-28-i9-9980HK-duckdb-texts-probe.txt](../bench/results/2026-12-28-i9-9980HK-duckdb-texts-probe.txt).
+
+- **`add` is as fast as C++, or faster.** Rust doesn't check the texts it puts in, since a `String` is UTF-8. C++ calls
+  `duckdb_valid_utf8_check` for each text.
+- **`query` was 50 ns slower in the first run.** A probe of the query alone found the reason: a `from_utf8` call for
+  each text cost 30 to 50 ns a row of 3 texts (4, 9 and 41 bytes). `is_ascii()` inline costs 10 to 20 ns. Checking
+  all the texts of a chunk in one call saves less, because copying them costs as much.
+- **About 10% is left in the quiet turns.** One part is the check. The other is the texts of a column, kept in one
+  `String` that doubles as it grows: reserving its size at once saved 10 to 15 ns. C++ keeps its texts in blocks of
+  64 KiB. The check stays: DuckDB's texts are UTF-8 only if every writer of the C API wrote UTF-8, and in Rust a `&str`
+  that is not UTF-8 is undefined behaviour.
+- **Most of the time is DuckDB's**, in both programs: the scan of its result, and the copies of its strings.
 
 ## Latency
 

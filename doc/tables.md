@@ -364,7 +364,7 @@ table. A `ConfigError` keeps its own location: the reader found the wrong value.
 | `cells<T>(column)` gives a `ColumnCells<T>`, read with loads that need no alignment | `cells::<T>(column)?` gives a `&[T]`, or `TextCells` for `str` | A slice: its loops lose their bounds checks. A column that keeps the bytes of a kdb+ message can come with kdb+. |
 | `cells<T>()`, `setCells<T>()` throw `std::logic_error` for another type | They return `TableError::NotKeptAs` | |
 | Texts are `std::string_view`s of blocks of 64 KiB | The texts of a column in one `String`, and the start and end of each; copied to their size once a reader is done | Positions, not pointers: a table moves without fixing them. A `realloc` to less keeps the whole block on macOS. |
-| `parquet`, `sql`, `Engine::query()` with DuckDB | Not yet | Planned, behind a feature. |
+| `parquet`, `sql`, `Engine::query()` with DuckDB | A table in a `Database` of DuckDB, and the results of its queries as tables ([DuckDB](duckdb.md)); the engine's tables not yet | Next, behind the feature `duckdb`. |
 | `RowReader(table, info)`, `table.rows<T>()` | `RowReader::new(&table, info)?`, `table.rows::<T>()?` | The fields of any parent go by their short name, the parent's field needs no name `h`. |
 | `NN_REGISTER_TABLE_FORMAT(xml, &readXml, "root")` | `register_table_format!("xml", read_xml, ["root"])` | The readers return a `Result`. |
 | Formats in the order they are registered | By name | The linker decides the order of the registrations: the errors list the formats in the same order everywhere. |

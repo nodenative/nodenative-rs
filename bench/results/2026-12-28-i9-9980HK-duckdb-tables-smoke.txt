@@ -1,0 +1,53 @@
+# Smoke runs of the cases add and query (DuckDB), 2026-12-28, i9-9980HK, macOS. Not numbers: small tables, a loaded
+# machine. Rust: crates/duckdb/benches/table.rs on the branch duckdb-tables; C++: samples/table_benchmark of nodenative
+# c29085d (its PR 108), built with DuckDB 2.0.1.
+
+# 18:44, while C++ built: ROWS=20000 ROUNDS=3 cargo bench -p nodenative-duckdb --bench table
+round 1: add 379.7 query 350.0
+round 2: add 302.4 query 295.7
+round 3: add 463.4 query 366.4
+case         median        min        max   (ns per row)
+add           379.7      302.4      463.4
+query         350.0      295.7      366.4
+
+# 18:45, load 107.9: table_benchmark 3 20000 a (the cases with an a), then query
+scan           37.9       33.9       38.3
+schema        295.0      285.7      321.7
+batch         111.5       94.2      111.9
+add           364.1      320.4      805.1
+case         median        min        max   (ns per row)
+query         270.3      197.1      384.3
+
+# 18:46, load 51.6: FORCE=1 ROWS=20000 ROUNDS=1 bench/table.sh 1, the two Rust programs as rust
+median of          rust          cpp   (ns per row; bytes per row)
+bytes             141.4          143
+csv              1836.8       2426.8
+scan               28.5         41.8
+columns             8.2          7.5
+rows                190        153.6
+schema            299.7        226.1
+batch             103.4         94.2
+paths             225.7
+add               302.7        440.6
+query             255.1        227.5
+# its turns:
+program	turn	case	ns_per_row
+rust	1	bytes	141.4
+rust	1	csv	1836.8
+rust	1	scan	28.5
+rust	1	columns	8.2
+rust	1	rows	190.0
+rust	1	schema	299.7
+rust	1	batch	103.4
+rust	1	paths	225.7
+rust	1	add	302.7
+rust	1	query	255.1
+cpp	1	bytes	143.0
+cpp	1	csv	2426.8
+cpp	1	scan	41.8
+cpp	1	columns	7.5
+cpp	1	rows	153.6
+cpp	1	schema	226.1
+cpp	1	batch	94.2
+cpp	1	add	440.6
+cpp	1	query	227.5

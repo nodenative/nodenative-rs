@@ -22,6 +22,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Threads](threads.md) | Nodes on threads, Disruptor nodes between them |
 | [LVC](lvc.md) | The latest message of each symbol, for nodes of any thread |
 | [Tables](tables.md) | Reference data from CSV, JSON or the config, in typed columns, for nodes of any thread |
+| [DuckDB](duckdb.md) | Tables in a database of DuckDB, and SQL over them, whose results are tables |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
 | [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON, messages streamed to browsers |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
@@ -32,8 +33,9 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 
 ```text
 nodenative ──> nodenative-net ───> nodenative-engine ──> nodenative-core ──> nodenative-macros
-          └──> nodenative-http ──┘       ├────────────> nodenative-config
-                                         └────────────> nodenative-channel
+          ├──> nodenative-http ──┘       ├────────────> nodenative-config
+          │                              └────────────> nodenative-channel
+          └──> nodenative-duckdb ──> nodenative-core, libduckdb-sys (the C API of DuckDB, and its library)
 ```
 
 `nodenative-core` knows nothing about configs, nodes or logs, so that the hot path stays small. An application depends
@@ -57,6 +59,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | QUIC of the UDP nodes, driven by the node's thread | [quinn-proto](https://docs.rs/quinn-proto), the protocol of quinn without I/O, over rustls |
 | WebSocket frames | [tokio-tungstenite](https://docs.rs/tokio-tungstenite), its handshake left to the server |
 | The JSON of a WebSocket message, its `id` kept as it came | [serde_json](https://docs.rs/serde_json) with `raw_value` |
+| SQL over the tables | [libduckdb-sys](https://docs.rs/libduckdb-sys), the C API of DuckDB 2.0.1 and its library, downloaded |
 | Log, command line, signals, errors | [tracing](https://docs.rs/tracing), [clap](https://docs.rs/clap), [signal-hook](https://docs.rs/signal-hook), [thiserror](https://docs.rs/thiserror) |
 
 ## Different from the C++ version
@@ -130,7 +133,9 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Tables of reference data: csv, json, rows, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | Records into a table: the columns of their type (`RecordSchema`), renamed, of other types, and paths through arrays and symbols (`FieldPath`) | done |
-| JSON Schema of the config, shared memory; DuckDB (`parquet`, `sql`) | planned |
+| DuckDB: tables in, query results out as tables, by chunks of columns (`nodenative-duckdb`) | done |
+| DuckDB in the engine: its tables, `sql` and `parquet` tables, `Engine::query()`; the DuckDbPublisher node | next |
+| JSON Schema of the config, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).
 

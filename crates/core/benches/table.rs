@@ -11,9 +11,9 @@
 //!   paths    records with a symbol and an array into a table, 1000 per call, by their columns (an ID and the name of
 //!            the symbol) and three paths: through the symbol (venue.lot), to an element (legs[1].qty), and to all
 //!            (legs[].qty, a JSON array). Rust only: C++ has no such case.
-//! C++ has more cases, which Rust doesn't have yet: add and query (DuckDB). The times are per row. The cases run in
-//! turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case. The bytes that the
-//! table holds are counted once (the allocator's size of each block, as C++ counts them), and printed per row.
+//! C++ has two more cases, add and query (DuckDB): `crates/duckdb/benches/table.rs`. The times are per row. The cases
+//! run in turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case. The bytes
+//! that the table holds are counted once (the allocator's size of each block, as C++ counts them), and printed per row.
 //!
 //!     ROUNDS=5 ROWS=200000 CASE=rows cargo bench -p nodenative-core --bench table
 //!
@@ -23,15 +23,19 @@
 extern crate nodenative_core as nodenative;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::fmt::Write;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
 use std::sync::Arc;
 
-use nodenative::table::{Cell, ColumnType, RecordSchema, SchemaRow, Table, parse_csv};
+use nodenative::table::{Cell, ColumnType, RecordSchema, SchemaRow, Table};
 use nodenative::{Flex, MainSymbol, Record, SymbolIdOf, SymbolStore, SymbolTable};
+
+#[path = "common/table_csv.rs"]
+mod table_csv;
+
+use table_csv::{csv_of, load};
 
 /// The bytes allocated and not freed yet, as the allocator counts them
 static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
@@ -158,37 +162,6 @@ fn baskets(rows: usize) -> (Vec<Box<Flex<BenchBasket>>>, Arc<SymbolStore>) {
         })
         .collect();
     (baskets, venues)
-}
-
-/// The CSV text of `rows` rows, the same bytes as `csvOf()` of the C++ benchmark
-fn csv_of(rows: usize) -> String {
-    const VENUES: [&str; 4] = ["XNAS", "XNYS", "ARCX", "BATS"];
-    let mut text = String::from("symbol,venue,note,price,qty,limit,active,traded\n");
-    for i in 0..rows {
-        let limit = if i % 10 == 3 { String::new() } else { (1000 + i % 977).to_string() };
-        let active = if i % 3 == 0 { "true" } else { "false" };
-        writeln!(
-            text,
-            "SYM{i:06},{},a note of forty bytes about symbol {i:06},{}.{:02},{},{limit},{active},\
-             2026-12-27T{:02}:{:02}:{:02}.123456789Z",
-            VENUES[i % 4],
-            10 + i % 500,
-            i % 100,
-            100 * (1 + i % 50),
-            8 + i % 9,
-            i % 60,
-            (i / 60) % 60,
-        )
-        .unwrap();
-    }
-    text
-}
-
-fn load(csv: &str) -> Table {
-    let mut table = parse_csv("t", csv, b',', "t.csv").unwrap();
-    let traded = table.find("traded").unwrap();
-    table.convert(traded, ColumnType::Timestamp).unwrap();
-    table
 }
 
 /// Every cell, by row: the sum of what they give, as `scan()` of the C++ benchmark

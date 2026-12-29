@@ -8,12 +8,14 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["runner", "net", "http"]
+default = ["runner", "net", "http", "duckdb"]
 runner = ["nodenative-engine/runner"]
 net = ["dep:nodenative-net"]
 http = ["dep:nodenative-http"]
 # KerberosAuth in the HttpServer: the GSSAPI of MIT Kerberos (doc/http.md)
 gssapi = ["http", "nodenative-http/gssapi"]
+# SQL over the tables, in DuckDB: its library is downloaded as the crate builds
+duckdb = ["dep:nodenative-duckdb"]
 
 [dependencies]
 nodenative-channel.workspace = true
@@ -22,6 +24,7 @@ nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
 nodenative-net = { workspace = true, optional = true }
 nodenative-http = { workspace = true, optional = true }
+nodenative-duckdb = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytemuck.workspace = true

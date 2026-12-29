@@ -1,0 +1,11 @@
+# bench/table.sh 7 with RUST_BEFORE, the DuckDB bench before the inline ASCII check, 2026-12-28 19:41: stopped at its
+# first turn. table.sh gave the folder of DuckDB's library to the DuckDB bench only, not to RUST_BEFORE: fixed after.
+# Its log:
+start 19:41, load 2.78 6.32 7.36
+turn 1 of 7, load 2.78
+dyld[54405]: Library not loaded: @rpath/libduckdb.dylib
+  Referenced from: <0AEA6787-F0C2-37A5-8760-28EF70E2DCB5> <scratch>/table-duck-before
+  Reason: no LC_RPATH's found
+bench/table.sh: line 64: 54405 Abort trap: 6           ROUNDS=$rounds ROWS=$rows "$RUST_BEFORE"
+     54406 Done                    | rows rust-before "$turn" >> "$raw"
+end 19:42, load 2.69 6.07 7.25

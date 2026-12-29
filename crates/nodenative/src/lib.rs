@@ -3,6 +3,9 @@
 pub use nodenative_channel as channel;
 pub use nodenative_config as config;
 pub use nodenative_core::*;
+/// SQL over the tables, in DuckDB (feature `duckdb`)
+#[cfg(feature = "duckdb")]
+pub use nodenative_duckdb as duckdb;
 pub use nodenative_engine::*;
 /// The HttpServer node, its plugins and URI templates (feature `http`)
 #[cfg(feature = "http")]
@@ -39,6 +42,9 @@ mod doc {
     mod lvc {}
     #[doc = include_str!("../../../doc/tables.md")]
     mod tables {}
+    #[cfg(feature = "duckdb")]
+    #[doc = include_str!("../../../doc/duckdb.md")]
+    mod duckdb {}
     #[doc = include_str!("../../../doc/network.md")]
     mod network {}
     #[doc = include_str!("../../../doc/http.md")]
