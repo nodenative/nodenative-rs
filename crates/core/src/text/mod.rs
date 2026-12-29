@@ -7,6 +7,7 @@
 pub(crate) mod json;
 mod time;
 
+use std::borrow::Cow;
 use std::fmt::{self, Write};
 
 use crate::record::{Dim, Field, FieldType, Fields, Record, RecordInfo};
@@ -67,27 +68,50 @@ struct Form<'t> {
 
 // Values in memory: little endian, `size` bytes at `at`
 
-fn load_uint(record: &[u8], at: usize, size: u32) -> u64 {
-    let mut bytes = [0; 8];
-    bytes[..size as usize].copy_from_slice(&record[at..at + size as usize]);
-    u64::from_le_bytes(bytes)
+/// A copy of a known size for 1, 2, 4 and 8 bytes, not a call of `memmove`: the mirror of [`store_int`]'s. Always
+/// inline: in the loops of `RecordSchema::append`, the size of a column is the same for each row.
+#[inline(always)]
+pub(crate) fn load_uint(record: &[u8], at: usize, size: u32) -> u64 {
+    match size {
+        1 => u64::from(record[at]),
+        2 => u64::from(u16::from_le_bytes([record[at], record[at + 1]])),
+        4 => u64::from(u32::from_le_bytes(record[at..at + 4].try_into().expect("4 bytes"))),
+        8 => u64::from_le_bytes(record[at..at + 8].try_into().expect("8 bytes")),
+        _ => {
+            let mut bytes = [0; 8];
+            bytes[..size as usize].copy_from_slice(&record[at..at + size as usize]);
+            u64::from_le_bytes(bytes)
+        }
+    }
 }
 
-fn load_int(record: &[u8], at: usize, size: u32) -> i64 {
+#[inline]
+pub(crate) fn load_int(record: &[u8], at: usize, size: u32) -> i64 {
     let shift = 64 - size * 8;
     // Sign extension of the low bytes
     ((load_uint(record, at, size) << shift) as i64) >> shift
 }
 
-fn load_float(record: &[u8], at: usize, size: u32) -> f64 {
+#[inline]
+pub(crate) fn load_float(record: &[u8], at: usize, size: u32) -> f64 {
     let bits = load_uint(record, at, size);
     if size == 4 { f64::from(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) }
 }
 
-fn load_text(record: &[u8], at: usize, size: u32) -> String {
+/// A text field up to its first 0, borrowed when it is UTF-8. `from_utf8` first: the chunks of `from_utf8_lossy` took
+/// a fifth of the time of a batch of `RecordSchema::append`.
+#[inline]
+pub(crate) fn text_at(record: &[u8], at: usize, size: u32) -> Cow<'_, str> {
     let bytes = &record[at..at + size as usize];
-    let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    let bytes = &bytes[..bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len())];
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(bytes),
+    }
+}
+
+fn load_text(record: &[u8], at: usize, size: u32) -> String {
+    text_at(record, at, size).into_owned()
 }
 
 fn bytes(size: u32) -> String {

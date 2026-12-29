@@ -6,10 +6,11 @@
 //!   scan     every cell with `cell()`, by row: its length, its value, or 1 for a null
 //!   columns  the same sums by column, with `cells::<T>()` and the bits of `validity()`: no call per cell
 //!   rows     rows::<T>(): each row into a record
-//! C++ has more cases, which Rust doesn't have yet: schema and batch (`RecordSchema`), add and query (DuckDB). The
-//! times are per row. The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min and
-//! max of each case. The bytes that the table holds are counted once (the allocator's size of each block, as C++
-//! counts them), and printed per row.
+//!   schema   the records of rows::<T>() back into a table, by the columns of their type (`RecordSchema`), one per call
+//!   batch    the same, 1000 records per call
+//! C++ has more cases, which Rust doesn't have yet: add and query (DuckDB). The times are per row. The cases run in
+//! turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case. The bytes that the
+//! table holds are counted once (the allocator's size of each block, as C++ counts them), and printed per row.
 //!
 //!     ROUNDS=5 ROWS=200000 CASE=rows cargo bench -p nodenative-core --bench table
 //!
@@ -24,7 +25,8 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
-use nodenative::table::{Cell, ColumnType, Table, parse_csv};
+use nodenative::table::{Cell, ColumnType, RecordSchema, SchemaRow, Table, parse_csv};
+use nodenative::{Record, SymbolStore};
 
 /// The bytes allocated and not freed yet, as the allocator counts them
 static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
@@ -204,7 +206,7 @@ fn scan_columns(table: &Table) -> u64 {
     kept
 }
 
-const NAMES: [&str; 4] = ["csv", "scan", "columns", "rows"];
+const NAMES: [&str; 6] = ["csv", "scan", "columns", "rows", "schema", "batch"];
 
 fn main() {
     let env = |name: &str, default: usize| std::env::var(name).map_or(default, |v| v.parse().unwrap());
@@ -226,18 +228,46 @@ fn main() {
         assert_eq!(records.len(), rows);
         assert_eq!(scan(&table), black_box(scan_columns(&table)));
     }
+    // No symbol tables: BenchRow has no SymbolIdOf
+    let schema = RecordSchema::new(
+        BenchRow::INFO,
+        &[],
+        &Vec::<std::sync::Arc<SymbolStore>>::new(),
+        "type BenchRow",
+        None,
+    )
+    .unwrap();
     let mut results: Vec<Vec<f64>> = vec![Vec::new(); cases.len()];
     let mut sink = 0_u64;
     for round in 0..rounds {
         print!("round {}:", round + 1);
         for (c, &case) in cases.iter().enumerate() {
             let mut table = if case == 0 { Table::default() } else { load(&csv) };
+            let records = if case >= 4 { table.rows::<BenchRow>().unwrap() } else { Vec::new() };
+            let batch: Vec<SchemaRow<'_>> = records
+                .iter()
+                .map(|record| SchemaRow { symbol: None, record: bytemuck::bytes_of(record) })
+                .collect();
             let start = Instant::now();
             match case {
                 0 => table = load(black_box(&csv)),
                 1 => sink = sink.wrapping_add(scan(black_box(&table))),
                 2 => sink = sink.wrapping_add(scan_columns(black_box(&table))),
-                _ => sink = sink.wrapping_add(table.rows::<BenchRow>().unwrap().len() as u64),
+                3 => sink = sink.wrapping_add(table.rows::<BenchRow>().unwrap().len() as u64),
+                4 => {
+                    let mut written = schema.table("t");
+                    for row in black_box(&batch) {
+                        schema.append(&mut written, std::slice::from_ref(row));
+                    }
+                    sink = sink.wrapping_add(written.len() as u64);
+                }
+                _ => {
+                    let mut written = schema.table("t");
+                    for rows in black_box(&batch).chunks(1000) {
+                        schema.append(&mut written, rows);
+                    }
+                    sink = sink.wrapping_add(written.len() as u64);
+                }
             }
             let per_row = start.elapsed().as_nanos() as f64 / rows as f64;
             black_box(&table);

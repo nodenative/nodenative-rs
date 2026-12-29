@@ -11,7 +11,8 @@ here:
 - [LVC](#lvc): the latest value of a cell, written and read by several threads; [cycle caches](#cycle-cache) of its
   cells; [push or pull](#push-or-pull): one thread's table fed by a ring, against a cycle cache
 - [Symbols](#symbols): finding and adding symbols in a table
-- [Tables](#tables): a table of reference data loaded from a CSV, its cells read, its rows as records
+- [Tables](#tables): a table of reference data loaded from a CSV, its cells read, its rows as records, and
+  [records into a table](#records-into-a-table)
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
@@ -742,8 +743,8 @@ loaded from the same CSV text in both: symbol (a text of 9 bytes), venue (4 byte
 of a few ns. The medians of 7 turns of 5 rounds each. Raw results:
 [2026-12-28-i9-9980HK-table-columns.tsv](../bench/results/2026-12-28-i9-9980HK-table-columns.tsv).
 
-C++ has cases that Rust doesn't have yet: `schema` and `batch`, records back into a table with a `RecordSchema` (241
-and 129 ns), and `add` and `query` with DuckDB.
+C++ has cases that Rust doesn't have yet: `add` and `query` with DuckDB. The cases `schema` and `batch` are in
+[records into a table](#records-into-a-table).
 
 The scan is faster in Rust: one `cell()` gives the type and the value, where C++ calls `null()` and then the getter of
 the column's type. Tables are read when the engine starts, not on the hot path: the rows are within 11% of C++, and
@@ -777,7 +778,28 @@ The run above; the smoke runs before it:
   each text, and the scan took 28 ns a row in a smoke run.
 - The rows: the turns of before and after overlap (96 to 121 ns, and 99 to 113).
 
-### The place of an error
+### Records into a table
+
+The way back: the records of `rows::<T>()` into a table again, by the columns of their type
+([`RecordSchema`](tables.md#records-into-a-table), what the nodes that write other formats use). ns per row:
+
+| Case | C++ | Rust |
+|---|---:|---:|
+| schema: `append()` of one record | 263.3 | 245.8 |
+| batch: `append()` of 1000 records | 137.7 | 145.1 |
+
+`bench/table.sh 7`, nodenative `0886f25`, 2026-12-28 17:21, load 2.5 to 5.1: indicative. The turns of the batch spread
+from 131 to 176 ns in Rust, from 129 to 149 in C++. Raw results:
+[2026-12-28-i9-9980HK-table-schema.tsv](../bench/results/2026-12-28-i9-9980HK-table-schema.tsv), with the other cases
+the same as before within the noise; the smoke runs and the profiles:
+[2026-12-28-i9-9980HK-table-schema-smoke.txt](../bench/results/2026-12-28-i9-9980HK-table-schema-smoke.txt).
+
+- A batch adds its rows at once, then fills the cells column by column: a loop for each column into its `Vec`, and the
+  bits of validity a word at a time. With a call for each cell it took 238 ns a row in a smoke run.
+- What a batch has left is memory and texts: the growth of the columns and the free of the table (`madvise`, half of
+  the samples of a profile), and the check that each text of a record is UTF-8 (15%), which C++ doesn't make: a text
+  of a table must be UTF-8. `from_utf8_lossy` alone checked by chunks: a fifth of the time; `from_utf8` comes first.
+- One record at a time, each column grows by a row for each record.
 
 `RowReader` gives the place of a wrong cell in its error: the table, the row and the column. It built that text for
 each cell, also when the cell was right. It now builds it only for an error, as C++ since its PR 98, and the text of a

@@ -60,15 +60,30 @@ macro_rules! kept {
 
             fn set(table: &mut Table, column: usize, first: usize, values: &[$type], valid: Option<&[u64]>) -> bool {
                 let data = &mut table.data[column];
-                match &mut data.values {
-                    $(Values::$variant(cells))|+ => cells[first..first + values.len()].copy_from_slice(values),
-                    _ => return false,
-                }
+                let Some(cells) = <$type as Scalar>::slice_mut(&mut data.values) else {
+                    return false;
+                };
+                cells[first..first + values.len()].copy_from_slice(values);
                 data.mark_run(first, values.len(), valid);
                 true
             }
         }
+
+        impl Scalar for $type {
+            fn slice_mut(values: &mut Values) -> Option<&mut [$type]> {
+                match values {
+                    $(Values::$variant(cells))|+ => Some(cells),
+                    _ => None,
+                }
+            }
+        }
     };
+}
+
+/// The types of [`Kept`] but texts, for the writers that fill a column at once ([`Data::fill`])
+pub(super) trait Scalar: Copy {
+    /// The cells of a column that keeps this type
+    fn slice_mut(values: &mut Values) -> Option<&mut [Self]>;
 }
 
 kept!(bool, "bool", Bool);
@@ -380,7 +395,7 @@ impl Texts {
         unsafe { self.bytes.get_unchecked(start..end) }
     }
 
-    fn set(&mut self, row: usize, text: &str) {
+    pub(super) fn set(&mut self, row: usize, text: &str) {
         let start = self.bytes.len();
         self.bytes.push_str(text);
         self.spans[row] = (start, self.bytes.len());
@@ -454,9 +469,49 @@ impl Data {
         *word = if value { *word | bit } else { *word & !bit };
     }
 
+    /// Sets the cells of the rows from `first` to `values`, all with a value
+    ///
+    /// # Panics
+    ///
+    /// For a column of another type, or rows that are not there.
+    pub(super) fn fill<T: Scalar>(&mut self, first: usize, values: impl ExactSizeIterator<Item = T>) {
+        let count = values.len();
+        let cells = T::slice_mut(&mut self.values).expect("a column of the type of the values");
+        for (cell, value) in cells[first..first + count].iter_mut().zip(values) {
+            *cell = value;
+        }
+        self.mark_valid(first, count);
+    }
+
+    /// The texts of a column of texts
+    pub(super) fn texts_mut(&mut self) -> Option<&mut Texts> {
+        match &mut self.values {
+            Values::Text(texts) => Some(texts),
+            _ => None,
+        }
+    }
+
+    /// Gives the rows from `first` a value: their bits set a word at a time, and the count of the nulls lowered by
+    /// those that were 0
+    pub(super) fn mark_valid(&mut self, first: usize, count: usize) {
+        let (mut row, end) = (first, first + count);
+        while row < end {
+            let (word, bit) = (row / 64, row % 64);
+            let n = (64 - bit).min(end - row);
+            let mask = if n == 64 { u64::MAX } else { ((1 << n) - 1) << bit };
+            let word = &mut self.valid[word];
+            self.nulls -= n - (*word & mask).count_ones() as usize;
+            *word |= mask;
+            row += n;
+        }
+    }
+
     /// The bits of `count` rows from `first`, from `valid` as [`Table::set_cells`] takes it: the values of the null
     /// rows are cleared
     fn mark_run(&mut self, first: usize, count: usize, valid: Option<&[u64]>) {
+        if valid.is_none() {
+            return self.mark_valid(first, count);
+        }
         for k in 0..count {
             let value = has_bit(valid, k);
             if !value {
