@@ -726,29 +726,56 @@ same symbol in Rust, 5 to 9 in C++: the record is copied into a key in the table
 
 The time per row of a table of reference data, in ns, and the bytes it holds per row:
 [table.rs](../crates/core/benches/table.rs) and `samples/table_benchmark.cpp` of nodenative, run in turns by
-[table.sh](../bench/table.sh). The design: [tables](tables.md#rows-as-records). A table of 200000 rows and 8 columns,
+[table.sh](../bench/table.sh). The design: [tables](tables.md#kept-by-column). A table of 200000 rows and 8 columns,
 loaded from the same CSV text in both: symbol (a text of 9 bytes), venue (4 bytes), note (41 bytes), price (float), qty
 (int), limit (int, null in one row of 10), active (bool) and traded (timestamp).
 
 | Case | C++ | Rust |
 |---|---:|---:|
-| csv: the text parsed, then `traded` converted to a timestamp | 2836 | 2256 |
-| scan: every cell, by row | 39.6 | 19.4 |
-| rows: `rows::<T>()`, each row into a record | 93.9 | 99.7 |
-| bytes per row | 137.2 | 201.6 |
+| csv: the text parsed, then `traded` converted to a timestamp | 2850 | 2129 |
+| scan: every cell, by row | 39.1 | 21.4 |
+| columns: the same sums by column, with `cells::<T>()` and the bits of `validity()` | 6.8 | 7.0 |
+| rows: `rows::<T>()`, each row into a record | 92.0 | 102.4 |
+| bytes per row | 137.2 | 136.7 |
 
-`bench/table.sh 7`, nodenative `0886f25` (its PR 102), 2026-12-28 16:15, load 2.5 to 3.5: indicative for differences
+`bench/table.sh 7`, nodenative `0886f25` (its PR 102), 2026-12-28 16:54, load 2.0 to 3.9: indicative for differences
 of a few ns. The medians of 7 turns of 5 rounds each. Raw results:
-[2026-12-28-i9-9980HK-table-stores.tsv](../bench/results/2026-12-28-i9-9980HK-table-stores.tsv).
+[2026-12-28-i9-9980HK-table-columns.tsv](../bench/results/2026-12-28-i9-9980HK-table-columns.tsv).
 
-C++ has cases that Rust doesn't have yet: `columns`, the sums by column with `cells<T>()` and the bits of `validity()`
-(6.8 ns), `schema` and `batch`, records back into a table with a `RecordSchema` (237 and 122 ns), and `add` and
-`query` with DuckDB. Rust holds more bytes: a text is a `String`, 24 bytes and an allocation of its own, another cell
-takes 8 bytes, and each cell has a `bool` for null. C++ keeps its cells by type since its PR 96.
+C++ has cases that Rust doesn't have yet: `schema` and `batch`, records back into a table with a `RecordSchema` (241
+and 129 ns), and `add` and `query` with DuckDB.
 
 The scan is faster in Rust: one `cell()` gives the type and the value, where C++ calls `null()` and then the getter of
-the column's type. Tables are read when the engine starts, not on the hot path: the rows are within 6% of C++, inside
-the spread of the turns (93 to 111 ns in Rust, 92 to 99 in C++).
+the column's type. Tables are read when the engine starts, not on the hot path: the rows are within 11% of C++, and
+the turns of the rows of Rust spread from 99 to 113 ns.
+
+### Kept by column
+
+A column is a vector of the type it keeps, and a bit per row for its nulls, as in C++ since its PR 96
+([tables](tables.md#kept-by-column)). Before, a cell was 8 bytes, a text a `String` (24 bytes and an allocation of its
+own), and each cell had a `bool` for null. The same bench before and after, with C++:
+
+| Case | C++ | Before | After |
+|---|---:|---:|---:|
+| csv | 2850 | 2241 | 2129 |
+| scan | 39.1 | 18.9 | 21.4 |
+| columns | 6.8 | | 7.0 |
+| rows | 92.0 | 99.1 | 102.4 |
+| bytes per row | 137.2 | 201.6 | 136.7 |
+
+The run above; the smoke runs before it:
+[2026-12-28-i9-9980HK-table-columns-smoke.txt](../bench/results/2026-12-28-i9-9980HK-table-columns-smoke.txt).
+
+- The bytes are those of C++: a text costs its bytes and 16, and a cell of `bool` 1 byte. The texts of a column are
+  in one `String`, grown as the reader adds them. `shrink_to_fit()` didn't give the room back: on macOS a `realloc` to
+  less keeps the block, 12.6 MB for 8.2 MB of texts, and the table held 162.4 bytes a row. Once a reader is done, the
+  texts are copied to a block of their size.
+- `columns` reads a column 3 times faster than the scan reads its cells; 5.7 times in C++, whose scan is slower.
+- The scan costs 0.3 ns more per cell, in each of the 7 turns: a cell is read by the type that its column keeps, 7
+  types, where it was 2 (a text or 8 bytes) and then the type of the column. C++ found the same, 0.3 ns, for the same
+  reason. A text is read without checking the bounds of its characters: that check read the bytes at both ends of
+  each text, and the scan took 28 ns a row in a smoke run.
+- The rows: the turns of before and after overlap (96 to 121 ns, and 99 to 113).
 
 ### The place of an error
 

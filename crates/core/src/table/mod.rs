@@ -4,8 +4,12 @@
 //!
 //! [`TableBuilder`] makes a table from cells whose types are not known before, and gives each column the type of its
 //! values. [`parse_csv`] and [`parse_json_rows`] read the two formats of files.
+//!
+//! A table keeps its cells by column, each in a vector of the type it keeps ([`Kept`]), and a bit per row for the null
+//! cells: [`Table::cells`] reads a column without a call per cell.
 
 mod builder;
+mod columns;
 mod csv;
 mod json;
 mod rows;
@@ -13,10 +17,12 @@ mod rows;
 use std::fmt;
 
 pub use builder::{RowBuilder, TableBuilder};
+pub use columns::{Kept, TextCells};
 pub use csv::{check_delimiter, parse_csv};
 pub use json::parse_json_rows;
 pub use rows::{RowReader, add_symbols};
 
+use self::columns::Data;
 use crate::text::json::number_end;
 use crate::text::{format_duration, format_float, format_timestamp, parse_duration, parse_timestamp};
 
@@ -106,6 +112,12 @@ pub enum TableError {
     TwoColumns { table: String, column: String },
     #[error("table {table}: column {column} is {is}, not {not}")]
     WrongType { table: String, column: String, is: ColumnType, not: ColumnType },
+    /// `kept` is a type of [`Kept`]: `i64`, `texts`
+    #[error("table {table}: column {column} is {is}, not kept as {kept}")]
+    NotKeptAs { table: String, column: String, is: ColumnType, kept: &'static str },
+    /// The rows from `first` to `end` (not included) of [`Table::set_cells`], past the last one
+    #[error("table {table}: rows {first} to {end} of {rows}")]
+    RowsPast { table: String, first: usize, end: usize, rows: usize },
     /// The row counts from 1, as in a file
     #[error("table {table}, row {row}, column {column}: {text} doesn't convert to {to}")]
     Convert { table: String, row: usize, column: String, text: String, to: ColumnType },
@@ -149,30 +161,7 @@ impl Column {
     }
 }
 
-/// The cells of a column
-#[derive(Clone, Debug, PartialEq)]
-enum Values {
-    /// The bits of the values: all but String
-    Bits(Vec<u64>),
-    Texts(Vec<String>),
-}
-
-impl Values {
-    fn new(column_type: ColumnType, rows: usize) -> Self {
-        match column_type {
-            ColumnType::String => Self::Texts(vec![String::new(); rows]),
-            _ => Self::Bits(vec![0; rows]),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Data {
-    values: Values,
-    nulls: Vec<bool>,
-}
-
-/// A table of reference data: named columns of one type each, and rows. See the [module](self).
+/// A table of reference data: named columns of one type each, and rows, kept by column. See the [module](self).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
     name: String,
@@ -247,25 +236,11 @@ impl Table {
     /// # Panics
     ///
     /// For a row or a column that is not there.
-    #[inline]
+    #[inline(always)] // in the loops of `rows::<T>()`, monomorphized in the caller's crate
     pub fn cell(&self, row: usize, column: usize) -> Cell<'_> {
         let data = &self.data[column];
-        if data.nulls[row] {
-            return Cell::Null;
-        }
-        let bits = match &data.values {
-            Values::Texts(texts) => return Cell::Text(&texts[row]),
-            Values::Bits(bits) => bits[row],
-        };
-        match self.columns[column].column_type {
-            ColumnType::Bool => Cell::Bool(bits != 0),
-            ColumnType::Int => Cell::Int(bits as i64),
-            ColumnType::UInt => Cell::UInt(bits),
-            ColumnType::Float => Cell::Float(f64::from_bits(bits)),
-            ColumnType::Timestamp => Cell::Timestamp(bits as i64),
-            ColumnType::Duration => Cell::Duration(bits as i64),
-            ColumnType::String => unreachable!("a String column has texts"),
-        }
+        let cell = data.values.cell(row); // the bounds checked
+        if data.is_null(row) { Cell::Null } else { cell }
     }
 
     /// Whether a cell is null
@@ -274,7 +249,8 @@ impl Table {
     ///
     /// For a row or a column that is not there.
     pub fn is_null(&self, row: usize, column: usize) -> bool {
-        self.data[column].nulls[row]
+        assert!(row < self.rows, "row {row} of {} in table {}", self.rows, self.name);
+        self.data[column].is_null(row)
     }
 
     /// The text of a cell, as in a CSV: `""` for null, `true`, `1.5`, `2025-12-20T10:00:00Z`, `100ms`
@@ -307,22 +283,14 @@ impl Table {
         if self.find(&name).is_some() {
             return Err(TableError::TwoColumns { table: self.name.clone(), column: name });
         }
-        self.data.push(Data { values: Values::new(column_type, self.rows), nulls: vec![true; self.rows] });
+        self.data.push(Data::new(column_type, self.rows));
         self.columns.push(Column { name, column_type });
         Ok(self.columns.len() - 1)
     }
 
     /// Adds a row of null cells: its index
     pub fn add_row(&mut self) -> usize {
-        for data in &mut self.data {
-            match &mut data.values {
-                Values::Bits(bits) => bits.push(0),
-                Values::Texts(texts) => texts.push(String::new()),
-            }
-            data.nulls.push(true);
-        }
-        self.rows += 1;
-        self.rows - 1
+        self.add_rows(1)
     }
 
     /// Sets a cell to a value of the type of its column, or to null. Refuses another type.
@@ -333,7 +301,7 @@ impl Table {
     pub fn set(&mut self, row: usize, column: usize, cell: Cell<'_>) -> Result<(), TableError> {
         let is = self.columns[column].column_type;
         match cell.column_type() {
-            None => self.data[column].nulls[row] = true,
+            None => self.data[column].set_null(row),
             Some(not) if not != is => {
                 let column = self.columns[column].name.clone();
                 return Err(TableError::WrongType { table: self.name.clone(), column, is, not });
@@ -345,20 +313,12 @@ impl Table {
 
     /// Sets a cell that is not null, whose type is the one of its column
     fn put(&mut self, row: usize, column: usize, cell: Cell<'_>) {
-        let data = &mut self.data[column];
-        data.nulls[row] = false;
-        let bits = match (&mut data.values, cell) {
-            (Values::Texts(texts), Cell::Text(text)) => return text.clone_into(&mut texts[row]),
-            (Values::Bits(bits), _) => &mut bits[row],
-            (Values::Texts(_), _) => unreachable!("a String column takes texts"),
-        };
-        *bits = match cell {
-            Cell::Bool(value) => u64::from(value),
-            Cell::Int(value) | Cell::Timestamp(value) | Cell::Duration(value) => value as u64,
-            Cell::UInt(value) => value,
-            Cell::Float(value) => value.to_bits(),
-            Cell::Null | Cell::Text(_) => unreachable!("a cell with bits"),
-        };
+        self.data[column].put(row, cell);
+    }
+
+    /// Gives the texts the room they take, no more: the readers call it once they are done
+    fn shrink(&mut self) {
+        self.data.iter_mut().for_each(Data::shrink);
     }
 
     /// Converts a column to another type: texts are parsed, numbers converted when they fit. Refuses a cell that
@@ -379,54 +339,53 @@ impl Table {
         if from == to {
             return Ok(());
         }
-        let mut values = Values::new(to, self.rows);
+        let mut data = Data::new(to, self.rows);
         for row in 0..self.rows {
             let cell = self.cell(row, column);
-            if cell == Cell::Null {
+            if matches!(cell, Cell::Null) {
                 continue;
             }
             let text = self.to_text(row, column);
-            match &mut values {
-                Values::Texts(texts) => texts[row] = text,
-                Values::Bits(bits) => match convert(cell, &text, to) {
-                    Some(converted) => bits[row] = converted,
-                    None => {
-                        let (table, column) = (self.name.clone(), self.columns[column].name.clone());
-                        return Err(TableError::Convert { table, row: row + 1, column, text, to });
-                    }
-                },
+            match convert(cell, &text, to) {
+                Some(converted) => data.put(row, converted),
+                None => {
+                    let (table, column) = (self.name.clone(), self.columns[column].name.clone());
+                    return Err(TableError::Convert { table, row: row + 1, column, text, to });
+                }
             }
         }
-        self.data[column].values = values;
+        data.shrink();
+        self.data[column] = data;
         self.columns[column].column_type = to;
         Ok(())
     }
 }
 
-/// The bits of a cell that is not null in a type that is not String, from the cell and its text
-fn convert(cell: Cell<'_>, text: &str, to: ColumnType) -> Option<u64> {
+/// A cell that is not null in the type `to`, from the cell and its text
+fn convert<'a>(cell: Cell<'_>, text: &'a str, to: ColumnType) -> Option<Cell<'a>> {
     let in_range = |value: f64, min: f64, end: f64| value == value.trunc() && value >= min && value < end;
     match (to, cell) {
         (ColumnType::Bool, _) => match text {
-            "true" | "1" => Some(1),
-            "false" | "0" => Some(0),
+            "true" | "1" => Some(Cell::Bool(true)),
+            "false" | "0" => Some(Cell::Bool(false)),
             _ => None,
         },
         (ColumnType::Int, Cell::Float(value)) => {
             in_range(value, -9_223_372_036_854_775_808.0, 9_223_372_036_854_775_808.0)
-                .then_some(value as i64 as u64)
+                .then_some(Cell::Int(value as i64))
         }
-        (ColumnType::Int, _) => parse_whole::<i64>(text).map(|value| value as u64),
+        (ColumnType::Int, _) => parse_whole(text).map(Cell::Int),
         (ColumnType::UInt, Cell::Float(value)) => {
-            in_range(value, 0.0, 18_446_744_073_709_551_616.0).then_some(value as u64)
+            in_range(value, 0.0, 18_446_744_073_709_551_616.0).then_some(Cell::UInt(value as u64))
         }
-        (ColumnType::UInt, _) => parse_whole::<u64>(text),
-        (ColumnType::Float, _) => parse_float(text).map(f64::to_bits),
-        (ColumnType::Timestamp | ColumnType::Duration, Cell::Int(nanos)) => Some(nanos as u64),
-        (ColumnType::Timestamp, Cell::Text(text)) => parse_timestamp(text).ok().map(|nanos| nanos as u64),
-        (ColumnType::Duration, Cell::Text(text)) => parse_duration(text).ok().map(|nanos| nanos as u64),
+        (ColumnType::UInt, _) => parse_whole(text).map(Cell::UInt),
+        (ColumnType::Float, _) => parse_float(text).map(Cell::Float),
+        (ColumnType::String, _) => Some(Cell::Text(text)),
+        (ColumnType::Timestamp, Cell::Int(nanos)) => Some(Cell::Timestamp(nanos)),
+        (ColumnType::Duration, Cell::Int(nanos)) => Some(Cell::Duration(nanos)),
+        (ColumnType::Timestamp, Cell::Text(text)) => parse_timestamp(text).ok().map(Cell::Timestamp),
+        (ColumnType::Duration, Cell::Text(text)) => parse_duration(text).ok().map(Cell::Duration),
         (ColumnType::Timestamp | ColumnType::Duration, _) => None,
-        (ColumnType::String, _) => unreachable!("a String column has texts"),
     }
 }
 

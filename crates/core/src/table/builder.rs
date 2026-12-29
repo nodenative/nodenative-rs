@@ -75,9 +75,7 @@ impl TableBuilder {
     /// The table, with a type for each column
     pub fn finish(self) -> Table {
         let mut table = Table::new(self.name);
-        for _ in &self.rows {
-            table.add_row();
-        }
+        table.add_rows(self.rows.len());
         for (column, name) in self.columns.into_iter().enumerate() {
             let column_type = column_type(self.rows.iter().filter_map(|row| row.get(column)));
             let index =
@@ -88,6 +86,7 @@ impl TableBuilder {
                 }
             }
         }
+        table.shrink();
         table
     }
 }

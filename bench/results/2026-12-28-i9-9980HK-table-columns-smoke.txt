@@ -1,0 +1,40 @@
+# Smoke runs of crates/core/benches/table.rs while the columns became vectors of their types, 2026-12-28, i9-9980HK.
+# "before": row-reader-errors (5515c69); "after": the branch table-columns as it was then. Aligned builds
+# (-align-all-functions=6 -align-loops=64) unless said. Indicative: the load is given with each.
+
+# 16:47, load 4.8 (9.6 over 5 minutes), after, the first build, cargo bench, ROUNDS=1 ROWS=20000
+table of 20000 rows, 8 columns: 3449872 bytes, 172.5 per row
+round 1: csv 2570.7 scan 44.6 columns 17.4 rows 159.3
+
+# The bytes per row, ROUNDS=1 CASE=none, 200000 rows: the texts of a String grown one at a time, then shrink_to_fit()
+table of 200000 rows, 8 columns: 32478224 bytes, 162.4 per row
+# a String of 8.2 MB pushed 41 bytes at a time: its block 12582912 bytes, the same after shrink_to_fit(): macOS
+# keeps the block on a realloc to less. A clone of the table (vectors of their length): 27333648 bytes, 136.7 per row.
+# After the texts copied to their size when a reader is done:
+table of 200000 rows, 8 columns: 27333648 bytes, 136.7 per row
+
+# 16:50, load 2.3, ROUNDS=1 ROWS=20000, aligned
+before: csv 2215.3 scan 21.7 rows 134.4
+after:  csv 1990.1 scan 28.2 columns 11.1 rows 138.0
+# The scan of the texts read their bytes at both ends (the check of the boundaries of the characters in &bytes[a..b]):
+# Texts::get with get_unchecked. Not aligned (cargo bench), ROUNDS=3 ROWS=20000, load 3.1, twice:
+after:  csv 2536.4 scan 23.6 columns 9.7 rows 200.3
+after:  csv 2544.7 scan 23.9 columns 9.6 rows 201.2
+
+# 16:52, load 2.6, CASE=rows ROUNDS=5, 200000 rows, in turns: median, min, max
+before rows   96.2   93.0  100.1
+after  rows  102.0   96.4  109.9
+before rows   96.9   96.3  120.3
+after  rows  104.1   97.9  127.1
+before rows   97.7   93.5  109.3
+after  rows  113.5   95.7  119.1
+
+# 16:54, load 2.2, Table::cell #[inline(always)], the same
+before rows  102.5   94.0  117.8
+after  rows  113.3   97.9  131.1
+before rows   97.4   96.1  102.4
+after  rows   97.9   96.4   99.6
+before rows   97.4   96.6  113.4
+after  rows  115.9   99.0  121.8
+before scan   19.7   17.9   23.1
+after  scan   20.7   19.4   35.9
