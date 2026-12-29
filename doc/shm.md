@@ -2,8 +2,8 @@
 
 An engine instance can put its symbol tables and the containers of its nodes in shared memory: files mapped in memory,
 which tools and other processes on the host read while the engine runs, without asking it and without slowing it down.
-This page describes the folder of an instance, its lock and its segments, which the C++ version shares. The symbol
-tables, the containers of the nodes and the tool come next: see [Status](#status).
+This page describes the folder of an instance, its lock, its segments and its symbol tables, which the C++ version
+shares. The containers of the nodes and the tool come next: see [Status](#status).
 
 ```yaml
 shm: true                      # or { dir: /dev/shm }; false or none: no shared memory
@@ -64,12 +64,55 @@ map the file at its own address. Every page is written once when the engine crea
 don't page-fault. On Linux, `/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the
 disk from time to time, but the threads that write them never wait for that.
 
+## Symbol tables
+
+With `shm`, each symbol table of the engine has a segment, `symbols.<type>`: `symbols.main` for the table of `main`.
+Its payload is that of the C++ store:
+
+| Part | |
+|---|---|
+| the slots | one per symbol, as many as the capacity, of the size of the type's struct and its arrays |
+| what they filled | a `u32` per symbol: the bytes of its struct that keys filled, which don't change anymore |
+| the levels | a `SymbolLevel` for the type and each of its parents, up to the root: a table of another level reads the start of the symbols |
+
+The header has the record of the table and the capacities of its arrays, and the type as its name. Its params are the
+capacity, the size of a slot, the offsets of what the symbols filled and of the levels, the number of levels, and the
+index of the level that tells the symbols apart. Its first counter is the number of symbols.
+
+The table writes a new symbol into its slot, then what it filled, then the number of symbols. A fill writes the
+symbol, then what it filled. So a reader that reads the number reads whole symbols below it, and the fields of a
+symbol up to what it filled. `ShmSymbols` reads a segment so, in this process or another:
+
+```rust
+use std::sync::Arc;
+
+use nodenative::shm::{SharedMemory, ShmSymbols, symbol_segment};
+use nodenative::{MainSymbol, Record, SymbolStore, SymbolTable};
+
+let dir = std::env::temp_dir().join(format!("nn-doc-shm-symbols-{}", std::process::id()));
+std::fs::create_dir_all(&dir)?;
+let memory = SharedMemory::new("demo", Some(&dir))?;
+// What the engine does for each table, with shm
+let mut store = SymbolStore::new(MainSymbol::INFO, 100, &[])?;
+store.set_mirror(symbol_segment(&memory, &store)?)?;
+let table = SymbolTable::<MainSymbol>::new(Arc::new(store))?;
+let id = table.get_index(&MainSymbol::new("AAPL")?)?;
+
+let symbols = ShmSymbols::open(memory.path().join("symbols.main"))?;
+let mut slot = vec![0; symbols.slot_size() / 8];
+assert_eq!((symbols.len(), symbols.read(id.0, &mut slot)), (1, Some(MainSymbol::INFO.size)));
+assert_eq!(&bytemuck::cast_slice::<u64, u8>(&slot)[..5], b"AAPL\0");
+# drop((table, memory));
+# std::fs::remove_dir_all(&dir)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## In code
 
 `Engine::share_memory(dir)` does what `shm` of the config does, once and before the symbol tables. The pieces are in
 `nodenative::shm`: `SharedMemory` (the folder and its lock), `ShmSegment` (a header and its payload, which the engine
-writes), `ShmReader` (one that another process writes), and `list_shared_memory()`, `find_shared_memory()` and
-`shared_memory_running()` for tools.
+writes), `ShmReader` (one that another process writes), `symbol_segment()` and `ShmSymbols` (the segment of a symbol
+table, and its reader), and `list_shared_memory()`, `find_shared_memory()` and `shared_memory_running()` for tools.
 
 ```rust
 use nodenative::shm::{SharedMemory, ShmKind, ShmReader, ShmState, list_shared_memory};
@@ -96,8 +139,8 @@ assert!(list_shared_memory(&dir).is_empty());
 | Part | State |
 |---|---|
 | The folder of an instance, its lock, the segments and their header, `shm` in the config | done |
-| Symbol tables in shared memory | next |
-| LVC, Disruptor and ConflatedDisruptor nodes with `shm: true` | planned |
+| Symbol tables in shared memory | done |
+| LVC, Disruptor and ConflatedDisruptor nodes with `shm: true` | next |
 | The tool: `ls`, `symbols`, `lvc`, `tail` | planned |
 | The ShmSubscriber node, and an LVC that reads another instance (`from`) | planned |
 
@@ -106,3 +149,4 @@ assert!(list_shared_memory(&dir).is_empty());
 | C++ | Rust | Why |
 |---|---|---|
 | `MappedFile::close()` removes its file | It removes it only while its path still names it | A segment that another of the same name replaced keeps it. |
+| The slots of a symbol table are in its segment | The table copies its symbols into the segment as it adds and fills them (`SymbolMirror`) | A fill writes a new version of the symbol in Rust, so that a reference to a symbol keeps its values: the segment has the last version. A table takes twice the memory with `shm`, and an add copies its slot once more. |

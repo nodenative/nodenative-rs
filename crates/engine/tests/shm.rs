@@ -1,11 +1,12 @@
-//! Shared memory: an engine takes the folder of its instance, which a second engine of the instance can't
+//! Shared memory: an engine takes the folder of its instance, which a second engine of the instance can't, and puts
+//! its symbol tables there
 
 use std::fs;
 use std::path::PathBuf;
 
 use nodenative::config::parse_yaml;
-use nodenative::shm::{SharedMemory, shared_memory_running};
-use nodenative::{Args, Engine, Registry, run_with};
+use nodenative::shm::{SharedMemory, ShmSymbols, shared_memory_running};
+use nodenative::{Args, Engine, MainSymbol, Record, Registry, run_with};
 
 /// A folder of the test's own, empty
 fn dir(name: &str) -> PathBuf {
@@ -58,6 +59,32 @@ fn an_engine_takes_the_folder_of_its_instance() {
     let engine = configured(Some("demo"), "symbols: [{ type: main, capacity: 10 }]\n").unwrap();
     assert!(engine.shared_memory().is_none());
     assert!(!path.exists());
+}
+
+/// A symbol table copies its symbols into the segment `symbols.<type>`, which goes with the engine
+#[test]
+fn symbol_tables() {
+    let dir = dir("symbols");
+    let engine =
+        configured(Some("demo"), &config(&dir, "symbols: [{ type: main, capacity: 10 }]\n")).unwrap();
+    let path = dir.join("nodenative.demo").join("symbols.main");
+    let symbols = ShmSymbols::open(&path).unwrap();
+    assert_eq!((symbols.capacity(), symbols.len(), symbols.header().name()), (10, 0, "main".into()));
+    let table = engine.symbol_table::<MainSymbol>().unwrap();
+    let id = table.get_index(&MainSymbol::new("AAPL").unwrap()).unwrap();
+    let mut out = [0; 2];
+    assert_eq!((symbols.len(), symbols.read(id.0, &mut out)), (1, Some(MainSymbol::INFO.size)));
+    assert_eq!(&bytemuck::cast_slice::<u64, u8>(&out)[..5], b"AAPL\0");
+    drop(engine);
+    assert!(!path.exists());
+
+    // A segment that can't be made: the folder is gone
+    let mut engine = Engine::new(Registry::new());
+    engine.set_instance("gone");
+    engine.share_memory(Some(&dir)).unwrap();
+    fs::remove_dir_all(dir.join("nodenative.gone")).unwrap();
+    let error = engine.add_symbol_table("main", 10, &[], None).unwrap_err().to_string();
+    assert!(error.starts_with("shared memory: can't create "), "{error}");
 }
 
 #[test]

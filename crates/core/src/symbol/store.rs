@@ -8,7 +8,7 @@ use crossbeam_utils::CachePadded;
 use parking_lot::Mutex;
 use tracing::warn;
 
-use super::{MainSymbol, SymbolError, SymbolId, SymbolKey};
+use super::{MainSymbol, SymbolError, SymbolId, SymbolKey, SymbolMirror};
 use crate::record::{Dim, RawRecord, Record, RecordInfo};
 
 /// `SymbolId::UNDEFINED`, for an entry of the index without symbol
@@ -48,7 +48,8 @@ struct Entry {
 ///
 /// The store keeps a log of its changes, which [`SymbolChanges`](super::SymbolChanges) reads: the ID of each symbol
 /// added or filled, in a ring of the last [`CHANGE_LOG_SIZE`](Self::CHANGE_LOG_SIZE). The threads that add and fill
-/// symbols write it under the mutex they take anyway; lookups don't see it.
+/// symbols write it under the mutex they take anyway; lookups don't see it. They also copy the symbols into a
+/// [`SymbolMirror`], when the store has one, for other processes.
 pub struct SymbolStore {
     info: &'static RecordInfo,
     key: SymbolKey,
@@ -86,6 +87,8 @@ struct Adding {
     changes: AtomicU64,
     /// Written under the mutex: the change being made, whose entry may have replaced one that a reader reads
     claim: AtomicU64,
+    /// Where the symbols and their fills are copied, under the mutex
+    mirror: Option<SymbolMirror>,
 }
 
 /// See [`SymbolStore::CHANGE_LOG_SIZE`]. Under Miri, which runs the tests that go around the log a hundred times
@@ -246,6 +249,7 @@ impl SymbolStore {
                 versions: Mutex::new(Versions::default()),
                 changes: AtomicU64::new(0),
                 claim: AtomicU64::new(0),
+                mirror: None,
             }),
         })
     }
@@ -320,6 +324,31 @@ impl SymbolStore {
 
     pub fn max_dims(&self) -> &[u32] {
         &self.max_dims
+    }
+
+    /// Copies the symbols into `mirror`, those there and those added or filled later, for other processes: a segment of
+    /// shared memory. It has room for as many symbols as the table, of the same size. A mirror set before is dropped.
+    pub fn set_mirror(&mut self, mirror: SymbolMirror) -> Result<(), SymbolError> {
+        if (mirror.capacity(), mirror.slot_size()) != (self.capacity, self.slot_size) {
+            return Err(SymbolError::Mirror {
+                table: self.info.name,
+                capacity: self.capacity,
+                slot_size: self.slot_size,
+                mirror_capacity: mirror.capacity(),
+                mirror_slot_size: mirror.slot_size(),
+            });
+        }
+        let len = self.len();
+        for id in 0..len {
+            // SAFETY: below the size, so below the capacity; nobody writes the store, which is &mut
+            unsafe {
+                let filled = self.filled[id as usize].load(Ordering::Relaxed);
+                mirror.write(id, self.version(id).as_ptr().as_ptr(), filled);
+            }
+        }
+        mirror.set_len(len);
+        self.adding.mirror = Some(mirror);
+        Ok(())
     }
 
     /// The bytes of a symbol, in the layout of [`info`](Self::info): its last version. The fields that no key filled
@@ -454,6 +483,11 @@ impl SymbolStore {
         if filled < self.min_filled.load(Ordering::Relaxed) {
             self.min_filled.store(filled, Ordering::Relaxed);
         }
+        if let Some(mirror) = &self.adding.mirror {
+            // SAFETY: id is below the capacity; its slot is written, and we hold the lock
+            unsafe { mirror.write(id, slot, filled) };
+            mirror.set_len(id + 1);
+        }
         // The size before the entry: a thread that finds the ID also finds it below len()
         self.size.store(id + 1, Ordering::Release);
         entry.hash.store(hash, Ordering::Relaxed);
@@ -520,6 +554,10 @@ impl SymbolStore {
         // The version, then its size: a thread that reads the size (acquire) gets this version or a later one
         self.versions[index].store(to, Ordering::Release);
         self.filled[index].store(key.len() as u32, Ordering::Release);
+        if let Some(mirror) = &self.adding.mirror {
+            // SAFETY: the ID is below the capacity, the version doesn't change anymore, and we hold the lock
+            unsafe { mirror.write(id.0, to, key.len() as u32) };
+        }
         self.end_change(versions);
         differs
     }
