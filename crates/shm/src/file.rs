@@ -59,6 +59,9 @@ impl MappedFile {
             let _ = fs::remove_file(&path);
             failed("can't map", &path)(e)
         })?;
+        // Closed before the pages are written: macOS writes back the dirty pages of a file at its close, and a page
+        // made clean faults again at its next write
+        drop(file);
         for page in (0..map.len()).step_by(PAGE) {
             // SAFETY: inside the mapping, which nobody else writes yet. Volatile: a fresh page reads 0, and the write
             // is what makes the system give it now.

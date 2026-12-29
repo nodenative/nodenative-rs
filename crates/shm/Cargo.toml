@@ -16,6 +16,10 @@ thiserror.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+# getrusage: the page faults of a test
+libc.workspace = true
+
 [dev-dependencies]
 # The macros of the records of the tests, whose paths start with ::nodenative
 nodenative = { path = "../nodenative" }
