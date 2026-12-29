@@ -81,7 +81,8 @@ index of the level that tells the symbols apart. Its first counter is the number
 
 The table writes a new symbol into its slot, then what it filled, then the number of symbols. A fill writes the
 symbol, then what it filled. So a reader that reads the number reads whole symbols below it, and the fields of a
-symbol up to what it filled. `ShmSymbols` reads a segment so, in this process or another:
+symbol up to what it filled. The copy costs an add 7 to 8 ns, a fill 17 to 23
+([benchmarks](benchmarks.md#shared-memory)). `ShmSymbols` reads a segment so, in this process or another:
 
 ```rust
 use std::sync::Arc;

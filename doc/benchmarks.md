@@ -10,7 +10,7 @@ here:
 - [Rings](#rings): a frame between threads through a Disruptor
 - [LVC](#lvc): the latest value of a cell, written and read by several threads; [cycle caches](#cycle-cache) of its
   cells; [push or pull](#push-or-pull): one thread's table fed by a ring, against a cycle cache
-- [Symbols](#symbols): finding and adding symbols in a table
+- [Symbols](#symbols): finding and adding symbols in a table; in [shared memory](#shared-memory)
 - [Tables](#tables): a table of reference data loaded from a CSV, its cells read, its rows as records, and
   [records into a table](#records-into-a-table); [messages into DuckDB](#duckdb-publisher)
 - [Latency](#latency): reading the clock, and recording a latency
@@ -748,6 +748,62 @@ turns, 7 rounds, 2026-12-28 17:50, load 2.7 to 2.9:
 | find on 4 threads at once | 35.0 | 34.0 | -0.74 | 2 of 7 |
 
 The medians of the rounds, in ns. The same code moves by up to 2 ns between rounds, and the fill by 9: noise.
+
+## Shared memory
+
+With `shm`, a symbol table copies each symbol that it adds or fills into its segment
+([shared memory](shm.md#symbol-tables)). The C++ table has its slots in the segment, and writes them once. The time of
+one `get_index()`, in ns, with and without a segment: 10000 new symbols, then the stock and option levels of
+`BenchOption` filled in symbols that a table of `MainSymbol` added. [shm.rs](../crates/shm/benches/shm.rs) and
+[shm.cpp](../bench/cpp/shm.cpp).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| get_index of a new symbol | 51.0 | 49.3 | 37.6 | 35.7 |
+| get_index that fills the levels a parent added | 46.8 | 51.6 | 59.8 | 57.1 |
+| get_index of a new symbol, in shared memory | 45.0 | 49.1 | 44.4 | 44.0 |
+| get_index that fills the levels a parent added, in shared memory | 50.3 | 52.9 | 83.0 | 73.9 |
+
+`BENCHES=shm bench/compare.sh 7`, nodenative `34074ef`, 2026-12-29 13:21, load 2.9. Raw results:
+[2026-12-29-i9-9980HK-shm-symbols-2.tsv](../bench/results/2026-12-29-i9-9980HK-shm-symbols-2.tsv). A run at
+13:04, while the load rose from 3.4 to 13, has the same order (indicative):
+[2026-12-29-i9-9980HK-shm-symbols.tsv](../bench/results/2026-12-29-i9-9980HK-shm-symbols.tsv).
+
+- An add costs Rust 7 to 8 ns more in shared memory: the copy of the slot into the segment, a line more. It stays as
+  fast as C++, which adds in its segment at the cost of an add without.
+- A fill costs Rust 17 to 23 ns more in shared memory, C++ 1 to 4. Rust writes a new version of the symbol, so that
+  a reference keeps its values, then copies its new fields into the segment: two lines that aren't in the cache. C++
+  writes one, its slot. Without a segment, Rust fills 5 to 13 ns slower than C++ already
+  ([filling the levels](#filling-the-levels)).
+- A fill copies only the words of its new fields, as C++ writes them in its slot. Before and after, both built with
+  every function and loop aligned to 64 bytes, `CASE=fills`, in turns, 11 rounds, 13:29, load 2.6 to 2.7: in shared
+  memory 80.5 and 79.2 ns, 2.07 faster, slower in 2 rounds of 11; without, 66.2 and 68.3, the same code. Within the
+  noise: [2026-12-29-i9-9980HK-shm-fill-words.tsv](../bench/results/2026-12-29-i9-9980HK-shm-fill-words.tsv).
+
+Without a segment, the table pays for its mirror only by a test in its adds and fills. The `symbols` bench before
+(`e8ea778`) and after, built with every function and loop aligned to 64 bytes, in turns, 9 rounds, 12:56, load 2.6 to
+2.8; then again with builds aligned to 64 and to 128 bytes, 9 rounds, 13:13, load 2.4 to 3.0. After - before, the
+median of the rounds, in ns, and the rounds slower:
+
+| Case | Aligned to 64 | Again | Aligned to 128 |
+|---|---:|---:|---:|
+| find, 10000 symbols | -0.28, 4 of 9 | -0.01, 4 of 9 | -0.33, 3 of 9 |
+| find a symbol that is not there | -0.11, 4 of 9 | +0.09, 5 of 9 | +0.25, 5 of 9 |
+| get_index of a symbol that is there | -0.14, 4 of 9 | +1.06, 5 of 9 | -0.32, 4 of 9 |
+| get_index of a new symbol | +0.19, 5 of 9 | -0.78, 4 of 9 | -0.09, 4 of 9 |
+| at, 10000 symbols | +0.04, 5 of 9 | -0.05, 3 of 9 | -0.01, 3 of 9 |
+| get_index through a parent view, 3 levels | +4.59, 8 of 9 | -1.23, 3 of 9 | +1.45, 5 of 9 |
+| get_index of a known symbol, all its fields | +1.63, 6 of 9 | +1.26, 7 of 9 | +2.01, 6 of 9 |
+| intern_received_if_same of a known symbol, all its fields | +2.61, 6 of 9 | +2.71, 5 of 9 | -1.55, 4 of 9 |
+| get_index that fills the levels a parent added | +1.33, 6 of 9 | +1.32, 7 of 9 | +0.75, 5 of 9 |
+| find on 4 threads at once | -0.61, 4 of 9 | +0.29, 6 of 9 | +0.59, 6 of 9 |
+
+[`same_code.py`](../bench/same_code.py) finds the lookup of a known symbol the same in both but for its registers; the
+add has the copy, after its test. The parent view, +4.6 in the first run, is -1.2 and +1.5 in the second: noise. A
+known symbol with all its fields stays 1.3 to 2.0 ns slower in the three, below the 2 ns that one build moves between
+rounds; its instructions don't explain it. Raw results:
+[2026-12-29-i9-9980HK-symbols-mirror.tsv](../bench/results/2026-12-29-i9-9980HK-symbols-mirror.tsv),
+[2026-12-29-i9-9980HK-symbols-mirror-placement.tsv](../bench/results/2026-12-29-i9-9980HK-symbols-mirror-placement.tsv).
 
 ## Tables
 
