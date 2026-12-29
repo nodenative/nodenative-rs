@@ -3,8 +3,8 @@
 #
 #   bench/compare.sh [ROUNDS] [RESULTS.tsv]
 #
-# BENCHES chooses them: "dispatcher ring lvc symbols" without, latency, lvc_cycle, lvc_local and uri_template too
-# (uri_template links RE2 from the C++ build, out/cmake). NODENATIVE is the folder of the C++ sources, ../nodenative
+# BENCHES chooses them: "dispatcher ring lvc symbols" without, latency, lvc_cycle, lvc_local, uri_template and kdb_ipc
+# too (uri_template links RE2 from the C++ build, out/cmake). NODENATIVE is the folder of the C++ sources, ../nodenative
 # without. Builds four programs for each, and runs them in turns, so that a change of the machine's speed hits all of
 # them. Prints the median of the rounds' medians, in nanoseconds for one operation. Refuses a busy machine: it gives
 # wrong numbers. FORCE=1 runs anyway. CASE=text runs only the cases with the text.
@@ -18,7 +18,7 @@ cxx=${CXX:-c++}
 openssl=${OPENSSL_ROOT_DIR:-$(brew --prefix openssl 2>/dev/null || echo /usr)}
 includes=(-I"$cpp/include" -I"$cpp/deps/quill/include" -I"$cpp/deps/libuv/include" -I"$cpp/deps/llhttp/include"
   -isystem "$openssl/include" -isystem "$cpp/deps/re2" -isystem "$cpp/deps/abseil-cpp"
-  -isystem "$cpp/deps/rapidjson/include")
+  -isystem "$cpp/deps/rapidjson/include" -I"$cpp/src")
 defines=(-DNDEBUG -DQUILL_DISABLE_NON_PREFIXED_MACROS -DNNATIVE_USE_RE2=1)
 
 # The C++ sources and the Rust package of each
@@ -37,6 +37,8 @@ sources() {
   latency) echo "$cpp/src/util/LatencyReporter.cpp $cpp/src/util/CpuTicks.cpp $cpp/src/util/NanoTime.cpp" ;;
   uri_template) echo "$cpp/src/UriTemplate.cpp $cpp/src/UriTemplateFormat.cpp $cpp/src/UriTemplateValue.cpp \
     $cpp/src/Regex.cpp" ;;
+  # KdbIpc.hpp is internal: kdb_ipc.cpp includes it from src
+  kdb_ipc) echo "$cpp/src/engine/KdbIpc.cpp" ;;
   *) echo "unknown benchmark $1" >&2 && exit 2 ;;
   esac
 }
@@ -56,6 +58,7 @@ package() {
   ring | lvc | lvc_cycle | lvc_local) echo nodenative-channel ;;
   symbols | latency) echo nodenative-core ;;
   uri_template) echo nodenative-http ;;
+  kdb_ipc) echo nodenative-kdb ;;
   esac
 }
 

@@ -24,6 +24,7 @@ here:
 - [URI templates](#uri-templates): matching the path of an HTTP request
 - [HTTP round trip](#http-round-trip): a GET of a static file, from a Rust client to the Rust and the C++ servers; a
   [POST through a thread that sleeps](#a-post-through-a-thread-that-sleeps)
+- [kdb IPC](#kdb-ipc): q's messages written, checked and read, compressed and expanded
 - [Engine](#engine): a message to a node in a whole engine, on its thread or through a Disruptor, ThrottleDisruptor or
   ConflatedDisruptor node; to a thread that sleeps, through a ring or a socket
 - [Tokio](#tokio): the dispatcher and the ring against the async runtime of Rust
@@ -1856,6 +1857,84 @@ the programs. C++ is nodenative `da435d7`. Medians of the rounds:
   threads are tokio's, and hand the request to the node's thread, then take the answer back: two more wakes.
 - **A GET doesn't change**: a StaticFile has no poller.
 
+## kdb IPC
+
+The IPC of q without a socket, in ns per row: a batch of trades written as `.u.upd[`trade; (time; sym; price; size)]`
+(write), the message checked by `read_message()` (check), then every value of its columns read (read, the check
+included), for batches of 1, 16, 256 and 4096 rows; then q's compression of the batch of 4096 rows, and its expansion:
+[kdb_ipc.rs](../crates/kdb/benches/kdb_ipc.rs) and [kdb_ipc.cpp](../bench/cpp/kdb_ipc.cpp), the cases of
+`samples/kdb_ipc_benchmark.cpp` of nodenative. The design: [kdb+](kdb.md#the-ipc-of-q). 2026-12-29, 5 rounds, load 2.5
+to 2.9 (3.6 over the 5 minutes before), C++ `251ba14`:
+[2026-12-29-i9-9980HK-kdb-ipc-2.tsv](../bench/results/2026-12-29-i9-9980HK-kdb-ipc-2.tsv).
+
+| Case | C++ | C++ LTO | Rust | Rust LTO |
+|---|---:|---:|---:|---:|
+| write 1 | 35.10 | 37.94 | 30.75 | 24.17 |
+| check 1 | 62.38 | 79.88 | 75.96 | 75.54 |
+| read 1 | 159.21 | 145.48 | 163.68 | 148.96 |
+| write 16 | 7.32 | 7.94 | 7.26 | 5.79 |
+| check 16 | 5.28 | 5.35 | 5.29 | 5.03 |
+| read 16 | 17.67 | 13.93 | 14.66 | 13.14 |
+| write 256 | 5.25 | 6.26 | 5.61 | 5.06 |
+| check 256 | 1.49 | 1.58 | 1.12 | 0.90 |
+| read 256 | 9.00 | 8.49 | 6.68 | 6.00 |
+| write 4096 | 6.36 | 6.57 | 7.55 | 6.42 |
+| check 4096 | 1.26 | 1.23 | 0.97 | 0.63 |
+| read 4096 | 8.42 | 7.94 | 7.88 | 6.38 |
+| compress 4096 | 56.03 | 41.58 | 58.45 | 56.22 |
+| uncompress 4096 | 51.94 | 54.71 | 58.58 | 55.09 |
+
+Rust writes in less time up to 256 rows, and the same at 4096, where copying the columns costs most. It checks and reads
+in less from 16 rows on: checking 4096 rows takes half the time, the end of the symbol vector found with a multiply
+(below). A message of one row is read in the same time; checked, it takes 6 to 13 ns more than C++, of 8 objects (C++
+LTO took 65 to 68 ns in the 4 runs before this one at a load under 3, 80 here). The reader makes the same tests as C++,
+and the check of the attribute, and reaches the code of each type through a jump table as C++ does; what is left of the
+difference wasn't found.
+
+`compress()` takes as long as C++ with `-O2`, the default build of nodenative; with `-O3 -flto` C++ takes 25% less. The
+two loops make the same tests: Rust's moves 5 registers to the stack and back around the count of each match, and checks
+the bounds of each byte it writes, where C++'s keeps them in registers. q compresses a message only for another host,
+and the KdbPublisher only with `compress: true`. `uncompress()` is within 5% of C++.
+
+### The steps of the reader
+
+The first comparison found Rust slower on small messages, and each step was measured before and after, in turns, the
+same programs ([bench](../bench/README.md#every-run) lists the files). In ns per row, Rust with the profile of the
+workspace (LTO), and as `cargo build --release` builds it (default):
+
+| Step | Build | write 1 | check 1 | read 1 | check 4096 | read 4096 | Kept |
+|---|---|---:|---:|---:|---:|---:|---|
+| `#[inline]` on small functions | default | 55.1 → 31.0 | 82.9 → 84.0 | 188.7 → 175.0 | 1.25 → 1.17 | 8.62 → 7.01 | yes |
+| | LTO | 24.2 → 23.1 | 77.4 → 83.0 | 166.8 → 157.6 | 1.11 → 1.11 | 6.95 → 6.98 | |
+| `read_header()` always inlined | LTO | 23.4 → 23.9 | 78.8 → 80.9 | 152.4 → 171.9 | 1.09 → 1.05 | 6.99 → 6.77 | no |
+| Vectors tested first in `read()` | LTO | 22.9 → 22.8 | 78.1 → 74.0 | 155.4 → 142.3 | 1.09 → 1.24 | 6.83 → 7.08 | no |
+| One `match` of the type codes | LTO | 23.5 → 23.1 | 78.1 → 71.6 | 156.1 → 142.2 | 1.11 → 1.22 | 6.97 → 7.07 | yes |
+| | LTO, a64 | 23.3 → 23.3 | 80.0 → 72.8 | 159.1 → 144.6 | 1.06 → 1.24 | 6.92 → 7.08 | |
+| The zeros of `after_texts()` summed by a multiply, not inlined | LTO | 26.1 → 28.2 | 87.2 → 91.0 | 176.8 → 164.9 | 1.19 → 0.68 | 7.82 → 6.53 | yes |
+| | LTO, a64 | 27.8 → 27.0 | 92.0 → 86.7 | 175.9 → 167.9 | 1.16 → 0.90 | 7.78 → 7.37 | |
+
+The last step ran at a load of 2.1 to 3.5: indicative, though its programs ran in turns.
+
+- The packed `Object`, before these numbers, in the
+  [smoke runs](../bench/results/2026-12-29-i9-9980HK-kdb-ipc-smoke.txt): its fields of 1 and 4 bytes, written one by
+  one by the reader and copied as words of 8 bytes, stalled the loads of the copy, about 12 cycles each (a store is not
+  forwarded to a larger load). Two words of 8 bytes: a message of one atom went from 27 to 20 ns. `read_header()`
+  writes such a `Header` too, which `read_message()` reads as one word, and LLVM didn't inline it; always inlined, it
+  gained nothing: those loads feed only the checks of the header, whose branches the CPU predicts, not the path that
+  waits.
+- `#[inline]` on the small public functions (`count()`, `items()`, `Writer::begin()`...): without, a crate that uses
+  them calls each, without LTO. Writing one row took 55 ns, 31 with them. LTO inlined them already: its 77 → 83 for a
+  check of one row is noise, 78.8 in the next run of the same build.
+- One `match` of every type code in `Reader::read()`, a jump table as C++'s `switch`: the vectors were its last case,
+  after 5 tests of other codes. A message of one row is read in 9% less, also with every function aligned to 64 bytes
+  (`a64`), where the place of the code can't make the difference. Testing the vectors first, and then the match, each
+  gained about as much, and each slowed the check of 4096 rows by 15%: `after_texts()`, which finds the end of the
+  symbol vector, was inlined into `read()`, its loop with 6 constants among the registers of a large function.
+- `after_texts()` not inlined, and its count of the zeros in 8 bytes: each byte of their mask is `0x80` or 0, so
+  `(mask >> 7) * 0x0101_0101_0101_0101 >> 56` sums them in 3 instructions, where `count_ones()` takes 12 without the
+  `popcnt` instruction, which the default target of x86-64 doesn't have. C++ calls `std::popcount`, the same 12.
+  Checking 4096 rows: 0.63 ns a row in the table above, against 1.23 for C++.
+
 ## Engine
 
 A message of 32 bytes in a whole engine: from before `publish()` to the handler of a node on the same thread, or of a
@@ -2162,6 +2241,7 @@ cargo bench -p nodenative-net --bench announcing       # Messages during an anno
 cargo bench -p nodenative-net --bench send             # The stage send and bursts; CASE=tcp-burst-conflate...
 cargo bench -p nodenative-net --bench snapshot         # Snapshots; ROUNDS=30, 50 by default
 cargo bench -p nodenative-http --bench uri_template    # URI templates
+cargo bench -p nodenative-kdb --bench kdb_ipc          # kdb IPC
 cargo bench -p nodenative-http --bench round_trip      # HTTP round trip; CASE=h1, h1-100k, h1-304, h2c, https-h2, h3
                                                        # or post
 cargo bench -p nodenative --bench engine -- 100000     # Engine: messages; `-- 100000 2 3` pins to CPUs 2, 3
@@ -2176,7 +2256,7 @@ Against the C++ nodenative, in turns, with the median of the rounds:
 
 ```bash
 bench/compare.sh 7 bench/results/mine.tsv  # BENCHES="dispatcher ring lvc lvc_cycle lvc_local symbols latency"
-                                           # and uri_template
+                                           # and uri_template kdb_ipc
 bench/engine.sh 5 bench/results/mine.tsv   # MESSAGES=100000, CPP_ENGINE=../nodenative/out/cmake/engine_benchmark
 bench/http_cpu.sh 3 100000                 # rounds, requests: the CPU of an HTTP request
 ```

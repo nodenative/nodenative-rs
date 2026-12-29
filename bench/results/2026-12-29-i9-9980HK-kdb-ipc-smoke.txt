@@ -1,0 +1,152 @@
+# kdb_ipc smoke runs, 2026-12-29 00:53 to 01:02, i9-9980HK laptop, macOS. Load 2.3 to 2.8: indicative.
+# Builds of crates/kdb/benches/kdb_ipc.rs (cargo bench: the profile of the workspace, fat LTO) while the reader was
+# changed, a0 to a8, and bench/cpp/kdb_ipc.cpp with -O2 against KdbIpc.cpp of nodenative 251ba14. One sample run
+# each, or a few in turns: name, fastest, median, p99 in ns per row (per message for N = 1). The lines `x |` give the
+# median of each case. Not in the tables of doc/benchmarks.md, which come from the compare.sh run.
+
+## 2026-12-29 00:53:47: a0, the first version, once, then C++ once (Object with fields of 1 and 4 bytes)
+== rust
+write 1	23.77	24.73	38.21
+check 1	88.58	92.44	106.23
+read 1	218.45	227.07	265.55
+write 16	6.12	6.17	7.41
+check 16	6.59	6.62	7.87
+read 16	18.78	18.84	23.34
+write 256	4.36	4.43	5.31
+check 256	1.35	1.37	2.37
+read 256	6.53	6.58	12.63
+write 4096	6.13	6.15	7.36
+check 4096	1.04	1.05	1.69
+read 4096	6.72	7.13	17.13
+compress 4096	56.18	60.12	66.81
+uncompress 4096	59.24	61.92	85.11
+== cpp
+write 1	32.93	36.20	42.87
+check 1	59.63	62.31	69.81
+read 1	145.30	158.82	183.70
+write 16	6.96	7.16	11.19
+check 16	4.93	4.94	7.50
+read 16	16.53	17.01	22.35
+write 256	5.11	5.12	7.38
+check 256	1.46	1.46	2.55
+read 256	8.71	8.78	11.89
+write 4096	5.84	5.86	8.81
+check 4096	1.22	1.22	1.83
+read 4096	8.18	8.22	12.84
+compress 4096	50.32	52.51	63.38
+uncompress 4096	50.06	63.45	86.49
+ 0:53  up 12 days,  3:23, 2 users, load averages: 2.46 2.68 4.13
+
+## 2026-12-29 00:54:58: a0, and a1: table() #[inline(never)]; then C++; 3 turns, CASE=' 1' (the median column)
+rust-a0 write 1 36.88 | check 1 136.29 | read 1 271.67 | write 16 7.62 | check 16 8.48 | read 16 24.15
+rust-a1 write 1 30.94 | check 1 113.58 | read 1 279.65 | write 16 9.15 | check 16 9.89 | read 16 28.37
+cpp write 1 51.03 | check 1 79.19 | read 1 188.52 | write 16 6.96 | check 16 4.93 | read 16 16.79
+rust-a0 write 1 24.72 | check 1 91.64 | read 1 222.67 | write 16 6.31 | check 16 6.45 | read 16 18.82
+rust-a1 write 1 24.94 | check 1 91.80 | read 1 228.14 | write 16 5.98 | check 16 6.45 | read 16 19.03
+cpp write 1 34.30 | check 1 63.52 | read 1 155.28 | write 16 8.88 | check 16 6.01 | read 16 17.81
+rust-a0 write 1 26.09 | check 1 94.91 | read 1 222.92 | write 16 5.86 | check 16 6.32 | read 16 20.83
+rust-a1 write 1 27.71 | check 1 96.15 | read 1 225.09 | write 16 7.37 | check 16 6.60 | read 16 19.50
+cpp write 1 34.58 | check 1 65.86 | read 1 156.50 | write 16 7.31 | check 16 5.04 | read 16 19.86
+ 0:55  up 12 days,  3:24, 2 users, load averages: 2.33 2.59 3.96
+
+## 2026-12-29 00:56:58: a2: the Object built once in read(); `p ...`: probes of one read of each kind of message, and of its header alone (removed since)
+p atom	26.40	27.32	27.40
+p atom header	8.02	8.02	8.22
+p vector	30.41	30.43	30.52
+p vector header	7.52	7.79	8.22
+p symbol	20.61	20.63	22.37
+p symbol header	6.68	6.68	7.07
+p symbols	31.19	31.31	32.78
+p symbols header	6.91	7.08	7.30
+p chars	25.35	25.40	26.31
+p chars header	6.68	6.69	6.87
+p list4	62.37	62.66	63.01
+p list4 header	6.68	6.68	6.73
+write 1	30.10	30.66	31.80
+check 1	102.95	103.71	106.41
+read 1	230.54	236.03	277.26
+write 16	7.69	7.76	8.27
+check 16	7.59	7.63	8.03
+read 16	21.49	21.51	21.56
+
+## 2026-12-29 00:58:41: a3: Object packed in two words (place, kind); probes, then a2, a3, C++ in 2 turns, CASE=' 1'
+p atom	19.74	19.77	21.10
+p atom header	8.02	8.02	9.02
+p vector	21.40	21.47	22.47
+p vector header	8.02	8.03	8.54
+p symbol	21.06	21.08	22.21
+p symbol header	8.02	8.02	8.06
+p symbols	29.07	29.93	30.66
+p symbols header	8.02	8.03	8.23
+p chars	21.40	21.48	21.82
+p chars header	8.02	8.03	8.26
+p list4	73.23	73.72	76.21
+p list4 header	8.02	8.02	8.25
+rust-a2 write 1 36.62 | check 1 124.17 | read 1 232.32 | write 16 7.63 | check 16 7.60 | read 16 21.44
+rust-a3 write 1 31.66 | check 1 99.79 | read 1 214.51 | write 16 8.42 | check 16 7.39 | read 16 19.54
+cpp write 1 42.36 | check 1 77.26 | read 1 183.15 | write 16 7.64 | check 16 5.28 | read 16 17.61
+rust-a2 write 1 25.02 | check 1 82.27 | read 1 190.63 | write 16 6.29 | check 16 6.30 | read 16 17.49
+rust-a3 write 1 26.05 | check 1 82.86 | read 1 177.11 | write 16 6.55 | check 16 5.77 | read 16 15.26
+cpp write 1 35.10 | check 1 63.77 | read 1 153.12 | write 16 6.99 | check 16 4.82 | read 16 16.20
+
+## 2026-12-29 00:59:14: a4: a3 with #[inline] read_header; a3, a4, C++ in 3 turns, CASE=' 1'
+rust-a3 write 1 38.25 | check 1 120.56 | read 1 257.75 | write 16 10.15 | check 16 8.89 | read 16 23.45
+rust-a4 write 1 36.84 | check 1 94.18 | read 1 209.51 | write 16 7.61 | check 16 7.18 | read 16 19.84
+cpp write 1 42.32 | check 1 78.73 | read 1 183.32 | write 16 8.79 | check 16 6.17 | read 16 20.72
+rust-a3 write 1 31.89 | check 1 100.33 | read 1 214.86 | write 16 6.80 | check 16 6.33 | read 16 17.52
+rust-a4 write 1 24.73 | check 1 77.36 | read 1 175.15 | write 16 6.64 | check 16 5.89 | read 16 16.29
+cpp write 1 34.57 | check 1 60.80 | read 1 152.79 | write 16 9.41 | check 16 7.23 | read 16 24.26
+rust-a3 write 1 31.93 | check 1 86.37 | read 1 181.70 | write 16 6.62 | check 16 5.82 | read 16 15.58
+rust-a4 write 1 24.86 | check 1 78.81 | read 1 180.33 | write 16 5.96 | check 16 5.64 | read 16 16.97
+cpp write 1 42.26 | check 1 74.32 | read 1 153.34 | write 16 7.01 | check 16 4.93 | read 16 16.58
+ 0:59  up 12 days,  3:28, 2 users, load averages: 2.35 2.44 3.53
+
+## 2026-12-29 01:00:03: a5: compress counts the match with take_while; a4, a5, C++ in 3 turns, CASE=compress
+rust-a4 compress 4096 73.96 | uncompress 4096 75.96
+rust-a5 compress 4096 63.88 | uncompress 4096 79.27
+cpp compress 4096 63.80 | uncompress 4096 62.57
+rust-a4 compress 4096 73.70 | uncompress 4096 75.93
+rust-a5 compress 4096 62.17 | uncompress 4096 75.88
+cpp compress 4096 63.13 | uncompress 4096 62.73
+rust-a4 compress 4096 74.40 | uncompress 4096 75.98
+rust-a5 compress 4096 62.20 | uncompress 4096 75.90
+cpp compress 4096 62.95 | uncompress 4096 62.60
+
+## 2026-12-29 01:00:37: a6: uncompress with a windowed copy and a pair loop over zip; a5, a6, C++ in 3 turns
+rust-a5 compress 4096 74.49 | uncompress 4096 90.94
+rust-a6 compress 4096 73.25 | uncompress 4096 98.87
+cpp compress 4096 63.29 | uncompress 4096 62.53
+rust-a5 compress 4096 63.78 | uncompress 4096 75.81
+rust-a6 compress 4096 62.77 | uncompress 4096 99.27
+cpp compress 4096 73.64 | uncompress 4096 66.27
+rust-a5 compress 4096 74.71 | uncompress 4096 91.37
+rust-a6 compress 4096 59.18 | uncompress 4096 71.95
+cpp compress 4096 51.42 | uncompress 4096 50.68
+
+## 2026-12-29 01:00:54: turns.sh 5 rounds, CASE=compress: the median of the medians
+cpp	compress 4096	53.42
+rust-a4	compress 4096	61.98
+rust-a5	compress 4096	53.17
+rust-a6	compress 4096	50.63
+cpp	uncompress 4096	52.46
+rust-a4	uncompress 4096	66.21
+rust-a5	uncompress 4096	64.89
+rust-a6	uncompress 4096	69.75
+ 1:01  up 12 days,  3:30, 2 users, load averages: 2.54 2.46 3.42
+
+## 2026-12-29 01:01:12: a7: the windowed copy kept, the pair loop back to while; turns.sh 5 rounds, CASE=uncompress
+cpp	uncompress 4096	62.62
+rust-a5	uncompress 4096	77.82
+rust-a7	uncompress 4096	78.82
+ 1:01  up 12 days,  3:30, 2 users, load averages: 2.46 2.45 3.39
+
+## 2026-12-29 01:01:45: a8: a7 with out[..size] and out[..e], the slices of known length (the version measured since); turns.sh 5 rounds
+cpp	compress 4096	62.87
+rust-a5	compress 4096	60.53
+rust-a7	compress 4096	54.29
+rust-a8	compress 4096	51.72
+cpp	uncompress 4096	53.58
+rust-a5	uncompress 4096	66.80
+rust-a7	uncompress 4096	76.56
+rust-a8	uncompress 4096	65.58
+ 1:01  up 12 days,  3:31, 2 users, load averages: 2.75 2.52 3.37

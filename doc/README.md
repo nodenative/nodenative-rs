@@ -25,6 +25,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [DuckDB](duckdb.md) | Tables in a database of DuckDB, and SQL over them, whose results are tables; the DuckDbPublisher node, messages into its tables |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
 | [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON, messages streamed to browsers |
+| [kdb+](kdb.md) | The IPC of q: its messages read in place with every check, written, compressed as q does |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [PostgreSQL](postgres.md) | The crate `nodenative-postgres`: the messages of logical replication, and the link of libpq (feature `libpq`) that never blocks its thread |
 | [Config](config.md) | Config files, interpolation, the command line |
@@ -35,8 +36,9 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 ```text
 nodenative ──> nodenative-net ───> nodenative-engine ──> nodenative-core ──> nodenative-macros
           ├──> nodenative-http ──┤       ├────────────> nodenative-config
-          └──> nodenative-duckdb ┘       └────────────> nodenative-channel
-                └──> libduckdb-sys (the C API of DuckDB, and its library)
+          ├──> nodenative-duckdb ┘       └────────────> nodenative-channel
+          │     └──> libduckdb-sys (the C API of DuckDB, and its library)
+          └──> nodenative-kdb
 ```
 
 `nodenative-core` knows nothing about configs, nodes or logs, so that the hot path stays small. An application depends
@@ -141,6 +143,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | DuckDB in the engine: its tables, `sql` and `parquet` tables, `Engine::query()`, `Queries` for the nodes | done |
 | The DuckDbPublisher node: messages into DuckDB, by the columns of a `RecordSchema`, `append` and `latest` | done |
 | The files of the DuckDbPublisher: its tables rolled into Parquet, CSV or JSON, by period, by rows and at the stop | done |
+| kdb+: the IPC of q, in `nodenative-kdb`: messages read in place with every check, written, compressed as q does | done |
+| kdb+: the link to q, the KdbPublisher and KdbSubscriber nodes | next |
 | JSON Schema of the config, shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).
