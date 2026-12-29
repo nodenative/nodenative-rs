@@ -422,6 +422,9 @@ fn files() {
         .unwrap();
     assert_eq!(types_of(&listed), "name:string lotSize:int tick:float");
     assert_eq!((row_of(&listed, 0), row_of(&listed, 1)), ("XLON|100|0.5".into(), "XNYS|1|0.01".into()));
+    // Each connection has its own folder
+    let mut other = database.connect().unwrap();
+    assert_eq!(other.query("SELECT * FROM read_csv('venues.csv')", &folder.0, &[]).unwrap().len(), 3);
     // Another folder, for the next query
     let missing = error(query(&mut database, "SELECT * FROM 'ticks.parquet'"));
     assert!(missing.contains("ticks.parquet"), "{missing}");
@@ -471,4 +474,19 @@ fn a_database_moves_between_threads() {
         .join()
         .unwrap();
     assert_eq!(sum.to_text(0, 0), "3");
+}
+
+// A statement that fails in a transaction aborts it: the ROLLBACK that ends it needs no other statement first
+#[test]
+fn rollback_after_an_error() {
+    let mut database = Database::new().unwrap();
+    let mut run = |sql: &str| database.query(sql, Path::new(""), &[]).map(|table| table.len());
+    run("CREATE TABLE t (x INTEGER)").unwrap();
+    run("BEGIN").unwrap();
+    run("INSERT INTO t VALUES (1)").unwrap();
+    assert!(run("SELECT * FROM none").is_err());
+    let aborted = run("SELECT * FROM t").unwrap_err().to_string();
+    assert!(aborted.contains("Current transaction is aborted"), "{aborted}");
+    run("ROLLBACK").unwrap();
+    assert_eq!(run("SELECT * FROM t"), Ok(0));
 }

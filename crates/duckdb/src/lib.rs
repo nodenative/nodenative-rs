@@ -23,6 +23,7 @@
 
 mod append;
 mod ffi;
+mod files;
 mod publisher;
 mod result;
 
@@ -94,6 +95,9 @@ pub struct Database {
     // Dropped in this order: the connection before its database, which other connections may share
     connection: ffi::Connection,
     database: Arc<ffi::Db>,
+    /// The `file_search_path` that `query` set last on this connection (each connection has its own): set again for
+    /// another folder only. In a transaction that a statement aborted, DuckDB runs nothing but its ROLLBACK.
+    search: Option<String>,
 }
 
 // SAFETY: a database of DuckDB and its connection may be used by any thread, one at a time: the methods take
@@ -110,13 +114,14 @@ impl Database {
     /// An empty database, in memory
     pub fn new() -> Result<Self, DuckError> {
         let database = Arc::new(ffi::Db::open()?);
-        Ok(Self { connection: ffi::Connection::new(&database)?, database })
+        Ok(Self { connection: ffi::Connection::new(&database)?, database, search: None })
     }
 
     /// Another connection to the same database, for another thread: it sees the same tables, and what the other
     /// commits
     pub fn connect(&self) -> Result<Self, DuckError> {
-        Ok(Self { connection: ffi::Connection::new(&self.database)?, database: self.database.clone() })
+        let connection = ffi::Connection::new(&self.database)?;
+        Ok(Self { connection, database: self.database.clone(), search: None })
     }
 
     /// Adds a table, by its name: one of this name is replaced. A table without columns is not added: DuckDB has none.
@@ -128,28 +133,39 @@ impl Database {
     /// relative to `dir` (empty: the current folder); those of the files it writes (`COPY ... TO`) to the current
     /// folder. `params` are the values of its parameters `$1`, `$2`...: texts that DuckDB casts to the
     /// types the query gives them, values and never SQL.
+    ///
+    /// The folder is DuckDB's `file_search_path`, set when it changes: a query that sets it itself changes it for the
+    /// next queries of the same `dir` too. In a transaction that a statement aborted, the ROLLBACK runs with the
+    /// `dir` of the statements before it: DuckDB runs nothing else then.
     pub fn query(&mut self, sql: &str, dir: &Path, params: &[&str]) -> Result<Table, DuckError> {
         let dir = dir.to_str().ok_or_else(|| DuckError::Folder(dir.display().to_string()))?;
-        let search = format!("SET file_search_path = {}", append::sql_quoted(dir, '\''));
-        let search = ffi::c_text(&search, || format!("the folder {dir}"))?;
-        self.connection.query(&search).map_err(DuckError::Query)?;
+        if self.search.as_deref() != Some(dir) {
+            let search = format!("SET file_search_path = {}", append::sql_quoted(dir, '\''));
+            let search = ffi::c_text(&search, || format!("the folder {dir}"))?;
+            self.connection.query(&search).map_err(DuckError::Query)?;
+            self.search = Some(dir.to_owned());
+        }
+        if params.is_empty() {
+            return self.execute(sql);
+        }
         let sql = ffi::c_text(sql, || "the query".to_owned())?;
-        let result = if params.is_empty() {
-            self.connection.query(&sql).map_err(DuckError::Query)?
-        } else {
-            let mut statement = self.connection.prepare(&sql).map_err(DuckError::Query)?;
-            let wanted = statement.params();
-            if wanted != params.len() as u64 {
-                return Err(DuckError::Params { wanted, given: params.len() });
+        let mut statement = self.connection.prepare(&sql).map_err(DuckError::Query)?;
+        let wanted = statement.params();
+        if wanted != params.len() as u64 {
+            return Err(DuckError::Params { wanted, given: params.len() });
+        }
+        for (k, value) in params.iter().enumerate() {
+            if !statement.bind_text(k as u64 + 1, value) {
+                return Err(DuckError::Bind(k + 1));
             }
-            for (k, value) in params.iter().enumerate() {
-                if !statement.bind_text(k as u64 + 1, value) {
-                    return Err(DuckError::Bind(k + 1));
-                }
-            }
-            statement.execute().map_err(DuckError::Query)?
-        };
-        result::table_of(result)
+        }
+        result::table_of(statement.execute().map_err(DuckError::Query)?)
+    }
+
+    /// Runs statements without parameters and without a folder of their own: the result of the last one
+    pub(crate) fn execute(&mut self, sql: &str) -> Result<Table, DuckError> {
+        let sql = ffi::c_text(sql, || "the query".to_owned())?;
+        result::table_of(self.connection.query(&sql).map_err(DuckError::Query)?)
     }
 }
 

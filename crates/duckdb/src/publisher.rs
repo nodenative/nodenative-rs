@@ -6,9 +6,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fmt::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use nodenative_config::{ConfigError, Kind, Value};
 use nodenative_core::table::{ColumnType, RecordSchema, SchemaRow, Table};
@@ -21,6 +22,7 @@ use tracing::{info, warn};
 use crate::Database;
 use crate::append::{append_rows, chunk_of, sql_quoted, sql_type, type_id};
 use crate::ffi::{Appender, Chunk, c_text};
+use crate::files::{Clock, Files};
 
 /// The rows of a query appender, in its SQL
 const ROWS: &CStr = c"nn_rows";
@@ -29,7 +31,7 @@ const ROWS: &CStr = c"nn_rows";
 /// (`latest`). The tables are in the engine's database, where `Engine::query()` reads them, or in a file attached to
 /// it. A message goes into a ring on the thread of its publisher; the node's thread takes what the ring has, puts the
 /// rows of each table into a batch by the columns of a [`RecordSchema`], hands the batch to an appender of DuckDB by
-/// chunks, and commits it. See `doc/duckdb.md`.
+/// chunks, and commits it. With `files`, the tables roll into files of Parquet, CSV or JSON. See `doc/duckdb.md`.
 ///
 /// ```yaml
 /// - type: DuckDbPublisher
@@ -43,12 +45,14 @@ const ROWS: &CStr = c"nn_rows";
 ///     symbols: main                      # optional: the symbol table that names the rows
 ///     create: true                       # optional: creates the tables that are not there
 ///     capacity: 4096                     # optional: messages in the ring
+///     files: { path: 'data/{table}/{date}/{table}-{time}.parquet', every: 1h, rows: 1000000 }   # optional
 /// ```
 pub struct DuckDbPublisher {
     name: String,
     thread: String,
     entries: Vec<Entry>,
     file: Option<AttachedFile>,
+    files: Option<Files>,
     create: bool,
     capacity: usize,
     /// That names the symbols of the rows, if the type is that of `MainSymbol`, else the IDs
@@ -76,6 +80,8 @@ struct Counts {
     commits: AtomicU64,
     failed: AtomicU64,
     dropped: AtomicU64,
+    files: AtomicU64,
+    file_errors: AtomicU64,
 }
 
 impl DuckDbCounters {
@@ -99,6 +105,16 @@ impl DuckDbCounters {
         self.0.dropped.load(Ordering::Acquire)
     }
 
+    /// Files written: one for each table that rolled
+    pub fn files(&self) -> u64 {
+        self.0.files.load(Ordering::Acquire)
+    }
+
+    /// Rolls that failed: their rows wait for the next one
+    pub fn file_errors(&self) -> u64 {
+        self.0.file_errors.load(Ordering::Acquire)
+    }
+
     /// A batch of `rows` committed: `written` last
     fn committed(&self, rows: u64) {
         add(&self.0.commits, 1);
@@ -118,6 +134,8 @@ struct Params {
     _messages: IgnoredAny,
     #[serde(rename = "file", default)]
     _file: Option<IgnoredAny>,
+    #[serde(rename = "files", default)]
+    _files: Option<IgnoredAny>,
     symbols: Option<String>,
     #[serde(default = "yes")]
     create: bool,
@@ -188,6 +206,8 @@ struct Writer {
     /// The names of the symbols of a batch
     names: String,
     database: Database,
+    /// With `files` and `every`
+    clock: Option<Clock>,
 }
 
 /// The table of a message, and the rows that wait for the next batch
@@ -203,6 +223,10 @@ struct TableWriter {
     words: Vec<u64>,
     staged: Vec<Staged>,
     latest: Latest,
+    // files: the rows committed since the last file, the start of the next file, the columns that COPY takes
+    unrolled: u64,
+    file_start: i64,
+    copied: String,
 }
 
 /// latest: the record of each symbol, and the symbols that changed since the last batch
@@ -263,7 +287,7 @@ impl Node for DuckDbPublisher {
         };
         let params =
             info.config.get("params").cloned().unwrap_or_else(|| Value::new(Kind::Map(Vec::new()), None));
-        for later in ["files", "fullDisruptorReport", "fullDisruptorInterval"] {
+        for later in ["fullDisruptorReport", "fullDisruptorInterval"] {
             if let Some(value) = params.get(later) {
                 return Err(value.error(format!("{later} is not there yet")).into());
             }
@@ -272,6 +296,7 @@ impl Node for DuckDbPublisher {
         let Params { symbols, create, capacity, .. } = params.to()?;
         let entries = entries(messages)?;
         let file = params.get("file").map(attached).transpose()?;
+        let files = params.get("files").map(|files| Files::new(files, entries.len())).transpose()?;
         let store = match &symbols {
             Some(name) => Some(ctx.symbol_store(name)?),
             None => ctx.symbol_store(MainSymbol::INFO.name).ok(),
@@ -280,12 +305,13 @@ impl Node for DuckDbPublisher {
             entries.iter().map(|entry| Value::new(Kind::String(entry.message.clone()), None)).collect();
         let names = Value::new(Kind::List(names), messages.location.clone());
         let ring = ctx.ring(&names, capacity, MsgSymbols::table_or_any(store.as_ref()))?;
-        ctx.poll_input(Self::step);
+        ctx.poll_input_due(Self::step, Self::next_tick);
         Ok(Self {
             name: info.name.clone(),
             thread,
             entries,
             file,
+            files,
             create,
             capacity,
             store,
@@ -335,13 +361,21 @@ impl Node for DuckDbPublisher {
             tables.push(self.table_writer(entry, message, catalog, &mut database)?);
         }
         info!("{}", describe(self, &tables));
-        *self.running.borrow_mut() = Some(Writer { ring, tables, names: String::new(), database });
+        let clock = self.files.as_ref().and_then(Clock::new);
+        *self.running.borrow_mut() = Some(Writer { ring, tables, names: String::new(), database, clock });
         Ok(())
     }
 
-    /// The engine took what was in the ring before this phase: the stop drains the input pollers
+    /// The engine took what was in the ring before this phase: the stop drains the input pollers. With `files`, the
+    /// last files.
     fn stop_receive(&self) -> NodeResult {
-        self.running.borrow_mut().take();
+        let Some(mut running) = self.running.borrow_mut().take() else { return Ok(()) };
+        if let Some(files) = &self.files {
+            let Writer { tables, database, .. } = &mut running;
+            for table in tables.iter_mut().filter(|table| table.unrolled != 0) {
+                self.roll(files, table, database);
+            }
+        }
         Ok(())
     }
 }
@@ -455,6 +489,17 @@ impl DuckDbPublisher {
             mode: entry.mode,
             symbol: entry.symbol.clone(),
         };
+        let (mut unrolled, mut file_start, mut copied) = (0, 0, String::new());
+        if let Some(files) = &self.files {
+            copied = files.columns(&present);
+            if entry.mode == Mode::Append {
+                // In a file, rows of an earlier run that its files didn't take: in the next file
+                let count = execute(database, &format!("SELECT count(*)::UBIGINT FROM {}", target.quoted))
+                    .map_err(|e| fail(format!("table {name}: {e}")))?;
+                unrolled = count.cells::<u64>(0).map_or(0, |cells| cells[0]);
+                file_start = files.start();
+            }
+        }
         let batch = columns.table(name.as_str());
         let appender = target.open(&batch, database).map_err(&fail)?;
         let by_id = self.store.as_ref().map_or(0, |store| store.capacity());
@@ -467,13 +512,17 @@ impl DuckDbPublisher {
             words: Vec::new(),
             staged: Vec::new(),
             latest: Latest { cells: Vec::new(), by_id, others: HashMap::new(), dirty: Vec::new() },
+            unrolled,
+            file_start,
+            copied,
         })
     }
 
-    /// Takes what is in the ring, and writes the batch of each table that has rows
+    /// Takes what is in the ring, and writes the batch of each table that has rows. With `files`, rolls a table that
+    /// has `rows` rows, and all those with rows at the end of a period.
     fn step(&self) -> bool {
         let mut running = self.running.borrow_mut();
-        let Some(Writer { ring, tables, names, database }) = running.as_mut() else { return false };
+        let Some(Writer { ring, tables, names, database, clock }) = running.as_mut() else { return false };
         let taken = ring.reader.poll(self.capacity, |frame| {
             let (symbol, record) = frame.bytes.split_at(size_of::<SymbolId>());
             let symbol: SymbolId = bytemuck::pod_read_unaligned(symbol);
@@ -492,14 +541,66 @@ impl DuckDbPublisher {
         for table in tables.iter_mut().filter(|table| table.waiting() != 0) {
             self.write(table, names, database);
             did = true;
+            if let Some(files) = &self.files
+                && files.rows() != 0
+                && table.unrolled >= files.rows()
+            {
+                self.roll(files, table, database);
+            }
+        }
+        if let (Some(files), Some(clock)) = (&self.files, clock)
+            && clock.due(files, Instant::now())
+        {
+            for table in tables.iter_mut().filter(|table| table.unrolled != 0) {
+                self.roll(files, table, database);
+                did = true;
+            }
         }
         did
+    }
+
+    /// When the thread looks at the clock of `every` next
+    fn next_tick(&self) -> Option<Instant> {
+        self.running.borrow().as_ref()?.clock.as_ref().map(Clock::next_tick)
+    }
+
+    /// A table into its file: the rows wait in the table if it fails
+    fn roll(&self, files: &Files, table: &mut TableWriter, database: &mut Database) {
+        let target = &table.target;
+        let delete = target.mode == Mode::Append;
+        match files.roll(database, &target.table, &target.quoted, &table.copied, table.file_start, delete) {
+            Ok(_) => {
+                table.unrolled = 0;
+                add(&self.counters.0.files, 1);
+            }
+            Err((path, why)) => {
+                add(&self.counters.0.file_errors, 1);
+                let why = format!(
+                    "table {}: the file {} failed, its rows wait: {why}",
+                    target.table,
+                    path.display()
+                );
+                self.warn_once(why);
+            }
+        }
     }
 
     /// Writes the rows that wait into the table, in a batch that DuckDB takes whole or not at all
     fn write(&self, table: &mut TableWriter, names: &mut String, database: &mut Database) {
         let count = table.waiting();
-        let TableWriter { target, columns, batch, chunk, appender, words, staged, latest } = table;
+        let TableWriter {
+            target,
+            columns,
+            batch,
+            chunk,
+            appender,
+            words,
+            staged,
+            latest,
+            unrolled,
+            file_start,
+            ..
+        } = table;
         let records: Vec<(SymbolId, &[u8])> = match target.mode {
             Mode::Append => staged
                 .iter()
@@ -533,6 +634,12 @@ impl DuckDbPublisher {
             Ok(()) => {
                 self.counters.committed(count as u64);
                 self.last_error.borrow_mut().clear();
+                if let Some(files) = &self.files {
+                    if *unrolled == 0 {
+                        *file_start = files.start();
+                    }
+                    *unrolled += count as u64;
+                }
             }
             Err(error) => {
                 add(&self.counters.0.failed, count as u64);
@@ -767,16 +874,19 @@ fn taken_type(sql: &str) -> Option<ColumnType> {
 
 /// A statement of the node's connection: its result, or the error of DuckDB
 fn execute(database: &mut Database, sql: &str) -> Result<Table, String> {
-    database.query(sql, Path::new(""), &[]).map_err(|e| e.to_string())
+    database.execute(sql).map_err(|e| e.to_string())
 }
 
-/// `duckdb publisher toDuck: Trades -> trades (append), Positions -> positions (latest); file f; thread db`
+/// `duckdb publisher toDuck: Trades -> trades (append), Positions -> positions (latest); files ...; file f; thread db`
 fn describe(node: &DuckDbPublisher, tables: &[TableWriter]) -> String {
     let mut text = format!("duckdb publisher {}:", node.name);
     for (k, table) in tables.iter().map(|table| &table.target).enumerate() {
         let mode = if table.mode == Mode::Latest { "latest" } else { "append" };
         let _ =
             write!(text, "{} {} -> {} ({mode})", if k == 0 { "" } else { "," }, table.message, table.table);
+    }
+    if let Some(files) = &node.files {
+        let _ = write!(text, "; files {}", files.describe());
     }
     if let Some(file) = &node.file {
         let _ = write!(text, "; file {}", file.path.display());

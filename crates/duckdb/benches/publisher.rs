@@ -1,7 +1,7 @@
 //! DuckDbPublisher: what writing messages into a table of DuckDB costs, from the node's ring to the commit, on its
-//! thread. The cases of `samples/duckdb_publisher_benchmark.cpp` of nodenative, but `copy`: the files of the node are
-//! not there yet. A trade has 12 columns: the symbol's name, ids, prices, a flag (a `u8`, a `bool` in C++: records have
-//! no bool), a text of up to 14 bytes, a time, a duration and 4 ints.
+//! thread. The cases of `samples/duckdb_publisher_benchmark.cpp` of nodenative. A trade has 12 columns: the symbol's
+//! name, ids, prices, a flag (a `u8`, a `bool` in C++: records have no bool), a text of up to 14 bytes, a time, a
+//! duration and 4 ints.
 //!   batch N   N trades put in the ring while the node's thread waits, then let go: the time until written() has them,
 //!             per row and per batch (append, N = 1, 16, 256, 4096)
 //!   latest N  the same into a table of mode latest, N symbols: INSERT ... ON CONFLICT DO UPDATE
@@ -9,6 +9,9 @@
 //!             between them (200 µs, as C++); the median and the 99th percentile of 2000. The node's thread sleeps
 //!             after 1 ms without work (`wait: sleep`), the C++ one at once: with 200 µs, the Rust thread is awake
 //!             when the trade comes, and the C++ one asleep. PAUSE_US=2000 lets the Rust thread sleep too.
+//!   copy F    what a roll of `files` costs the node's thread: the table of 102400 trades (25 batches of 4096) into
+//!             a file of Parquet, CSV or JSON by COPY, then emptied by DELETE, by `Engine::query` as in C++; per row
+//!             and per file. The node also renames the file, in a transaction.
 //! The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case,
 //! as the C++ program prints them.
 //!
@@ -22,7 +25,7 @@ extern crate nodenative_core as nodenative;
 
 use std::hint::black_box;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -117,6 +120,8 @@ struct Bench {
     counters: DuckDbCounters,
     symbols: Vec<SymbolIdOf<MainSymbol>>,
     id: u64,
+    /// Of the files of `copy`
+    folder: PathBuf,
 }
 
 impl Bench {
@@ -148,7 +153,9 @@ nodes:
         let symbols = (0..SYMBOLS)
             .map(|i| SymbolIdOf::new(table.get_index(&MainSymbol::new(&format!("S{i}")).unwrap()).unwrap()))
             .collect();
-        Self { engine, source, pause, counters, symbols, id: 0 }
+        let folder = std::env::temp_dir().join(format!("nn-duckbench-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Self { engine, source, pause, counters, symbols, id: 0, folder }
     }
 
     /// Waits until the node has written `rows` rows since the start
@@ -180,6 +187,21 @@ nodes:
         }
         times.sort_by(f64::total_cmp);
         times[times.len() / 2]
+    }
+
+    /// ns of a roll of the table trades, filled with 25 batches of 4096 trades, into a file of a format
+    fn roll(&mut self, format: &str) -> f64 {
+        self.batches(4096, false, 25);
+        let file = self.folder.join(format!("trades.{format}"));
+        // As the node: a duration into Parquet as its nanoseconds
+        let columns = if format == "parquet" { "* REPLACE (epoch_ns(age) AS age)" } else { "*" };
+        let copy = format!("COPY (SELECT {columns} FROM trades) TO '{}' (FORMAT {format})", file.display());
+        let start = Instant::now();
+        self.engine.query(&copy, Path::new(""), &[]).unwrap();
+        self.engine.query("DELETE FROM trades", Path::new(""), &[]).unwrap();
+        let time = start.elapsed().as_nanos() as f64;
+        std::fs::remove_file(&file).unwrap();
+        time
     }
 
     /// ns from a publish to its row, for each of n trades one after the other, `pause` between them: sorted
@@ -221,6 +243,7 @@ fn main() {
     let mut names: Vec<String> = [1, 16, 256, 4096].iter().map(|n| format!("batch {n}")).collect();
     names.extend([16, 256, 4096].iter().map(|n| format!("latest {n}")));
     names.push("latency".to_owned());
+    names.extend(["parquet", "csv", "json"].iter().map(|format| format!("copy {format}")));
     let mut cases: Vec<Case> = names
         .into_iter()
         .filter(|name| name.contains(filter.as_str()))
@@ -230,6 +253,18 @@ fn main() {
         for case in &mut cases {
             // The same table in each round
             bench.engine.query("DELETE FROM trades", Path::new(""), &[]).unwrap();
+            if let Some(format) = case.name.strip_prefix("copy ") {
+                const ROWS: usize = 4096 * 25;
+                let file = bench.roll(format);
+                case.per_batch.push(file);
+                case.rounds.push(file / ROWS as f64);
+                println!(
+                    "round {round}  {:<12} {:9.1} ns per row  {file:10.0} ns per file  ({ROWS} rows)",
+                    case.name,
+                    case.rounds.last().unwrap()
+                );
+                continue;
+            }
             if case.name == "latency" {
                 let times = bench.latencies(2000, pause);
                 case.rounds.push(times[times.len() / 2]);
@@ -268,10 +303,11 @@ fn main() {
             );
         } else {
             println!(
-                "{:<12} {:9.1} ns per row ({min:.1}, {max:.1})  {:10.0} ns per batch",
+                "{:<12} {:9.1} ns per row ({min:.1}, {max:.1})  {:10.0} ns per {}",
                 case.name,
                 median(&case.rounds),
-                median(&case.per_batch)
+                median(&case.per_batch),
+                if case.name.starts_with("copy ") { "file" } else { "batch" }
             );
         }
     }
@@ -283,4 +319,5 @@ fn main() {
         counters.failed()
     );
     bench.engine.stop().unwrap();
+    let _ = std::fs::remove_dir_all(&bench.folder);
 }
