@@ -58,7 +58,7 @@ pub struct SymbolStore {
     /// Symbols with an ID: each of them is fully written
     size: AtomicU64,
     /// The first version of each symbol, which has its identity: lookups compare it
-    slots: Box<[UnsafeCell<u64>]>,
+    slots: Words,
     /// The version of each symbol that readers get: its slot, or the copy of its last fill
     versions: Box<[AtomicPtr<u8>]>,
     /// Bytes of the struct of each symbol that keys filled, stored (release) after its version
@@ -96,6 +96,43 @@ const CHANGE_LOG_SIZE: u64 = if cfg!(miri) { 64 } else { 4096 };
 // visible (release), and only read after an ID, the size that covers it or the pointer was read (acquire). Neither
 // changes after.
 unsafe impl Sync for SymbolStore {}
+
+/// Words allocated once, zeroed, and freed with the store. Not a `Box`: `versions` keeps pointers into the slots, and a
+/// move of a `Box` claims its memory for the box alone, which ends the pointers taken before (Stacked Borrows: Miri
+/// reports a read through them).
+struct Words(NonNull<[UnsafeCell<u64>]>);
+
+// SAFETY: the store owns the words, as it would own a Box<[UnsafeCell<u64>]>, which is Send
+unsafe impl Send for Words {}
+
+/// As a `Box<[UnsafeCell<u64>]>`: a raw pointer to cells is not, and the store would stop being `UnwindSafe`
+impl std::panic::UnwindSafe for Words {}
+
+impl Words {
+    fn zeroed(len: usize) -> Self {
+        // SAFETY: zeros are a valid u64, so also a valid UnsafeCell<u64>
+        let words = unsafe { Box::<[UnsafeCell<u64>]>::new_zeroed_slice(len).assume_init() };
+        // SAFETY: from into_raw, so not null
+        Self(unsafe { NonNull::new_unchecked(Box::into_raw(words)) })
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const UnsafeCell<u64> {
+        self.0.as_ptr().cast()
+    }
+}
+
+impl Drop for Words {
+    fn drop(&mut self) {
+        // SAFETY: a Box from into_raw(), freed once; the store goes, so no reference to a slot is left
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
 
 /// The versions of symbols that fills make, in chunks of words that the store frees with it
 #[derive(Default)]
@@ -177,11 +214,10 @@ impl SymbolStore {
         }
         // Each slot has a word at least: the arrays per symbol have fewer bytes than the slots
         let symbols = capacity as usize;
-        // SAFETY: zeros are a valid u64, so also a valid UnsafeCell<u64>; and a valid AtomicPtr (null), AtomicU32 and
-        // AtomicU8
-        let (slots, versions, filled, warned) = unsafe {
+        let slots = Words::zeroed(words);
+        // SAFETY: zeros are a valid AtomicPtr (null), AtomicU32 and AtomicU8
+        let (versions, filled, warned) = unsafe {
             (
-                Box::<[UnsafeCell<u64>]>::new_zeroed_slice(words).assume_init(),
                 Box::<[AtomicPtr<u8>]>::new_zeroed_slice(symbols).assume_init(),
                 Box::<[AtomicU32]>::new_zeroed_slice(symbols).assume_init(),
                 Box::<[AtomicU8]>::new_zeroed_slice(symbols).assume_init(),

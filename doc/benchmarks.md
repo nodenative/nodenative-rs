@@ -723,6 +723,31 @@ noise of the run. The fill is faster in 25 rounds of 30, by 4.5 ns, and its work
 Against C++ ([the table above](#symbols)), `intern_received_if_same()` of a known symbol with all its fields takes 54.7
 ns, 46.4 with LTO; `internRecordIfSame()` of C++ 55.9 and 51.1. It costs 6 to 10 ns more than a `get_index()` of the
 same symbol in Rust, 5 to 9 in C++: the record is copied into a key in the table's version, then hashed.
+
+### The slots of the store
+
+The slots of a `SymbolStore` are raw words, no longer a `Box`, so that a store keeps its symbols when it moves
+([symbols](symbols.md#filling-the-levels)). The code doesn't change: the bench before (`f36d9d4`) and after, both
+built with every function aligned to 64 bytes, has the same code in every function but formatting helpers
+([`same_code.py`](../bench/same_code.py),
+[2026-12-28-i9-9980HK-symbols-move-code.txt](../bench/results/2026-12-28-i9-9980HK-symbols-move-code.txt)). Then in
+turns, 7 rounds, 2026-12-28 17:50, load 2.7 to 2.9:
+[2026-12-28-i9-9980HK-symbols-move.tsv](../bench/results/2026-12-28-i9-9980HK-symbols-move.tsv).
+
+| Case | Before | After | After - before, median of the rounds | Rounds slower |
+|---|---:|---:|---:|---:|
+| find, 10000 symbols | 31.5 | 30.4 | -1.22 | 2 of 7 |
+| find a symbol that is not there | 16.2 | 16.2 | -0.39 | 3 of 7 |
+| get_index of a symbol that is there | 32.1 | 32.4 | +1.28 | 5 of 7 |
+| get_index of a new symbol | 28.3 | 30.4 | +0.32 | 5 of 7 |
+| at, 10000 symbols | 1.50 | 1.52 | +0.03 | 4 of 7 |
+| get_index through a parent view, 3 levels | 31.8 | 33.7 | +2.17 | 5 of 7 |
+| get_index of a known symbol, all its fields | 36.4 | 36.1 | -0.96 | 3 of 7 |
+| get_index that fills the levels a parent added | 69.1 | 60.9 | -9.27 | 2 of 7 |
+| find on 4 threads at once | 35.0 | 34.0 | -0.74 | 2 of 7 |
+
+The medians of the rounds, in ns. The same code moves by up to 2 ns between rounds, and the fill by 9: noise.
+
 ## Tables
 
 The time per row of a table of reference data, in ns, and the bytes it holds per row:

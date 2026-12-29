@@ -1,0 +1,13 @@
+# The code of the symbols bench before (main f36d9d4) and after (symbol-store-move: the slots of SymbolStore in raw
+# words, not a Box), both built with RUSTFLAGS="-C llvm-args=-align-all-functions=6 -C llvm-args=-align-loops=64",
+# 2026-12-28 17:44: python3 bench/same_code.py symbols-before symbols-after. Only formatting helpers differ: the
+# numbers of their local copies, and their order.
+583 and 583 functions
+differs: <<&usize as core::fmt::Debug>::fmt>
+only in one: <<alloc::string::String as core::fmt::Write>::write_char (.417)>
+only in one: <<alloc::string::String as core::fmt::Write>::write_char (.419)>
+only in one: <<alloc::string::String as core::fmt::Write>::write_str (.416)>
+only in one: <<alloc::string::String as core::fmt::Write>::write_str (.418)>
+differs: <<core::ops::range::Range<usize> as core::fmt::Debug>::fmt>
+only in one: <<usize as core::fmt::Debug>::fmt (.290)>
+only in one: <<usize as core::fmt::Debug>::fmt (.292)>

@@ -91,6 +91,8 @@ assert_eq!((options.at(id).h.currency, options.at(id).strike), (840, 150));
 - A fill writes a new version of the symbol, a copy of the last one with the new fields, and publishes it. A
   reference to the symbol keeps the values it had; a later `at(id)` or `get(id)` has the new ones. The versions that
   fills replaced stay until the table goes: a copy of the slot, once per symbol and level filled after the add.
+- The version of a symbol that nothing filled is its slot, so the store keeps pointers into its slots. They are raw
+  words, not a `Box`: a store can move (into an `Arc`, a `Vec`) after it has symbols, and its pointers stay valid.
 - `get_index()` of a known symbol with a key no longer than every symbol filled fills nothing, without a look at the
   symbol: a table whose nodes all add at one level pays nothing. A key longer than the identity compares its other
   fields with the symbol's. `find()` fills and compares nothing.

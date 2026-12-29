@@ -484,6 +484,30 @@ fn received_records_fill_what_was_set() {
     assert_eq!((store.filled(ibm_id), stocks.find(&stock("IBM", 0))), (Some(main), Some(ibm_id)));
 }
 
+/// A store keeps its symbols when it moves, also into an Arc: the version of a symbol that no key filled points into
+/// the slots of the store, and stays valid (Miri checks the pointer)
+#[test]
+fn a_store_moves_with_its_symbols() {
+    let store = SymbolStore::new(<Flex<StockSym>>::INFO, 2, &[2]).unwrap();
+    let mut key = Vec::new();
+    let mut msft = StockSym::boxed(2);
+    (msft.h, msft.currency) = (name("MSFT"), 978);
+    let words = sent(&*msft);
+    let (size, main) = (<Flex<StockSym>>::INFO.size, MainSymbol::INFO.size);
+    // Its name only: its version is its slot
+    let id = store.intern_received(size, main, bytemuck::cast_slice(&words), &mut key).unwrap();
+    let store = Arc::new(store);
+    assert_eq!(store.text(id), "MSFT");
+    // The rest, after the move: the fill copies the slot
+    assert_eq!(store.intern_received(size, size, bytemuck::cast_slice(&words), &mut key), Ok(id));
+    let stocks = SymbolTable::<Flex<StockSym>>::new(store).unwrap();
+    assert_eq!((stocks.filled(id), stocks.at(id).currency), (true, 978));
+    assert_eq!(stocks.find(&stock("MSFT", 0)), Some(id));
+    // It goes to other threads, and through catch_unwind
+    fn owned<T: Send + Sync + std::panic::UnwindSafe>() {}
+    owned::<SymbolStore>();
+}
+
 /// Threads that fill the levels of symbols while others read them: a reader sees each level whole, or 0
 #[test]
 fn fills_while_others_read() {
