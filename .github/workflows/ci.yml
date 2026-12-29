@@ -74,16 +74,20 @@ jobs:
     name: ThreadSanitizer
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # nightly-2026-12-29 (rustc 543beefeb) doesn't build asn1-rs 0.7.2, which x509-parser takes: an `if` between a
+      # `&Cow<[u8]>` and `&[]`. The last nightly that builds it, until a newer one does again.
+      NIGHTLY: nightly-2026-12-28
     steps:
       - uses: actions/checkout@v4
       - name: Nightly with the sources of std
-        run: rustup toolchain install nightly --profile minimal --component rust-src
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
       - uses: Swatinem/rust-cache@v2
         with:
           key: tsan
       - name: Core, channel, engine and network tests
         run: >-
-          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --locked
+          cargo "+$NIGHTLY" test -Zbuild-std --target x86_64-unknown-linux-gnu --locked
           -p nodenative-core -p nodenative-channel -p nodenative-engine -p nodenative-net --tests
         env:
           RUSTFLAGS: -Zsanitizer=thread
