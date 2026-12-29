@@ -101,6 +101,23 @@ fn symbols_and_their_fills() {
     memory.check(&store);
 }
 
+/// A fill that ends in the middle of a word, then one that starts there: the mirror has the whole words
+#[test]
+fn fills_inside_a_word() {
+    let mut store = SymbolStore::new(StockSym::INFO, 4, &[]).unwrap();
+    let (memory, mirror) = Memory::new(4, store.slot_size());
+    store.set_mirror(mirror).unwrap();
+    assert_eq!((MAIN % 8, STOCK - MAIN), (0, 8), "the currency and the lot size share a word");
+    let a = add(&store, &stock("A", 840), MAIN);
+    assert_eq!(add(&store, &stock("A", 840), MAIN + 4), a);
+    memory.check(&store);
+    assert_eq!(memory.filled(a), MAIN + 4, "the currency");
+    assert_eq!(add(&store, &stock("A", 840), STOCK), a);
+    memory.check(&store);
+    let lot_size = &memory.slot(a)[MAIN as usize + 4..][..4];
+    assert_eq!((memory.filled(a), lot_size), (STOCK, &100u32.to_ne_bytes()[..]), "then the lot size");
+}
+
 /// The symbols that the store has when it gets a mirror are copied into it, in their last version
 #[test]
 fn symbols_from_before() {

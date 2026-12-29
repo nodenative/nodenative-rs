@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -70,17 +71,19 @@ impl SymbolMirror {
         self.slot_words * 8
     }
 
-    /// Copies a symbol, then what it filled (release)
+    /// Copies the `words` of a symbol that changed, then what it filled (release): the others are those of its version
+    /// before
     ///
     /// # Safety
-    /// `id` is below the capacity. `from` has the bytes of a slot, aligned to 8, that nobody writes meanwhile. One
-    /// thread writes the mirror at a time.
+    /// `id` is below the capacity, and `words` in a slot. `from` has the bytes of a slot, aligned to 8, that nobody
+    /// writes meanwhile. One thread writes the mirror at a time.
     #[inline]
-    pub(super) unsafe fn write(&self, id: u64, from: *const u8, filled: u32) {
+    pub(super) unsafe fn write(&self, id: u64, from: *const u8, words: Range<usize>, filled: u32) {
+        debug_assert!(words.end <= self.slot_words);
         let from = from.cast::<u64>();
         // SAFETY: the slot of id is in the memory, below the capacity
         let to = unsafe { self.slots.add(id as usize * self.slot_words) };
-        for i in 0..self.slot_words {
+        for i in words {
             // SAFETY: both have slot_words words; the mirror's are atomics, which only this thread writes
             unsafe { to.add(i).as_ref().store(from.add(i).read(), Ordering::Relaxed) };
         }

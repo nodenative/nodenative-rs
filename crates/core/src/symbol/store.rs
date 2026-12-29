@@ -343,7 +343,7 @@ impl SymbolStore {
             // SAFETY: below the size, so below the capacity; nobody writes the store, which is &mut
             unsafe {
                 let filled = self.filled[id as usize].load(Ordering::Relaxed);
-                mirror.write(id, self.version(id).as_ptr().as_ptr(), filled);
+                mirror.write(id, self.version(id).as_ptr().as_ptr(), 0..self.slot_size / 8, filled);
             }
         }
         mirror.set_len(len);
@@ -485,7 +485,7 @@ impl SymbolStore {
         }
         if let Some(mirror) = &self.adding.mirror {
             // SAFETY: id is below the capacity; its slot is written, and we hold the lock
-            unsafe { mirror.write(id, slot, filled) };
+            unsafe { mirror.write(id, slot, 0..self.slot_size / 8, filled) };
             mirror.set_len(id + 1);
         }
         // The size before the entry: a thread that finds the ID also finds it below len()
@@ -555,8 +555,11 @@ impl SymbolStore {
         self.versions[index].store(to, Ordering::Release);
         self.filled[index].store(key.len() as u32, Ordering::Release);
         if let Some(mirror) = &self.adding.mirror {
-            // SAFETY: the ID is below the capacity, the version doesn't change anymore, and we hold the lock
-            unsafe { mirror.write(id.0, to, key.len() as u32) };
+            // The words of the new fields, as C++ writes them in its slot: the others are in the mirror already
+            let words = filled / 8..key.len().div_ceil(8);
+            // SAFETY: the ID is below the capacity, the words in the struct, the version doesn't change anymore, and
+            // we hold the lock
+            unsafe { mirror.write(id.0, to, words, key.len() as u32) };
         }
         self.end_change(versions);
         differs
