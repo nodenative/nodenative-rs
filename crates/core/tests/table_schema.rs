@@ -1,5 +1,5 @@
 //! Records into a table: the columns of their type, renamed, of other types, and their values. The cases of
-//! `RecordSchema_test.cpp` of the C++ nodenative without paths.
+//! `RecordSchema_test.cpp` of the C++ nodenative but its paths, which `table_paths.rs` has.
 
 extern crate nodenative_core as nodenative;
 
@@ -199,12 +199,18 @@ fn columns_of_other_types() {
             schema
                 .columns()
                 .iter()
-                .map(|c| if RecordSchema::takes(to, c.field()) { 'y' } else { 'n' })
+                .map(|c| if RecordSchema::takes(to, c.field(), false) { 'y' } else { 'n' })
                 .collect()
         })
         .collect();
     //               small delta big ratio code at wait
     assert_eq!(takes, ["nnnnnnn", "yynnnyy", "ynynnnn", "yyyynnn", "yyyyyyy", "nnnnnyn", "nnnnnny"]);
+    // With [], a JSON array: a string only
+    let delta = schema.columns()[1].field();
+    let of = |many| RecordSchema::type_of(delta, many);
+    assert_eq!((of(false), of(true)), (ColumnType::Int, ColumnType::String));
+    let many: Vec<bool> = ColumnType::ALL.iter().map(|&to| RecordSchema::takes(to, delta, true)).collect();
+    assert_eq!(many, ColumnType::ALL.map(|to| to == ColumnType::String));
 
     let kinds = KindsMsg {
         small: 7,
@@ -284,13 +290,23 @@ fn columns_of_other_types() {
     assert_eq!(cells, ["7", "-3", "18446744073709551615", "0.1", "AB", "1970-01-01T00:00:01.5Z", "2.5s"]);
 }
 
-/// A map that names a field the records don't have, or one field twice, or two fields with one column
+/// A map that names a field or a path the records don't have, or one field twice, or two fields with one column
 #[test]
 fn errors_of_the_map() {
     let error = |renames: &[(&str, &str)], symbol| schema(renames, symbol).unwrap_err().to_string();
-    assert_eq!(error(&[("nope", "c")], None), "columns: message Order has no field nope");
-    assert_eq!(error(&[("levels[3]", "c")], None), "columns: message Order has no field levels[3]");
+    assert_eq!(error(&[("nope", "c")], None), "columns: message Order: no field nope");
+    assert_eq!(error(&[("nope.x", "c")], None), "columns: message Order: no field nope");
+    assert_eq!(error(&[("venue.nope", "c")], None), "columns: message Order: venue has no field nope");
     assert_eq!(error(&[("id", "")], None), "columns: id: an empty column");
+    assert_eq!(error(&[("venue.lot", "")], None), "columns: venue.lot: an empty column", "a path too");
+    assert_eq!(
+        error(&[("venue.lot", "id")], None),
+        "columns: two fields of message Order have the column id"
+    );
+    assert_eq!(
+        error(&[("venue.lot", "lot"), ("venue.name", "lot")], None),
+        "columns: two fields of message Order have the column lot"
+    );
     assert_eq!(
         error(&[("levels.1", "a"), ("levels[1]", "b")], None),
         "columns: the field levels.1 is named twice"

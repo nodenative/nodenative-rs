@@ -8,6 +8,9 @@
 //!   rows     rows::<T>(): each row into a record
 //!   schema   the records of rows::<T>() back into a table, by the columns of their type (`RecordSchema`), one per call
 //!   batch    the same, 1000 records per call
+//!   paths    records with a symbol and an array into a table, 1000 per call, by their columns (an ID and the name of
+//!            the symbol) and three paths: through the symbol (venue.lot), to an element (legs[1].qty), and to all
+//!            (legs[].qty, a JSON array). Rust only: C++ has no such case.
 //! C++ has more cases, which Rust doesn't have yet: add and query (DuckDB). The times are per row. The cases run in
 //! turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case. The bytes that the
 //! table holds are counted once (the allocator's size of each block, as C++ counts them), and printed per row.
@@ -25,8 +28,10 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
+use std::sync::Arc;
+
 use nodenative::table::{Cell, ColumnType, RecordSchema, SchemaRow, Table, parse_csv};
-use nodenative::{Record, SymbolStore};
+use nodenative::{Flex, MainSymbol, Record, SymbolIdOf, SymbolStore, SymbolTable};
 
 /// The bytes allocated and not freed yet, as the allocator counts them
 static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
@@ -112,6 +117,47 @@ struct BenchRow {
     _pad0: [u8; 7],
     #[timestamp]
     traded: i64,
+}
+
+/// A venue, which the records of the case `paths` name
+#[nodenative::symbol("bench.Venue", version = 1)]
+struct BenchVenue {
+    #[parent]
+    h: MainSymbol,
+    lot: i64,
+}
+
+#[nodenative::element]
+struct BenchLeg {
+    qty: i64,
+}
+
+/// A record of the case `paths`: its paths go through a symbol and an array
+#[nodenative::message("bench.Basket", version = 1, arrays(legs: BenchLeg))]
+struct BenchBasket {
+    id: u64,
+    venue: SymbolIdOf<BenchVenue>,
+}
+
+/// `rows` baskets of two legs, which name 4 venues in turn, and the table of the venues
+fn baskets(rows: usize) -> (Vec<Box<Flex<BenchBasket>>>, Arc<SymbolStore>) {
+    let venues = Arc::new(SymbolStore::new(BenchVenue::INFO, 4, &[]).unwrap());
+    let table = SymbolTable::<BenchVenue>::new(venues.clone()).unwrap();
+    let ids: Vec<_> = (0..4)
+        .map(|v| table.get_index(&BenchVenue { h: MainSymbol::new(&format!("V{v}")).unwrap(), lot: 100 * v }))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let baskets = (0..rows)
+        .map(|row| {
+            let mut basket = BenchBasket::boxed(2);
+            (basket.id, basket.venue) = (row as u64, SymbolIdOf::new(ids[row & 3]));
+            let mut legs = basket.array_mut(BenchBasket::LEGS);
+            legs.push(BenchLeg { qty: row as i64 }).unwrap();
+            legs.push(BenchLeg { qty: 2 * row as i64 }).unwrap();
+            basket
+        })
+        .collect();
+    (baskets, venues)
 }
 
 /// The CSV text of `rows` rows, the same bytes as `csvOf()` of the C++ benchmark
@@ -206,7 +252,7 @@ fn scan_columns(table: &Table) -> u64 {
     kept
 }
 
-const NAMES: [&str; 6] = ["csv", "scan", "columns", "rows", "schema", "batch"];
+const NAMES: [&str; 7] = ["csv", "scan", "columns", "rows", "schema", "batch", "paths"];
 
 fn main() {
     let env = |name: &str, default: usize| std::env::var(name).map_or(default, |v| v.parse().unwrap());
@@ -237,13 +283,24 @@ fn main() {
         None,
     )
     .unwrap();
+    let (baskets, venues) = baskets(if cases.contains(&6) { rows } else { 0 });
+    let paths = RecordSchema::new(
+        <Flex<BenchBasket>>::INFO,
+        &[("venue.lot", "lot"), ("legs[1].qty", "second"), ("legs[].qty", "qtys")],
+        &vec![venues],
+        "message bench.Basket",
+        None,
+    )
+    .unwrap();
+    let basket_rows: Vec<SchemaRow<'_>> =
+        baskets.iter().map(|basket| SchemaRow { symbol: None, record: basket.raw().bytes() }).collect();
     let mut results: Vec<Vec<f64>> = vec![Vec::new(); cases.len()];
     let mut sink = 0_u64;
     for round in 0..rounds {
         print!("round {}:", round + 1);
         for (c, &case) in cases.iter().enumerate() {
-            let mut table = if case == 0 { Table::default() } else { load(&csv) };
-            let records = if case >= 4 { table.rows::<BenchRow>().unwrap() } else { Vec::new() };
+            let mut table = if case == 0 || case == 6 { Table::default() } else { load(&csv) };
+            let records = if case == 4 || case == 5 { table.rows::<BenchRow>().unwrap() } else { Vec::new() };
             let batch: Vec<SchemaRow<'_>> = records
                 .iter()
                 .map(|record| SchemaRow { symbol: None, record: bytemuck::bytes_of(record) })
@@ -261,10 +318,17 @@ fn main() {
                     }
                     sink = sink.wrapping_add(written.len() as u64);
                 }
-                _ => {
+                5 => {
                     let mut written = schema.table("t");
                     for rows in black_box(&batch).chunks(1000) {
                         schema.append(&mut written, rows);
+                    }
+                    sink = sink.wrapping_add(written.len() as u64);
+                }
+                _ => {
+                    let mut written = paths.table("t");
+                    for rows in black_box(&basket_rows).chunks(1000) {
+                        paths.append(&mut written, rows);
                     }
                     sink = sink.wrapping_add(written.len() as u64);
                 }

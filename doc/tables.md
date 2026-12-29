@@ -225,6 +225,69 @@ assert_eq!(table.cell(1, 2), Cell::Int(100));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+### Paths
+
+A key of `columns` that is not a field is a path (`FieldPath`). It adds a column after those of the fields, in the order
+of the map:
+
+- a field of a struct, `inner.x`, or an element of a fixed array, `levels[2]`;
+- an element of an array of a vector record, `legs[1].qty`;
+- a field of the symbol that a `SymbolIdOf` names, `flow.max_qty`, through several, `option.underlying.lot_size`, and
+  in the arrays of the symbol, `flow.limits[1].qty`; the fields of its parents go without their names, `flow.name`;
+- all the elements of one array, `legs[].qty`: a JSON array in a `string` column, `[20,30]`.
+
+A path is null where its value isn't there: an index past the elements of the array, a `SymbolIdOf` without a symbol,
+a field of a level that the symbol hasn't filled yet. In a JSON array, such an element is `null`. A path that the
+records don't have fails: `columns: message trading.Basket: flow has no field nope`.
+
+A path reads the version of a symbol that is there when it gets to it: a version never changes, so `append()` can run
+on any thread while others fill the symbols. Records with 2 columns and 3 paths take about 280 ns a row
+([benchmarks](benchmarks.md#paths)).
+
+```rust
+use std::sync::Arc;
+
+use nodenative::table::{Cell, RecordSchema, SchemaRow};
+use nodenative::{Flex, MainSymbol, Record, SymbolIdOf, SymbolStore, SymbolTable, element, message, symbol};
+
+#[symbol("risk.Flow", version = 1)]
+struct FlowSym {
+    #[parent]
+    h: MainSymbol,
+    max_qty: i64,
+}
+
+#[element]
+struct Leg {
+    qty: i64,
+}
+
+#[message("trading.Basket", version = 1, arrays(legs: Leg))]
+struct BasketMsg {
+    flow: SymbolIdOf<FlowSym>,
+}
+
+let flows = Arc::new(SymbolStore::new(FlowSym::INFO, 16, &[])?);
+let f1 = SymbolTable::<FlowSym>::new(flows.clone())?.get_index(&FlowSym { h: MainSymbol::new("F1")?, max_qty: 500 })?;
+let mut basket = BasketMsg::boxed(4);
+basket.flow = SymbolIdOf::new(f1);
+basket.array_mut(BasketMsg::LEGS).push(Leg { qty: 20 }).unwrap();
+basket.array_mut(BasketMsg::LEGS).push(Leg { qty: 30 }).unwrap();
+
+let columns = [("flow.max_qty", "max_qty"), ("legs[].qty", "qtys")];
+let tables = vec![flows];
+let schema = RecordSchema::new(<Flex<BasketMsg>>::INFO, &columns, &tables, "message trading.Basket", None)?;
+let mut table = schema.table("baskets");
+schema.append(&mut table, &[SchemaRow { symbol: None, record: basket.raw().bytes() }]);
+assert_eq!(table.columns().iter().map(|c| c.name()).collect::<Vec<_>>(), ["flow", "max_qty", "qtys"]);
+assert_eq!((table.cell(0, 0), table.cell(0, 1)), (Cell::Text("F1"), Cell::Int(500)));
+assert_eq!(table.cell(0, 2), Cell::Text("[20,30]"));
+let nope = [("flow.nope", "c")];
+let error = RecordSchema::new(<Flex<BasketMsg>>::INFO, &nope, &tables, "message trading.Basket", None).unwrap_err();
+assert_eq!(error.to_string(), "columns: message trading.Basket: flow has no field nope");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Symbols from a table
 
 `table:` in a symbol table of the config adds a symbol for each row, with `RowReader`: `name` gives the name of a
@@ -294,7 +357,8 @@ table. A `ConfigError` keeps its own location: the reader found the wrong value.
 | `setInt()`... throw for another type | `set(row, column, Cell)` returns a `Result` | Also sets a cell to null. |
 | `TableBuilder::setInt(column, v)` | `builder.add_row()` gives a `RowBuilder` | A cell set before the first row doesn't compile. |
 | `RecordSchema(info, columns, tables, what, location, symbolColumn)` takes the map of the config, and throws a `ConfigError` with its place | `RecordSchema::new(info, &[(field, column)], &tables, what, symbol_column)` returns a `TableError` | The core has no config: the node that reads the map adds the place. |
-| Paths in `columns`: `riskFlow.maxQty`, `legs[].qty` (`FieldPath`) | Not yet: a field that the records don't have is an error | Next. |
+| `FieldPath` copies the symbols it reads into buffers of its own: `append()` from one thread at a time | It reads the version of a symbol, which never changes: any thread | A fill writes a new version of the symbol ([symbols](symbols.md#filling-the-levels)). |
+| In a path, the parent of a symbol is its field `h`: `flow.name` for `flow.h.name` | The parent is the first field of a derived symbol, whatever its name | As `RowReader`. |
 | The C++ types in the errors: `uint64_t`, `char[4]`, `NanoTimestamp` | The Rust types: `u64`, `[u8; 4]`, `#[timestamp] i64` | |
 | A `bool` field, and the columns that take it | No `bool` field: a record has a `u8` | |
 | `cells<T>(column)` gives a `ColumnCells<T>`, read with loads that need no alignment | `cells::<T>(column)?` gives a `&[T]`, or `TextCells` for `str` | A slice: its loops lose their bounds checks. A column that keeps the bytes of a kdb+ message can come with kdb+. |

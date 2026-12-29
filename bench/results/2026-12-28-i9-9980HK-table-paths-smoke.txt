@@ -1,0 +1,12 @@
+# ROUNDS=1 ROWS=20000 cargo bench -p nodenative-core --bench table, field-path (the case paths, new), 2026-12-28 18:13,
+# load 3.8 (17.5 over 5 minutes), while Miri ran the tests of the schema: a check that the case runs, not a measure
+table of 20000 rows, 8 columns: 2827280 bytes, 141.4 per row
+round 1: csv 2238.3 scan 25.4 columns 8.4 rows 176.4 schema 255.3 batch 116.1 paths 267.9
+case         median        min        max   (ns per row)
+csv          2238.3     2238.3     2238.3
+scan           25.4       25.4       25.4
+columns         8.4        8.4        8.4
+rows          176.4      176.4      176.4
+schema        255.3      255.3      255.3
+batch         116.1      116.1      116.1
+paths         267.9      267.9      267.9
