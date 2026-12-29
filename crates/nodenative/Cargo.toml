@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["runner", "net", "http", "duckdb"]
+default = ["runner", "net", "http", "duckdb", "kdb"]
 runner = ["nodenative-engine/runner"]
 net = ["dep:nodenative-net"]
 http = ["dep:nodenative-http"]
@@ -16,6 +16,8 @@ http = ["dep:nodenative-http"]
 gssapi = ["http", "nodenative-http/gssapi"]
 # SQL over the tables, in DuckDB: its library is downloaded as the crate builds
 duckdb = ["dep:nodenative-duckdb"]
+# kdb+: the IPC of q (doc/kdb.md)
+kdb = ["dep:nodenative-kdb"]
 
 [dependencies]
 nodenative-channel.workspace = true
@@ -25,6 +27,7 @@ nodenative-engine = { workspace = true, default-features = false }
 nodenative-net = { workspace = true, optional = true }
 nodenative-http = { workspace = true, optional = true }
 nodenative-duckdb = { workspace = true, optional = true }
+nodenative-kdb = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytemuck.workspace = true

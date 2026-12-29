@@ -10,6 +10,9 @@ pub use nodenative_engine::*;
 /// The HttpServer node, its plugins and URI templates (feature `http`)
 #[cfg(feature = "http")]
 pub use nodenative_http as http;
+/// kdb+: the IPC of q (feature `kdb`)
+#[cfg(feature = "kdb")]
+pub use nodenative_kdb as kdb;
 /// Nodes that send messages to other processes and receive them (feature `net`)
 #[cfg(feature = "net")]
 pub use nodenative_net as net;
@@ -49,6 +52,8 @@ mod doc {
     mod network {}
     #[doc = include_str!("../../../doc/http.md")]
     mod http {}
+    #[doc = include_str!("../../../doc/kdb.md")]
+    mod kdb {}
     #[doc = include_str!("../../../doc/latency.md")]
     mod latency {}
 }
