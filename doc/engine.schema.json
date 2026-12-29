@@ -23,6 +23,14 @@
         }
       }
     },
+    "shm": {
+      "description": "Shared memory for the instance (-i), so that other processes read it: see shm.md",
+      "type": ["boolean", "null", "object"],
+      "additionalProperties": false,
+      "properties": {
+        "dir": { "type": "string", "description": "The folder of the instances (default /dev/shm, or $TMPDIR)" }
+      }
+    },
     "tables": {
       "description": "Tables of reference data, read before the symbol tables: see tables.md",
       "type": "array",

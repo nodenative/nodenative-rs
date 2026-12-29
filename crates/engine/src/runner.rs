@@ -25,7 +25,7 @@ pub struct Args {
     /// The config: .yaml, .yml, .json or .jsonc (JSON with comments)
     #[arg(short, long, value_name = "FILE")]
     pub config: PathBuf,
-    /// The instance, ${arg:instance} in the config
+    /// The instance: ${arg:instance} in the config, and the name of its shared memory
     #[arg(short, long, value_name = "NAME")]
     pub instance: Option<String>,
     /// ${var:NAME} in the config, over its vars section
@@ -173,6 +173,9 @@ pub fn run_with(registry: Registry, args: &Args) -> Result<(), Box<dyn std::erro
     let config = load_config(args)?;
     set_up_log(&config)?;
     let mut engine = Engine::new(registry);
+    if let Some(instance) = &args.instance {
+        engine.set_instance(instance);
+    }
     engine.configure(&config).inspect_err(|e| error!("{e}"))?;
     engine.start()?;
     let mut result = Ok(());

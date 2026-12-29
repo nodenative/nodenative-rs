@@ -7,6 +7,7 @@ The engine reads its config at startup. A working example is
 # yaml-language-server: $schema=engine.schema.json
 vars:
   venue: ${env:VENUE:-XLON}
+shm: true                            # optional: the shared memory of the instance (-i), see shm.md
 logging:
   level: info                        # trace, debug, info, warning, error or off
   levels: { my_nodes::book: debug }  # by module path
@@ -126,7 +127,7 @@ myengine -c engine.yaml -i east-1 --var venue=XPAR --schema engine.schema.json -
 | Argument | |
 |---|---|
 | `-c`, `--config FILE` | the config |
-| `-i`, `--instance NAME` | `${arg:instance}` |
+| `-i`, `--instance NAME` | `${arg:instance}`, and the name of its [shared memory](shm.md) |
 | `--var NAME=VALUE` | `${var:NAME}`, over the `vars` section |
 | `--schema FILE` | a JSON Schema that the config must match |
 | `--check` | start the engine and stop it: tests a config |

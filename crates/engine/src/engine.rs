@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
+use nodenative_shm::SharedMemory;
 use polling::Events;
 
 use nodenative_config::{Kind, Value};
@@ -76,6 +77,10 @@ pub struct Engine {
     pub(crate) disruptors: Vec<DisruptorNode>,
     pub(crate) lvcs: Vec<LvcNode>,
     pub(crate) symbol_subscribers: Vec<SymbolSubscriberNode>,
+    /// Names the shared memory
+    instance: Option<String>,
+    /// Last: dropped after what may still have segments in it
+    shm: Option<SharedMemory>,
 }
 
 impl Engine {
@@ -97,6 +102,8 @@ impl Engine {
             disruptors: Vec::new(),
             lvcs: Vec::new(),
             symbol_subscribers: Vec::new(),
+            instance: None,
+            shm: None,
         }
     }
 
@@ -110,6 +117,37 @@ impl Engine {
 
     fn check_not_started(&self, what: impl FnOnce() -> String) -> Result<(), EngineError> {
         if self.state == State::Created { Ok(()) } else { Err(EngineError::Started(what())) }
+    }
+
+    // Shared memory
+
+    /// The name of the instance: `-i NAME` of [`run()`](crate::run). It names the shared memory.
+    pub fn set_instance(&mut self, instance: &str) {
+        self.instance = Some(instance.into());
+    }
+
+    pub fn instance(&self) -> Option<&str> {
+        self.instance.as_deref()
+    }
+
+    /// Takes the shared memory of the instance, in `dir` or [`SharedMemory::default_dir`]: the symbol tables, and the
+    /// containers of the nodes that ask for it, go there. Once, before the symbol tables. An error if a process runs
+    /// the instance. See `doc/shm.md`.
+    pub fn share_memory(&mut self, dir: Option<&Path>) -> Result<(), EngineError> {
+        self.check_not_started(|| "shared memory".into())?;
+        if self.shm.is_some() || !self.shared.symbols.read().is_empty() {
+            return Err(EngineError::SharedMemoryLate);
+        }
+        let instance = self.instance.as_deref().ok_or(EngineError::NoInstance)?;
+        let shm = SharedMemory::new(instance, dir)?;
+        info!("shared memory {}", shm.path().display());
+        self.shm = Some(shm);
+        Ok(())
+    }
+
+    /// Of [`share_memory`](Self::share_memory)
+    pub fn shared_memory(&self) -> Option<&SharedMemory> {
+        self.shm.as_ref()
     }
 
     // Threads

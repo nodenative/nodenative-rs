@@ -24,6 +24,7 @@ nodenative-channel.workspace = true
 nodenative-config.workspace = true
 nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
+nodenative-shm.workspace = true
 nodenative-net = { workspace = true, optional = true }
 nodenative-http = { workspace = true, optional = true }
 nodenative-duckdb = { workspace = true, optional = true }

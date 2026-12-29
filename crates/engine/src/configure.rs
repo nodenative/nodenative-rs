@@ -1,6 +1,7 @@
 //! The sections of the config. See `doc/config.md`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use nodenative_config::{ConfigError, Kind, Value};
 use nodenative_core::table::add_symbols;
@@ -26,6 +27,8 @@ struct Sections {
     _vars: Option<IgnoredAny>,
     #[serde(rename = "logging")]
     _logging: Option<IgnoredAny>,
+    #[serde(rename = "shm")]
+    _shm: Option<IgnoredAny>,
     #[serde(rename = "tables")]
     _tables: Option<IgnoredAny>,
     #[serde(rename = "symbols")]
@@ -38,6 +41,13 @@ struct Sections {
     _nodes: Option<IgnoredAny>,
     #[serde(rename = "latency")]
     _latency: Option<IgnoredAny>,
+}
+
+/// `shm: { dir: ... }`
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShmEntry {
+    dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +140,18 @@ fn section<'a>(config: &'a Value, key: &str) -> Result<&'a [Value], ConfigError>
 
 pub(crate) fn configure(engine: &mut Engine, config: &Value) -> Result<(), EngineError> {
     config.to::<Sections>()?;
+    if let Some(value) = config.get("shm") {
+        // true, or a map: { dir: /dev/shm }
+        let dir = match &value.kind {
+            Kind::Bool(false) => None,
+            Kind::Bool(true) => Some(None),
+            Kind::Map(_) => Some(value.to::<ShmEntry>()?.dir),
+            _ => return Err(value.error("shm: true, false or { dir: DIR }").into()),
+        };
+        if let Some(dir) = dir {
+            engine.share_memory(dir.as_deref()).map_err(|e| at(Some(value), e))?;
+        }
+    }
     for value in section(config, "tables")? {
         engine.load_table(value)?;
     }
