@@ -1,6 +1,6 @@
 [package]
 name = "nodenative-kdb"
-description = "kdb+ for nodenative: the IPC of q, its messages read in place, written and compressed as q does"
+description = "kdb+ for nodenative: the IPC of q, read in place, written and compressed as q does; the link to q"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,19 @@ publish.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+nodenative-engine.workspace = true
+polling.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Networking_WinSock"] }
+
+[dev-dependencies]
+nodenative-config.workspace = true
 
 [lints]
 workspace = true

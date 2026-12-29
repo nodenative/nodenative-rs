@@ -1,9 +1,9 @@
 # kdb+
 
 The crate `nodenative-kdb` (the feature `kdb` of `nodenative`, on by default) speaks to kdb+. Today it has the IPC of
-q: what q sends and receives on a connection, without a server. The link to a q process and the KdbPublisher and
-KdbSubscriber nodes, which publish to tick.q and subscribe to it, come next. It is a port of the C++ `KdbIpc`
-(`src/engine/KdbIpc.cpp`).
+q, what q sends and receives on a connection, and the link to a q process, which never blocks the thread of its node.
+The KdbPublisher and KdbSubscriber nodes, which publish to tick.q and subscribe to it, come next. It is a port of the
+C++ `KdbIpc` and `KdbLink` (`src/engine/KdbIpc.cpp`, `src/engine/KdbLink.cpp`).
 
 ## The IPC of q
 
@@ -99,6 +99,65 @@ above the maximum the caller gives.
 The tests read every example of qPython's tests (the bytes of q for 118 expressions), write them back byte for byte,
 and compress and expand q's compressed examples.
 
+## The link to q
+
+A `Link` is a connection to q on the thread of a node. Before the start, `connect_now()` connects and logs in, and
+`query_now()` sends a sync message and waits for its response: the checks of a node, such as the columns of a table.
+Both wait at most the time they are given.
+
+```rust,no_run
+use std::time::Duration;
+
+use nodenative::kdb::ipc::{MessageType, Writer};
+use nodenative::kdb::link::Link;
+
+let mut link = Link::new("127.0.0.1:5010".parse()?, "user:password", 64 << 20, true)?;
+link.connect_now(Duration::from_secs(5))?;
+let mut query = Vec::new();
+let mut writer = Writer::new(&mut query);
+writer.begin(MessageType::Sync);
+writer.chars("meta `trade")?;
+writer.end()?;
+drop(writer);
+let meta = link.query_now(&query, Duration::from_secs(5))?;
+println!("trade has {} columns", meta.count());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Then the link never blocks: `go_on()` gives its socket to the thread of the node, or `connect()` starts a connection
+without waiting. The node calls `step()` in a poller, and the socket wakes its thread when it sleeps.
+
+| Method | What it does |
+|---|---|
+| `connect(watcher, timeout)` | Starts connecting; `step()` goes on, and fails the link if it isn't `Ready` after `timeout`. `due()` gives that time to `poll_due`. |
+| `step()` | Advances the connection and the login, sends `output()`, reads what q sent. True if it did something. |
+| `output()` | The messages to send, whole: a `Writer` writes at its end, and `step()` sends them in their order |
+| `send_parts(parts, from, total)` | Once `output()` is sent: bytes of the caller's slices, as many as the socket takes now. While some wait, the socket wakes the thread when it has room: call it again then. |
+| `next_message()` | The next message that came whole, uncompressed, its header included |
+
+The login is "user:password", "user" or empty, then the capability 3 (messages up to 2 GiB, compressed, timestamps
+and GUIDs) and a NUL. q answers one byte, its own capability, or closes the connection at a wrong login. A link goes
+through `Closed`, `Connecting`, `LoggingIn` and `Ready`. When it fails, it is `Failed` and `error()` says why:
+
+| Failure | `error()` |
+|---|---|
+| q closed the connection at the login | `q closed the connection at the login: a wrong user or password?` |
+| q closed it once logged in | `q closed the connection` |
+| No connection, or no answer to the login, before the time of `connect()` | `no connection in time`, `no answer to the login in time` |
+| A message that isn't q's | Its `IpcError`, as `q IPC: a message in big endian` |
+| A message above `max_message`, uncompressed | `a message of 2097152 bytes, above the most taken (1048576)` |
+| An error of the system | Its text |
+
+A failed link has closed its socket: the thread no longer wakes for it. If q closed it, `next_message()` still gives
+the messages that came whole before the end.
+
+A link whose q sends little (answers, and the end of the connection) is made with `rare_reads`. Its steps read the
+socket only when the poller says that it is readable, and every millisecond on a thread that doesn't sleep. Without
+it, each step reads the socket: a call of the system.
+
+The tests run a q of their own on a thread: the login, queries, messages at once, in pieces, compressed or larger than
+a read, parts that fill the sockets, each failure, on a thread that sleeps and on one that spins.
+
 ## Speed
 
 Against C++ in [Benchmarks](benchmarks.md#kdb-ipc): writing a batch of trades, checking it and reading every value.
@@ -119,3 +178,11 @@ Against C++ in [Benchmarks](benchmarks.md#kdb-ipc): writing a batch of trades, c
 | `Object` keeps its fields of 1 and 4 bytes as they are | Packed into two words of 8 bytes | A copy of an object reads it by words: fields written by smaller stores stall those loads. |
 | The end of a symbol vector: the `'\0'` of 8 bytes counted by `std::popcount`, 12 instructions without `popcnt` | Summed by a multiply, 3 | Checking 4096 trades: 0.63 ns a row against 1.23. |
 | `uncompress()` also refuses a copy from `r >= s - 1` | A `debug_assert!` | The table of pairs holds only places before `s - 1`: it can't be. |
+| `Link` takes its `EngineThread` when it is made | `go_on()` and `connect()` take the `Watcher` of the node's thread | A node gets its watcher from its context. The link stays on that thread: it isn't `Send`. |
+| `connectNow()` and `queryNow()` throw `"kdb+ host:port: why"` | `LinkError { address, why }`, displayed the same | |
+| `queryNow()` on a link that isn't connected throws its last error, maybe empty | `not connected` | |
+| `fail()` keeps the socket until `close()` | `fail()` closes it | At the end of the stream the socket stays readable, and would wake a thread that sleeps again and again. |
+| Once the link failed, `nextMessage()` gives nothing | After q closed the connection, the messages that came whole before its end | C++ loses the messages that come in the same read as the end: nodenative/nodenative#121. |
+| Rare reads: `EngineThread::onReadable()` marks the socket readable | `Watched::ready()`, or every millisecond | The engine has no callback for a readable socket: its poller marks the socket when the thread slept. |
+| The step that ends the login returns what it sent and read after | True | The state changed: the node has work. |
+| `sendParts()` finds the part of `from` again, and copies 64 iovecs, for each call of the system | A window starts where the last one ended, and is the caller's slices when its first part starts whole | No walk from the first part, no copy. |

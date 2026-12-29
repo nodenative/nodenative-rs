@@ -10,7 +10,7 @@ pub use nodenative_engine::*;
 /// The HttpServer node, its plugins and URI templates (feature `http`)
 #[cfg(feature = "http")]
 pub use nodenative_http as http;
-/// kdb+: the IPC of q (feature `kdb`)
+/// kdb+: the IPC of q and the link to q (feature `kdb`)
 #[cfg(feature = "kdb")]
 pub use nodenative_kdb as kdb;
 /// Nodes that send messages to other processes and receive them (feature `net`)
