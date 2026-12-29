@@ -186,6 +186,11 @@ impl Registry {
         Ok(self)
     }
 
+    /// It has a [database](Self::set_table_database): a node or a plugin that runs SQL checks it in its config
+    pub fn has_table_database(&self) -> bool {
+        self.table_database.is_some()
+    }
+
     /// A version of a message type, the newest for `None`
     pub fn message(&self, name: &str, version: Option<u32>) -> Result<&'static RecordInfo, EngineError> {
         find(&self.messages, "message", name, version)

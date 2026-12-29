@@ -300,8 +300,8 @@ stock's level is filled too, its fields that the JSON doesn't name with 0.
 
 ## Table
 
-The plugin `Table` serves the engine's [tables](tables.md) of reference data: the rows of the queries of its config.
-A request names a query, and gives the values of its key; it never gives the query.
+The plugin `Table` serves the engine's [tables](tables.md): the rows of the queries of its config, of its tables of
+reference data or of SQL. A request names a query, and gives its parameters; it never gives the query.
 
 ```yaml
       plugins:
@@ -311,6 +311,7 @@ A request names a query, and gives the values of its key; it never gives the que
             venues: venues                                                # every row of the table venues
             byCountry: { table: venues, key: [country], columns: [code, lot] }
             one: { table: venues, key: [country, code], columns: name }
+            fees: { sql: "SELECT * FROM fees WHERE venue = $1 AND tier >= $2", params: [venue, tier] }
 ```
 
 | Key of a query | Default | |
@@ -318,17 +319,28 @@ A request names a query, and gives the values of its key; it never gives the que
 | `table` | required | The name of the table; a query that is only a name has every row and column |
 | `key` | none | The key columns, one or a list: the parameters of a request |
 | `columns` | all | The columns of the answer, one or a list |
+| `sql` | instead of `table` | A query of [DuckDB](duckdb.md) over the tables, and files relative to the folder of the config |
+| `params` | none | With `sql`, one or a list: the parameters of a request, the values of `$1`, `$2`... in this order |
 
 | Request | Answer |
 |---|---|
 | `GET /ref/venues` | `[{"code":"XNYS","name":"NYSE","country":"US","lot":100},{"code":"XLON","name":"LSE","country":"GB","lot":null}]` |
 | `GET /ref/byCountry?country=US` | the rows of the key, in the order of the table: `[{"code":"XNYS","lot":100}]`; `[]` for none |
 | `GET /ref/byCountry` | 400 `{"error":"the query byCountry needs the parameter country"}` |
+| `GET /ref/fees?venue=XNYS&tier=1` | the rows of the query: `[{"venue":"XNYS","tier":1,"fee":0.25}]` |
+| `GET /ref/fees?venue=XNYS&tier=0%20OR%201%3D1` | 400, the error of DuckDB: `0 OR 1=1` is a value that isn't a number |
 | `GET /ref/nope` | 404 `{"error":"no query nope here"}` |
 
 A row is an object with a key for each column, in the order of the table. Numbers and booleans are JSON numbers and
 booleans, texts, timestamps and durations strings (`"2025-12-20T10:00:00Z"`, `"1.5s"`), a null cell and a float that is
 not finite `null`. The answer of each key is made at the start, so a request costs a lookup and no copy.
+
+A query of SQL runs at each request, on a thread of tokio's blocking pool, one query at a time
+([`Queries`](duckdb.md#in-the-engine)): the threads of the server go on meanwhile. DuckDB binds the parameters in a
+prepared statement, and casts them to the types the query gives them: they are values, never SQL. A value that the
+query refuses, or a query with another number of parameters, gets 400 with the error of DuckDB. `sql` needs a registry
+with DuckDB (`nodenative::duckdb::add_to()`, or the feature `duckdb` of nodenative, on by default): without, it is an
+error of the config.
 
 ## Users and roles
 
@@ -807,7 +819,6 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | `tls::PeerCertificate` of the connection | `Request::peer_certificate()`, read once for the connection | The same fields |
 | The subject names each attribute that OpenSSL knows | 28 usual attributes by name, the others by OID and DER | A name that is not in the table needs no table of every OID |
 | SslAuth keeps the users of a certificate in a cache of each thread | It makes the user of each request | tokio moves the tasks between its threads, and the certificate is read once for the connection |
-| Table: `{sql, params}`, a query of DuckDB with the parameters of the request | Refused by the config | DuckDB is not in the Rust nodenative yet |
 | OAuth: each thread of the server reads the keys and remembers the tokens it checked | One reading at a time, one cache of the plugin, behind locks | tokio moves the tasks between its threads |
 | OAuth aborts its reading of the keys in `close(thread)` | The reading is a task of the server, which the stop drops; `start()` of the plugin starts it | The runtime of the server ends with the stop |
 | OAuth: Ed448 keys | Skipped, as the types it doesn't know | aws-lc-rs has no Ed448 |
@@ -821,3 +832,4 @@ A template without a format matches a path in 10 to 95 ns. One with a format is 
 | KerberosAuth keeps the users without roles in a cache of each thread | It makes the user of each request | tokio moves the tasks between its threads, and a `Principal` is a value |
 | `ServerConnection::keepPrincipal()` and `keptPrincipal()` | `Request::keep_principal()` and `kept_principal()` | The same: ignored on HTTP/2 and HTTP/3 |
 | KerberosAuth sets the server's token on the response of the connection | `Request::add_response_header()` puts it on the response of the next plugins | A plugin that lets the request go on doesn't have the response |
+| Table: a query of SQL on the thread pool (`worker`) | On tokio's blocking pool (`spawn_blocking`) | The threads of the server are tokio's; one query at a time in both |

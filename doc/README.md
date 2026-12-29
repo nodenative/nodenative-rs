@@ -127,7 +127,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugins MsgPublisher, Lvc and Symbols of the HTTP server: JSON to messages, the LVC and the symbol tables as JSON | done |
 | The plugin MsgSubscriber of the HTTP server: messages to browsers, streamed, by WebSocket or long polling | done |
 | The plugins BasicAuth, TokenAuth and SslAuth of the HTTP server: users and tokens of tables, PBKDF2 passwords, `nn-auth`, client certificates | done |
-| The plugin Table of the HTTP server: the rows of the queries of the config | done, without `sql`: it needs DuckDB |
+| The plugin Table of the HTTP server: the rows of the queries of the config, of tables and of SQL | done |
 | The plugin OAuth of the HTTP server: JWTs of an issuer, its keys of a URL or a file | done, without Ed448 keys |
 | The plugin KerberosAuth of the HTTP server: SPNEGO with the GSSAPI of MIT Kerberos, the feature `gssapi` | done |
 | Tables of reference data: csv, json, rows, parquet, sql, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
