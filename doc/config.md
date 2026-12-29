@@ -4,6 +4,7 @@ The engine reads its config at startup. A working example is
 [crates/nodenative/examples/engine](../crates/nodenative/examples/engine), in YAML and in JSON with comments.
 
 ```yaml
+# yaml-language-server: $schema=engine.schema.json
 vars:
   venue: ${env:VENUE:-XLON}
 logging:
@@ -68,6 +69,38 @@ assert_eq!(params.interval, Duration::from_millis(100));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## JSON Schema
+
+[engine.schema.json](engine.schema.json) describes the sections of the engine. The params of the nodes are their own:
+an application can add them to a copy. `--schema FILE` checks the config against a schema, itself YAML or JSON, after
+the interpolation and before the engine starts:
+
+```text
+engine.yaml:3:1: doesn't match the schema at /node: Additional properties are not allowed ('node' was unexpected)
+```
+
+- The error is the first in the config, at the value that doesn't match, or at the key that the schema doesn't allow.
+- The `$schema` of the schema gives the draft: 4, 6, 7, 2019-09 or 2020-12, the last without it.
+- A `$ref` names a place in the schema (`#/definitions/level`), not another file nor a URL.
+- JSON has no `.inf` nor `.nan`: the largest finite numbers stand for the infinities, and 0 for NaN.
+- Editors complete the config with the schema: the comment on the first line is for the VS Code YAML extension, and a
+  JSON config can have a `"$schema"` key. The [example](../crates/nodenative/examples/engine) has both.
+- The engine checks what it reads without a schema too: the schema finds the errors before the start, and in editors.
+  The engine is stricter in places (a message name that no node publishes), the schema in one: a symbol `capacity` of
+  0 is an error of the schema, not of the engine.
+- `validate(config, schema)` of `nodenative::config` is the check alone. It needs the feature `schema` of
+  `nodenative-config`, which `runner` turns on.
+
+```rust
+use nodenative::config::{parse_yaml, validate};
+
+let schema = parse_yaml("properties: { depth: { type: integer, maximum: 100 } }", "schema.yaml")?;
+let error = validate(&parse_yaml("depth: 1000", "params.yaml")?, &schema).unwrap_err();
+let why = "doesn't match the schema at /depth: 1000 is greater than the maximum of 100";
+assert_eq!(error.to_string(), format!("params.yaml:1:8: {why}"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Interpolation
 
 | Value | Replaced by |
@@ -87,7 +120,7 @@ assert_eq!(params.interval, Duration::from_millis(100));
 An application registers its types and calls `nodenative::run()`:
 
 ```text
-myengine -c engine.yaml -i east-1 --var venue=XPAR --check
+myengine -c engine.yaml -i east-1 --var venue=XPAR --schema engine.schema.json --check
 ```
 
 | Argument | |
@@ -95,9 +128,18 @@ myengine -c engine.yaml -i east-1 --var venue=XPAR --check
 | `-c`, `--config FILE` | the config |
 | `-i`, `--instance NAME` | `${arg:instance}` |
 | `--var NAME=VALUE` | `${var:NAME}`, over the `vars` section |
+| `--schema FILE` | a JSON Schema that the config must match |
 | `--check` | start the engine and stop it: tests a config |
 
 It runs the nodes of the engine's own thread until SIGINT or SIGTERM, and stops; a second signal ends it at once. It
 returns 0, 1 after an error, or 2 for a wrong command line. An application with its
 own `main()` calls `run_with(registry, &args)`, or uses `load_config()` and `Engine` itself, with `engine.run(stop)` or `engine.poll()` in its loop. Without the feature
 `runner` of the crate, clap, signal-hook and tracing-subscriber are not built.
+
+## Different from the C++ version
+
+| C++ | Rust | Why |
+|---|---|---|
+| rapidjson's validator, drafts 4 to 7 | [jsonschema](https://docs.rs/jsonschema), drafts 4 to 2020-12 | The validator of Rust. Its texts differ: `Additional properties are not allowed ('tread' was unexpected)` |
+| The first error that the validator finds | The first error in the config | jsonschema goes through the keys of a map sorted |
+| The schema has `shm`, `io` of a thread, `file` and `pattern` of `logging`, `parquet` and `sql` of a table | It has what the Rust engine reads: `wait` of a thread, `columns` of a table | Shared memory and DuckDB are planned. The log is tracing, its format is the application's |

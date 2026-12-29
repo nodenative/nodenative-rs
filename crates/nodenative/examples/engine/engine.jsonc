@@ -1,5 +1,6 @@
 {
   // The same as engine.yaml
+  "$schema": "../../../../doc/engine.schema.json",
   "vars": { "venue": "${env:VENUE:-XLON}" },
   "logging": { "level": "info" },
   "symbols": [{ "type": "main", "capacity": 100 }],

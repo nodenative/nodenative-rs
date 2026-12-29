@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clap::Parser;
-use nodenative_config::{ConfigError, Interpolation, Kind, Value, load};
+use nodenative_config::{ConfigError, Interpolation, Kind, Value, load, validate};
 use serde::Deserialize;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
@@ -31,6 +31,9 @@ pub struct Args {
     /// ${var:NAME} in the config, over its vars section
     #[arg(long = "var", value_name = "NAME=VALUE", value_parser = variable)]
     pub vars: Vec<(String, String)>,
+    /// A JSON Schema that the config must match: .yaml, .yml, .json or .jsonc
+    #[arg(long, value_name = "FILE")]
+    pub schema: Option<PathBuf>,
     /// Start the engine and stop it, to test a config
     #[arg(long)]
     pub check: bool,
@@ -55,7 +58,8 @@ fn variable_text(value: &Value) -> Result<String, ConfigError> {
 }
 
 /// Reads the config of the command line, and replaces `${env:...}`, `${arg:instance}`, `${arg:config}` and
-/// `${var:...}`: the `vars` section of the config, which can use `env` and `arg`, and `--var`, which wins
+/// `${var:...}`: the `vars` section of the config, which can use `env` and `arg`, and `--var`, which wins. Then checks
+/// it against the schema of `--schema`, if any.
 pub fn load_config(args: &Args) -> Result<Value, ConfigError> {
     let raw = load(&args.config)?;
     let mut arg = BTreeMap::from([("config".to_string(), args.config.display().to_string())]);
@@ -74,7 +78,11 @@ pub fn load_config(args: &Args) -> Result<Value, ConfigError> {
         }
     }
     vars.extend(args.vars.iter().cloned());
-    interpolation.values("var", vars).apply(&raw)
+    let config = interpolation.values("var", vars).apply(&raw)?;
+    if let Some(schema) = &args.schema {
+        validate(&config, &load(schema)?)?;
+    }
+    Ok(config)
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]

@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = ["runner"]
 # run(): the command line, the log and the signals of an application
-runner = ["dep:clap", "dep:signal-hook", "dep:tracing-subscriber"]
+runner = ["dep:clap", "dep:signal-hook", "dep:tracing-subscriber", "nodenative-config/schema"]
 
 [dependencies]
 bytemuck.workspace = true
