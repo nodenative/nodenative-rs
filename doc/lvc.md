@@ -227,3 +227,7 @@ lvc prices (symbols main, 1000 cells, 2 copies): Quotes published by feed, read 
 | `LvcLocal::get(cell)` beyond the table: undefined | It panics | Safe code can't make undefined behaviour |
 
 Not there yet: `shm: true` (cells in shared memory, for other processes) and `from` (the LVC of another instance).
+`from` maps the IDs of the other instance to local ones, and remembers a symbol it didn't find until the local table
+has more symbols. Its port needs the count of the symbols in the index, as C++ `SymbolStore::indexed()` (its PR 100):
+`len()` counts a new symbol a moment before `find()` finds it, and a miss counted that way stays until the next
+symbol comes.
