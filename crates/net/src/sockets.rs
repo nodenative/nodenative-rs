@@ -201,7 +201,9 @@ pub(crate) fn tcp_connect(address: SocketAddr, receive_buffer: Option<usize>) ->
     }
 }
 
-/// Whether the connection that [`tcp_connect`] started is made; its error once it failed
+/// Whether the connection that [`tcp_connect`] started is made; its error once it failed. A connect that fails
+/// between the two calls: macOS says `EINVAL` for the peer, and `SO_ERROR` why.
+#[cfg(not(windows))]
 pub(crate) fn connected(socket: &Socket) -> io::Result<bool> {
     if let Some(e) = socket.take_error()? {
         return Err(e);
@@ -209,7 +211,31 @@ pub(crate) fn connected(socket: &Socket) -> io::Result<bool> {
     match socket.peer_addr() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotConnected => Ok(false),
-        Err(e) => Err(e),
+        Err(e) => Err(socket.take_error()?.unwrap_or(e)),
+    }
+}
+
+/// Whether the connection that [`tcp_connect`] started is made; its error once it failed. Windows took a connect that
+/// went on for one made, and the first read or write then failed with `WSAENOTCONN`: the socket is polled first,
+/// without waiting, as socket2's `connect_timeout()` does. Writable: made. An error or a hang-up: failed, and
+/// `SO_ERROR` says why.
+#[cfg(windows)]
+pub(crate) fn connected(socket: &Socket) -> io::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLERR, POLLHUP, POLLWRNORM, SOCKET_ERROR, WSAPOLLFD, WSAPoll,
+    };
+
+    let mut poll = WSAPOLLFD { fd: socket.as_raw_socket() as usize, events: POLLWRNORM, revents: 0 };
+    // SAFETY: one WSAPOLLFD, which outlives the call; `socket` stays open through it; a timeout of 0: no wait
+    match unsafe { WSAPoll(&mut poll, 1, 0) } {
+        SOCKET_ERROR => Err(io::Error::last_os_error()), // WSAGetLastError is GetLastError
+        0 => Ok(false),
+        _ if poll.revents & (POLLERR | POLLHUP) != 0 => Err(socket
+            .take_error()?
+            .unwrap_or_else(|| io::Error::other("the connection failed, without a reason"))),
+        _ => Ok(true),
     }
 }
 
@@ -301,5 +327,29 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (_socket, size) = tcp_connect(listener.local_addr().unwrap(), Some(ASKED)).unwrap();
         assert!(about(size, ASKED), "{size} bytes");
+    }
+
+    /// A refused connect fails with why, also when the refusal comes between the two checks of `connected()`, where
+    /// macOS says `EINVAL`. Many connects, each checked again and again, as a thread steps its subscriber while awake.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_connect_says_why() {
+        let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed at once
+        for _ in 0..200 {
+            let why = match tcp_connect(address, None) {
+                Ok((socket, _)) => {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        match connected(&socket) {
+                            Ok(false) => assert!(Instant::now() < deadline, "no answer to the connect"),
+                            Ok(true) => panic!("connected to {address}"),
+                            Err(e) => break e,
+                        }
+                    }
+                }
+                Err(e) => e, // at once
+            };
+            assert_eq!(why.kind(), ErrorKind::ConnectionRefused, "{why}");
+        }
     }
 }
