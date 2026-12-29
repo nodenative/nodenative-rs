@@ -286,6 +286,8 @@ fn query_now_waits_for_the_response() {
 
 static ADDRESS: Mutex<Option<SocketAddr>> = Mutex::new(None);
 static RARE_READS: AtomicBool = AtomicBool::new(false);
+/// The node never says that it did something: the thread sleeps after each poll
+static QUIET: AtomicBool = AtomicBool::new(false);
 /// What the node saw: the states of its link (not LoggingIn, which may be too short to see), the texts of the
 /// messages (their size from 20 chars), and "parts sent"
 static GOT: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -351,7 +353,7 @@ impl LinkNode {
             did = true;
         }
         self.saw(&link);
-        did
+        did && !QUIET.load(Ordering::Relaxed)
     }
 
     /// Notes a new state of the link
@@ -388,6 +390,7 @@ fn start(address: SocketAddr, rare_reads: bool, wait: &str) -> Engine {
     GOT.lock().unwrap_or_else(PoisonError::into_inner).clear();
     *ADDRESS.lock().unwrap() = Some(address);
     RARE_READS.store(rare_reads, Ordering::Relaxed);
+    QUIET.store(false, Ordering::Relaxed);
     let mut registry = Registry::new();
     registry.add_node::<LinkNode>("Link").unwrap();
     let mut engine = Engine::new(registry);
@@ -459,7 +462,7 @@ fn receive_parts(stream: &mut TcpStream, parts: &[Vec<u8>]) {
     }
 }
 
-fn sends_and_receives(wait: &str, rare_reads: bool) {
+fn sends_and_receives(wait: &str, rare_reads: bool, quiet: bool) {
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     let async_chars = |text: &str| chars(MessageType::Async, text);
     let (first, second) = (parts(1), parts(7));
@@ -491,6 +494,7 @@ fn sends_and_receives(wait: &str, rare_reads: bool) {
         stream.write_all(&async_chars("last")).unwrap();
     });
     let mut engine = start(address, rare_reads, wait);
+    QUIET.store(quiet, Ordering::Relaxed);
     let messages = [async_chars("one"), async_chars("two")];
     on_node(&mut engine, move |node| node.connect(LONG, &messages, Some(first)));
     expect(&["Connecting", "Ready", "parts sent", "parts ok"]);
@@ -514,23 +518,30 @@ fn sends_and_receives(wait: &str, rare_reads: bool) {
 
 #[test]
 fn sends_and_receives_on_a_thread_that_sleeps() {
-    sends_and_receives("sleep", false);
+    sends_and_receives("sleep", false, false);
 }
 
 #[test]
 fn sends_and_receives_on_a_thread_that_spins() {
-    sends_and_receives("spin", false);
+    sends_and_receives("spin", false, false);
 }
 
 /// q sends little: its socket wakes a thread that sleeps, and a thread that spins reads it every millisecond
 #[test]
 fn rare_reads_on_a_thread_that_sleeps() {
-    sends_and_receives("sleep", true);
+    sends_and_receives("sleep", true, false);
 }
 
 #[test]
 fn rare_reads_on_a_thread_that_spins() {
-    sends_and_receives("spin", true);
+    sends_and_receives("spin", true, false);
+}
+
+/// What the link waits for wakes the thread: the socket for reads, and for writes while its output or parts wait. A
+/// node needn't say that it did something, nor step its link after `send_parts`.
+#[test]
+fn a_node_that_never_says_it_did_something() {
+    sends_and_receives("sleep", true, true);
 }
 
 /// After the checks of `connect_now`, the link goes on without blocking
