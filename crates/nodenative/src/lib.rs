@@ -16,6 +16,8 @@ pub use nodenative_kdb as kdb;
 /// Nodes that send messages to other processes and receive them (feature `net`)
 #[cfg(feature = "net")]
 pub use nodenative_net as net;
+/// The shared memory of an instance: its folder, its lock and its segments
+pub use nodenative_shm as shm;
 
 /// For the code the macros generate
 #[doc(hidden)]
@@ -58,4 +60,6 @@ mod doc {
     mod latency {}
     #[doc = include_str!("../../../doc/postgres.md")]
     mod postgres {}
+    #[doc = include_str!("../../../doc/shm.md")]
+    mod shm {}
 }

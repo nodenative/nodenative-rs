@@ -86,4 +86,10 @@ pub enum EngineError {
     AlreadyStarted,
     #[error("a stopped engine can't start again")]
     Stopped,
+    #[error(transparent)]
+    SharedMemory(#[from] nodenative_shm::ShmError),
+    #[error("shared memory needs the name of the instance (-i NAME)")]
+    NoInstance,
+    #[error("shared memory: once, before the symbol tables")]
+    SharedMemoryLate,
 }

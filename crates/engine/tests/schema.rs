@@ -112,6 +112,7 @@ vars: { venue: XLON, depth: 5, on: true, ratio: 1.5 }
 logging:
   level: info
   levels: { nodenative_engine::thread: warn, nodenative_engine: warning, other: off }
+shm: { dir: "${var:shm}" }
 tables:
   - { name: venues, rows: [{ name: XLON, size: 100 }], columns: { lot: size }, types: { lot: int } }
   - { name: csv, csv: ref.csv, delimiter: ";", types: { a: float } }
@@ -143,7 +144,10 @@ nodes:
 fn every_key_of_the_schema() {
     let files = [("engine.yaml", EVERY_KEY), ("ref.csv", "a;b\n1.5;x\n"), ("ref.json", "[{\"a\": 1}]")];
     let dir = folder("every_key", &files);
-    run_with(registry(), &args(dir.join("engine.yaml"), Some(schema()))).unwrap();
+    let mut args = args(dir.join("engine.yaml"), Some(schema()));
+    // A folder of the test's own for the shared memory
+    args.vars.push(("shm".into(), dir.display().to_string()));
+    run_with(registry(), &args).unwrap();
     let mut keys = Vec::new();
     properties(&load(schema()).unwrap(), &mut keys);
     let missing: Vec<_> = keys.iter().filter(|key| !EVERY_KEY.contains(&format!("{key}:"))).collect();
@@ -173,7 +177,9 @@ const STRICTER: [&str; 1] = ["symbols: [{ type: schema.Venue, capacity: 0 }]"];
 fn what_the_schema_refuses_the_engine_refuses() {
     let mut wrong = Vec::new();
     for (config, path) in [
-        ("shm: true", "/shm"),
+        ("shm: 5", "/shm"),
+        ("shm: { dirr: a }", "/shm/dirr"),
+        ("shm: { dir: 5 }", "/shm/dir"),
         ("nodes: [{ type: BookNode, tread: books }]", "/nodes/0/tread"),
         ("nodes: [{ name: book }]", "/nodes/0"),
         ("nodes: [{ type: BookNode, enabled: 1 }]", "/nodes/0/enabled"),

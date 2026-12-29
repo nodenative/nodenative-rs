@@ -29,6 +29,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [PostgreSQL](postgres.md) | The crate `nodenative-postgres`: the messages of logical replication, and the link of libpq (feature `libpq`) that never blocks its thread |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the command line |
+| [Shared memory](shm.md) | The folder of an instance, its lock and its segments, which tools and other processes read |
 | [Benchmarks](benchmarks.md) | The numbers of each hot path in one place, most against C++, with links to the raw results |
 
 ## Crates
@@ -36,8 +37,8 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 ```text
 nodenative ──> nodenative-net ───> nodenative-engine ──> nodenative-core ──> nodenative-macros
           ├──> nodenative-http ──┤       ├────────────> nodenative-config
-          ├──> nodenative-kdb ───┤       └────────────> nodenative-channel
-          └──> nodenative-duckdb ┘
+          ├──> nodenative-kdb ───┤       ├────────────> nodenative-channel
+          └──> nodenative-duckdb ┘       └────────────> nodenative-shm ──> nodenative-core
                 └──> libduckdb-sys (the C API of DuckDB, and its library)
 ```
 
@@ -56,6 +57,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | JSON with comments | [jsonc-parser](https://docs.rs/jsonc-parser), of dprint and Deno |
 | Params as Rust types | [serde](https://serde.rs) |
 | JSON Schema of the config, drafts 4 to 2020-12 | [jsonschema](https://docs.rs/jsonschema), without its fetching of remote schemas |
+| Files mapped in memory, for the shared memory | [memmap2](https://docs.rs/memmap2) |
 | Sockets that don't block, connected in the background | [socket2](https://docs.rs/socket2) |
 | The sockets that wake a thread that sleeps; the waits of a link to q before the start | [polling](https://docs.rs/polling) |
 | TLS, the authorities of the system | [rustls](https://docs.rs/rustls) with aws-lc-rs, [rustls-native-certs](https://docs.rs/rustls-native-certs) |
@@ -114,6 +116,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Nodes: context, phases, roles, `on_message_name` | done |
 | Config: YAML, JSON with comments, interpolation, durations | done |
 | JSON Schema of the config: `--schema FILE`, `doc/engine.schema.json`, `validate()` | done |
+| Shared memory: the folder of an instance, its lock, segments with the header of the C++ version | done; symbol tables, LVC and Disruptor nodes, the tool next |
 | Latencies of the nodes, the LatencyMonitor, `LatencyMsg` | done |
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |
@@ -149,7 +152,6 @@ records and of the descriptors of their arrays, and the rules for versions.
 | kdb+: the IPC of q, in `nodenative-kdb`: messages read in place with every check, written, compressed as q does | done |
 | kdb+: the link to q, in `nodenative-kdb`: the login, ordered sends, the messages of q framed and expanded | done |
 | kdb+: the KdbPublisher and KdbSubscriber nodes | next |
-| Shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).
 

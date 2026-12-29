@@ -1,0 +1,25 @@
+[package]
+name = "nodenative-shm"
+description = "Shared memory of an engine instance: its folder and lock, and segments that other processes read"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-utils.workspace = true
+# Maps the files of the segments, on Unix and Windows
+memmap2 = "0.9"
+nodenative-core.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+[dev-dependencies]
+# The macros of the records of the tests, whose paths start with ::nodenative
+nodenative = { path = "../nodenative" }
+
+[lints]
+workspace = true

@@ -20,6 +20,7 @@ inventory.workspace = true
 nodenative-channel.workspace = true
 nodenative-config.workspace = true
 nodenative-core.workspace = true
+nodenative-shm.workspace = true
 parking_lot.workspace = true
 polling.workspace = true
 regex-lite.workspace = true
