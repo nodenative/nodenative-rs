@@ -88,7 +88,7 @@ fn a_segment_and_its_header() {
     assert_eq!(unsafe { reader.payload().read() }, 42);
     assert!(reader.at_path());
     segment.header().counters[0].store(3, Ordering::Release);
-    assert_eq!(reader.header().counters[0].load(Ordering::Acquire), 3);
+    assert_eq!((reader.header().counter(0), reader.header().counter(7)), (3, 0));
     // The engine's segment goes: stopped, and its file removed
     drop(segment);
     assert_eq!(reader.header().state(), Some(ShmState::Stopped));

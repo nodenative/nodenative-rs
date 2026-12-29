@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use nodenative_core::{MAX_ARRAYS, RecordInfo};
 
@@ -84,6 +84,7 @@ pub struct ShmHeader {
     /// Of the symbols of an LVC's cells
     pub symbol_type: u64,
     pub params: [u64; 8],
+    /// The engine stores them (release), a reader reads them with [`counter()`](Self::counter)
     pub counters: [AtomicU64; 8],
     pub instance: [u8; 64],
     pub node: [u8; 64],
@@ -123,12 +124,24 @@ impl ShmHeader {
     /// Acquire: once [`Running`](ShmState::Running), the fields that the engine wrote before are there. `None` for a
     /// state that this program doesn't know.
     pub fn state(&self) -> Option<ShmState> {
-        match self.state.load(Ordering::Acquire) {
+        // A relaxed load, then the fence: a reader maps the file read only, where std promises relaxed loads only
+        // to work
+        let state = self.state.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        match state {
             0 => Some(ShmState::Starting),
             1 => Some(ShmState::Running),
             2 => Some(ShmState::Stopped),
             _ => None,
         }
+    }
+
+    /// One of the [`counters`](Self::counters), with acquire: what the engine wrote before is there. As
+    /// [`state()`](Self::state), a relaxed load and a fence, which a read-only map takes. Panics past the 8 counters.
+    pub fn counter(&self, index: usize) -> u64 {
+        let value = self.counters[index].load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        value
     }
 
     pub fn instance(&self) -> Cow<'_, str> {
