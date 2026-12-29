@@ -1,6 +1,6 @@
 [package]
 name = "nodenative-duckdb"
-description = "SQL over the tables of nodenative, in DuckDB: tables in, query results out as tables"
+description = "SQL over the tables of nodenative in DuckDB, and the DuckDbPublisher node: messages into its tables"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,19 +8,24 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 # The C API of DuckDB 2.0.1, as C++ nodenative. Its build script downloads the prebuilt library of DuckDB's release
 # (DUCKDB_LIB_DIR: one of the system instead), and puts it where `cargo run` and `cargo test` find it.
 libduckdb-sys = "=1.20001.0"
+nodenative-config.workspace = true
 nodenative-core.workspace = true
 nodenative-engine = { workspace = true, default-features = false }
+serde.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
 
-[dev-dependencies]
-nodenative-config.workspace = true
-
 [[bench]]
 name = "table"
+harness = false
+
+[[bench]]
+name = "publisher"
 harness = false

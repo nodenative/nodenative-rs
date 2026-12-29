@@ -1,0 +1,64 @@
+program	turn	case	ns_per_row	ns_per_batch
+rust	1	batch 1	709106.0	709106
+rust	1	batch 16	44500.4	712007
+rust	1	batch 256	3197.7	818609
+rust	1	batch 4096	533.7	2185930
+rust	1	latest 16	186274.3	2980389
+rust	1	latest 256	13280.3	3399747
+rust	1	latest 4096	1246.7	5106531
+rust	1	latency p50	735775	
+rust	1	latency p99	1958965	
+cpp	1	batch 1	718704.0	718704
+cpp	1	batch 16	45102.0	721632
+cpp	1	batch 256	3198.5	818818
+cpp	1	batch 4096	584.4	2393542
+cpp	1	latest 16	192994.9	3087919
+cpp	1	latest 256	15195.6	3890079
+cpp	1	latest 4096	1746.8	7155050
+cpp	1	latency p50	1256432	
+cpp	1	latency p99	2846226	
+cpp	1	copy parquet	405.0	41476189
+cpp	1	copy csv	662.9	67882222
+cpp	1	copy json	883.4	90463240
+cpp	2	batch 1	725539.0	725539
+cpp	2	batch 16	45758.6	732138
+cpp	2	batch 256	3191.4	816986
+cpp	2	batch 4096	525.5	2152340
+cpp	2	latest 16	200389.1	3206225
+cpp	2	latest 256	13958.6	3573389
+cpp	2	latest 4096	1727.4	7075529
+cpp	2	latency p50	1124225	
+cpp	2	latency p99	2617396	
+cpp	2	copy parquet	412.2	42210951
+cpp	2	copy csv	697.4	71410404
+cpp	2	copy json	842.2	86237434
+rust	2	batch 1	740256.0	740256
+rust	2	batch 16	45234.6	723753
+rust	2	batch 256	3187.6	816020
+rust	2	batch 4096	549.4	2250255
+rust	2	latest 16	183413.1	2934609
+rust	2	latest 256	13843.3	3543891
+rust	2	latest 4096	1363.5	5584826
+rust	2	latency p50	756878	
+rust	2	latency p99	1794605	
+rust	3	batch 1	718813.0	718813
+rust	3	batch 16	44306.6	708906
+rust	3	batch 256	3119.0	798473
+rust	3	batch 4096	505.2	2069158
+rust	3	latest 16	188002.3	3008037
+rust	3	latest 256	14618.3	3742297
+rust	3	latest 4096	1400.4	5736226
+rust	3	latency p50	722352	
+rust	3	latency p99	1655776	
+cpp	3	batch 1	715618.0	715618
+cpp	3	batch 16	45288.1	724609
+cpp	3	batch 256	3323.7	850875
+cpp	3	batch 4096	582.5	2385931
+cpp	3	latest 16	191425.9	3062814
+cpp	3	latest 256	15440.8	3952853
+cpp	3	latest 4096	1525.9	6249918
+cpp	3	latency p50	1131153	
+cpp	3	latency p99	2279650	
+cpp	3	copy parquet	494.9	50679131
+cpp	3	copy csv	704.8	72167058
+cpp	3	copy json	797.7	81688808

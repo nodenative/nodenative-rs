@@ -109,6 +109,26 @@ fn columns_and_rows_added_later() {
     assert_eq!(table.name(), "u");
 }
 
+#[test]
+fn rows_cleared() {
+    let mut table = every_type();
+    let filled = table.clone();
+    table.clear_rows();
+    assert_eq!((table.len(), types(&table)), (0, types(&filled)), "the columns stay");
+    for column in 0..table.columns().len() {
+        assert_eq!(table.validity(column), [0u64; 0], "{column}");
+    }
+    assert_eq!(table.cells::<str>(4).unwrap().len(), 0);
+    // Filled again, it is the table it was
+    assert_eq!(table.add_row(), 0);
+    table.add_row();
+    for (column, cell) in (0..filled.columns().len()).map(|column| (column, filled.cell(0, column))) {
+        table.set(0, column, cell).unwrap();
+    }
+    assert_eq!(table, filled);
+    assert_eq!(table.null_count(4), 1);
+}
+
 /// The cells of a column in the type it keeps, and their bits: `Table_test.cpp` `Columns`
 #[test]
 fn columns_kept_by_type() {

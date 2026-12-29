@@ -167,6 +167,15 @@ impl Table {
         if data.nulls == 0 { &[] } else { &data.valid }
     }
 
+    /// Removes the rows, and keeps the columns and the room of their cells: for a table filled again and again, such as
+    /// the batches of a node that writes into a database
+    pub fn clear_rows(&mut self) {
+        for data in &mut self.data {
+            data.clear_rows();
+        }
+        self.rows = 0;
+    }
+
     /// Adds `count` rows of null cells: the index of the first
     pub fn add_rows(&mut self, count: usize) -> usize {
         for data in &mut self.data {
@@ -344,6 +353,20 @@ impl Values {
         }
     }
 
+    /// No cell, and the room of those there were
+    fn clear_all(&mut self) {
+        match self {
+            Self::Bool(cells) => cells.clear(),
+            Self::Int(cells) | Self::Timestamp(cells) | Self::Duration(cells) => cells.clear(),
+            Self::UInt(cells) => cells.clear(),
+            Self::Float(cells) => cells.clear(),
+            Self::Text(texts) => {
+                texts.bytes.clear();
+                texts.spans.clear();
+            }
+        }
+    }
+
     /// Adds `count` null cells
     fn grow(&mut self, count: usize) {
         match self {
@@ -452,6 +475,12 @@ impl Data {
         }
     }
 
+    fn clear_rows(&mut self) {
+        self.values.clear_all();
+        self.valid.clear();
+        self.nulls = 0;
+    }
+
     fn add_rows(&mut self, rows: usize, count: usize) {
         self.values.grow(count);
         self.valid.resize((rows + count).div_ceil(64), 0);
@@ -555,5 +584,20 @@ mod tests {
         table.add_rows(3);
         table.set_cells::<str>(0, 0, &["abc", "not kept", "x"], Some(&[0b101])).unwrap();
         assert_eq!(room(&table, 0).0, 4);
+    }
+
+    /// Cleared, a column of texts keeps the room of its bytes, not the bytes: a batch filled again takes no more
+    #[test]
+    fn cleared_texts_keep_their_room() {
+        let mut table = Table::new("t");
+        table.add_column("s", ColumnType::String).unwrap();
+        table.add_rows(2);
+        table.set_cells::<str>(0, 0, &["abc", "de"], None).unwrap();
+        let (_, capacity) = room(&table, 0);
+        table.clear_rows();
+        assert_eq!(room(&table, 0), (0, capacity));
+        table.add_rows(2);
+        table.set_cells::<str>(0, 0, &["fgh", "ij"], None).unwrap();
+        assert_eq!(room(&table, 0), (5, capacity));
     }
 }

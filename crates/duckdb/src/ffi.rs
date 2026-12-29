@@ -46,8 +46,13 @@ pub(crate) fn vector_size() -> usize {
     unsafe { sys::duckdb_vector_size() as usize }
 }
 
-/// A database in memory
+/// A database in memory, which its connections share
 pub(crate) struct Db(sys::duckdb_database);
+
+// SAFETY: DuckDB's database is thread-safe: any thread may connect to it, and its connections run at once
+unsafe impl Send for Db {}
+// SAFETY: as Send: `connect` is the only use of a shared database
+unsafe impl Sync for Db {}
 
 impl Db {
     /// A database in memory, with one thread, that installs and loads no extension on its own
@@ -128,14 +133,67 @@ impl Connection {
         Ok(statement)
     }
 
-    /// An appender of the rows of a table, or the error of DuckDB
-    pub(crate) fn appender(&mut self, table: &CStr) -> Result<Appender<'_>, String> {
-        let mut appender = Appender(ptr::null_mut(), PhantomData);
-        // SAFETY: a connection, the default schema, a C string, and an out parameter, destroyed by Appender even when
-        // it fails
-        if unsafe { sys::duckdb_appender_create(self.0, ptr::null(), table.as_ptr(), &mut appender.0) }
-            == sys::DuckDBError
-        {
+    /// An appender of the rows of `catalog.schema.table`, `None` for the default catalog or schema, into all its
+    /// columns or those of [`Appender::add_column`]; or the error of DuckDB
+    ///
+    /// # Safety
+    ///
+    /// The appender is dropped before the connection.
+    pub(crate) unsafe fn appender(
+        &mut self,
+        catalog: Option<&CStr>,
+        schema: Option<&CStr>,
+        table: &CStr,
+    ) -> Result<Appender, String> {
+        let mut appender = Appender(ptr::null_mut());
+        let name = |part: Option<&CStr>| part.map_or(ptr::null(), CStr::as_ptr);
+        // SAFETY: a connection, C strings or null for the defaults, and an out parameter, destroyed by Appender even
+        // when it fails
+        let created = unsafe {
+            sys::duckdb_appender_create_ext(
+                self.0,
+                name(catalog),
+                name(schema),
+                table.as_ptr(),
+                &mut appender.0,
+            )
+        };
+        if created == sys::DuckDBError {
+            return Err(appender.error());
+        }
+        Ok(appender)
+    }
+
+    /// An appender whose rows go through a query, as a table `rows` of these columns: `INSERT INTO t SELECT * FROM
+    /// rows ON CONFLICT ...`; or the error of DuckDB
+    ///
+    /// # Safety
+    ///
+    /// The appender is dropped before the connection.
+    pub(crate) unsafe fn query_appender(
+        &mut self,
+        sql: &CStr,
+        rows: &CStr,
+        columns: &[(&CStr, sys::duckdb_type)],
+    ) -> Result<Appender, String> {
+        let types: Vec<LogicalType> = columns.iter().map(|&(_, id)| LogicalType::of(id)).collect();
+        let mut raw: Vec<sys::duckdb_logical_type> = types.iter().map(|logical| logical.0).collect();
+        let mut names: Vec<*const c_char> = columns.iter().map(|(name, _)| name.as_ptr()).collect();
+        let mut appender = Appender(ptr::null_mut());
+        // SAFETY: a connection, C strings, arrays of a type and a name for each column, which DuckDB copies, and an
+        // out parameter, destroyed by Appender even when it fails
+        let created = unsafe {
+            sys::duckdb_appender_create_query(
+                self.0,
+                sql.as_ptr(),
+                columns.len() as u64,
+                raw.as_mut_ptr(),
+                rows.as_ptr(),
+                names.as_mut_ptr(),
+                &mut appender.0,
+            )
+        };
+        if created == sys::DuckDBError {
             return Err(appender.error());
         }
         Ok(appender)
@@ -229,11 +287,23 @@ impl Drop for Prepared {
     }
 }
 
-/// An appender of the rows of a table, which lives no longer than its connection
-pub(crate) struct Appender<'a>(sys::duckdb_appender, PhantomData<&'a mut Connection>);
+/// An appender of rows into a table, or through a query, which lives no longer than its connection: the functions
+/// that create it are `unsafe` for that. Dropped, it writes nothing that [`flush`](Self::flush) or
+/// [`close`](Self::close) didn't.
+pub(crate) struct Appender(sys::duckdb_appender);
 
-impl Appender<'_> {
-    /// Appends the rows of a chunk, of the types of the table's columns
+impl Appender {
+    /// Fills this column of the table, by its name, then those of the next calls, in this order: the other columns get
+    /// their default
+    pub(crate) fn add_column(&mut self, name: &CStr) -> Result<(), String> {
+        // SAFETY: an appender, and a C string
+        if unsafe { sys::duckdb_appender_add_column(self.0, name.as_ptr()) } == sys::DuckDBError {
+            return Err(self.error());
+        }
+        Ok(())
+    }
+
+    /// Appends the rows of a chunk, whose types DuckDB casts to those of the columns
     pub(crate) fn append(&mut self, chunk: &Chunk) -> Result<(), String> {
         // SAFETY: an appender, and a chunk that it copies
         if unsafe { sys::duckdb_append_data_chunk(self.0, chunk.0) } == sys::DuckDBError {
@@ -242,13 +312,25 @@ impl Appender<'_> {
         Ok(())
     }
 
-    /// Flushes the rows into the table
-    pub(crate) fn close(self) -> Result<(), String> {
-        // SAFETY: an appender, destroyed after by drop()
-        if unsafe { sys::duckdb_appender_close(self.0) } == sys::DuckDBError {
+    /// Writes the rows appended into the table, all of them or none. After an error, DuckDB may have invalidated the
+    /// appender: drop it.
+    pub(crate) fn flush(&mut self) -> Result<(), String> {
+        // SAFETY: an appender
+        if unsafe { sys::duckdb_appender_flush(self.0) } == sys::DuckDBError {
             return Err(self.error());
         }
         Ok(())
+    }
+
+    /// Flushes the rows into the table, and closes the appender
+    pub(crate) fn close(mut self) -> Result<(), String> {
+        // SAFETY: an appender
+        let closed = unsafe { sys::duckdb_appender_close(self.0) };
+        let result = if closed == sys::DuckDBError { Err(self.error()) } else { Ok(()) };
+        // SAFETY: an appender, destroyed once: drop() finds null
+        unsafe { sys::duckdb_appender_destroy(&mut self.0) };
+        self.0 = ptr::null_mut();
+        result
     }
 
     /// The error of the last call, or "can't append"
@@ -266,10 +348,16 @@ impl Appender<'_> {
     }
 }
 
-impl Drop for Appender<'_> {
+impl Drop for Appender {
     fn drop(&mut self) {
-        // SAFETY: an appender, or null when it wasn't created, destroyed once
-        unsafe { sys::duckdb_appender_destroy(&mut self.0) };
+        if self.0.is_null() {
+            return;
+        }
+        // SAFETY: an appender, destroyed once. It would write what it kept: cleared first.
+        unsafe {
+            sys::duckdb_appender_clear(self.0);
+            sys::duckdb_appender_destroy(&mut self.0);
+        }
     }
 }
 

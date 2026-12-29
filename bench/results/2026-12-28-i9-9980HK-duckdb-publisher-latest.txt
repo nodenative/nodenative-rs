@@ -1,0 +1,11 @@
+start: 21:34  up 12 days, 3 mins, 2 users, load averages: 4.37 3.60 4.44
+building
+turn 1 of 3, load 4.37
+turn 2 of 3, load 4.45
+turn 3 of 3, load 3.13
+load 2.49 at the end
+median of             cpp         rust rust/cpp   (ns per row; latency: ns)
+latest 16        180400.4     177676.9     0.98
+latest 256        13846.1      13650.5     0.99
+latest 4096        1292.2       1281.6     0.99
+end: 21:40  up 12 days, 10 mins, 2 users, load averages: 2.49 3.26 4.02
