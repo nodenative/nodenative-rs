@@ -336,7 +336,7 @@ Any thread can use a table, and it is allocated once.
 
 | C++ | Rust | Why |
 |---|---|---|
-| `RiskFlowSym::Ref`, which `NN_FIELDS` declares: a `SymbolRef<RiskFlowSym>`, its ID in `value` (C++ renames them `SymbolIdOf` and `id`) | `SymbolIdOf<RiskFlowSym>`, its ID in `id` | Rust has no associated types in an inherent `impl` yet |
+| `RiskFlowSym::Id`, which `NN_FIELDS` declares: a `SymbolIdOf<RiskFlowSym>` | `SymbolIdOf<RiskFlowSym>` | Rust has no associated types in an inherent `impl` yet |
 | The text forms take `const SymbolTables *tables = nullptr` | They take `tables: Option<&dyn SymbolTables>`; the methods of `Record` (`to_json()`...) write IDs | Rust has no default arguments |
 | `SymbolTables::find` gives a pointer to the table | It gives an `Arc<SymbolStore>` | The engine's tables are behind a lock, and nodes keep them on their threads |
 | A fill writes the fields of a level in place: `at(id)` gives a reference to fields that may change, read them once `filled(id)` is true | A fill writes a new version of the symbol: a reference keeps the values it had, a later `at(id)` has the new ones | Rust allows no reference to bytes that another thread writes. A version costs a slot, once per symbol and level filled after its add; `get()` loads a pointer more |

@@ -544,8 +544,6 @@ had: its sequence is not checked for gaps. In the header of a Heartbeat, it ends
 | The QUIC publisher reads its socket when the system says it is readable | At every turn while a handshake goes on or frames wait, otherwise every millisecond | A system call less at each turn: the messages don't wait for it |
 | A UdpSubscriber sets `SO_REUSEADDR` also at an address of the host | Only for a multicast group | Linux and Windows let a second subscriber share the port, and only one gets the datagrams: its start fails instead ([nodenative#81](https://github.com/nodenative/nodenative/issues/81)) |
 | The next part of a QUIC recovery once less than 64 KiB of its stream is unsent | Once the connection takes it: it keeps at most 1 MiB that the subscriber didn't acknowledge | quinn-proto doesn't say what it didn't send yet |
-| `SymbolRef` fields, their errors say `SymbolRef` | `SymbolIdOf` fields, their errors say `SymbolIdOf` | The name of the Rust type |
 | An announcement sends a symbol filled more, which names a symbol sent after its first frame, before that symbol | The frame of a symbol whose fields name others goes at the end when it goes again, after theirs | A UDP subscriber that started later kept `UNDEFINED` in that field ([nodenative#88](https://github.com/nodenative/nodenative/issues/88)) |
-| A field that the publisher's older version doesn't have is translated after the conversion: the message is dropped | Only the fields that the publisher sent are translated, before the conversion and `upgrade()` | An older publisher's messages were all dropped ([nodenative#87](https://github.com/nodenative/nodenative/issues/87)) |
 
 Not there yet, refused by the config: `fullDisruptorReport` and `fullDisruptorInterval` of the publishers.
