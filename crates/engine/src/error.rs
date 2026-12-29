@@ -32,6 +32,14 @@ pub enum EngineError {
     TableWithoutName,
     #[error("two tables {0}")]
     TwoTableNames(String),
+    #[error(
+        "SQL and Parquet need DuckDB: a registry with its database, from nodenative::duckdb::add_to() or \
+         Registry::collect() with the feature duckdb of nodenative"
+    )]
+    NoDatabase,
+    /// An error of the database of [`Engine::query`](crate::Engine::query): a query or a table it refuses
+    #[error("{0}")]
+    Database(Box<dyn std::error::Error + Send + Sync>),
     /// The name, and the names of the tables there are
     #[error("no table {0}")]
     NoTableNamed(String),

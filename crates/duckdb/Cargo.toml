@@ -12,10 +12,14 @@ publish.workspace = true
 # (DUCKDB_LIB_DIR: one of the system instead), and puts it where `cargo run` and `cargo test` find it.
 libduckdb-sys = "=1.20001.0"
 nodenative-core.workspace = true
+nodenative-engine = { workspace = true, default-features = false }
 thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+nodenative-config.workspace = true
 
 [[bench]]
 name = "table"

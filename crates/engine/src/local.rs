@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, OnceLock};
@@ -27,6 +28,7 @@ use crate::node::{AnyNode, NodeInfo, Phase};
 use crate::registry::Registry;
 use crate::ring::RingSlot;
 use crate::symbol_subscriber::Filler;
+use crate::tables::TableDatabase;
 use crate::thread::{Look, Readers, Readiness, Sleeper};
 
 /// What all threads of an engine see
@@ -35,6 +37,8 @@ pub(crate) struct Shared {
     pub symbols: RwLock<Vec<Arc<SymbolStore>>>,
     /// Of reference data, added before the start
     pub tables: RwLock<Vec<Arc<Table>>>,
+    /// Of the queries, with the tables: opened by the first query. Locked before `tables`, everywhere.
+    database: Mutex<Option<Box<dyn TableDatabase>>>,
     names: Mutex<Names>,
     /// The first thread that panicked
     pub panicked: OnceLock<String>,
@@ -97,10 +101,34 @@ impl SymbolStores {
     }
 }
 
+/// The queries of SQL over the tables of an engine, from any thread, one at a time: as
+/// [`Engine::query`](crate::Engine::query), for a node that queries on its thread or one of its own
+/// ([`NodeContext::queries`](crate::NodeContext::queries)). Not for the path of messages.
+#[derive(Clone)]
+pub struct Queries(Arc<Shared>);
+
+impl fmt::Debug for Queries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Queries").finish_non_exhaustive()
+    }
+}
+
+impl Queries {
+    /// See [`Engine::query`](crate::Engine::query)
+    pub fn query(&self, sql: &str, dir: &Path, params: &[&str]) -> Result<Table, EngineError> {
+        self.0.query(sql, dir, params)
+    }
+}
+
 impl Shared {
     /// See [`SymbolStores`]
     pub(crate) fn stores(self: &Arc<Self>) -> SymbolStores {
         SymbolStores(self.clone())
+    }
+
+    /// See [`Queries`]
+    pub(crate) fn queries(self: &Arc<Self>) -> Queries {
+        Queries(self.clone())
     }
 
     pub(crate) fn new(registry: Registry) -> Self {
@@ -108,6 +136,7 @@ impl Shared {
             registry,
             symbols: RwLock::default(),
             tables: RwLock::default(),
+            database: Mutex::default(),
             names: Mutex::default(),
             panicked: OnceLock::new(),
             lvc_readers: Mutex::default(),
@@ -124,6 +153,41 @@ impl Shared {
     /// See [`Engine::symbol_table`](crate::Engine::symbol_table)
     pub(crate) fn symbol_table<S: Symbol + ?Sized>(&self) -> Result<SymbolTable<S>, EngineError> {
         Ok(SymbolTable::new(self.store_of(S::INFO)?)?)
+    }
+
+    /// See [`Engine::add_table`](crate::Engine::add_table): into the database too, if a query opened it
+    pub(crate) fn add_table(&self, table: Table) -> Result<Arc<Table>, EngineError> {
+        let mut database = self.database.lock();
+        let mut tables = self.tables.write();
+        if tables.iter().any(|known| known.name() == table.name()) {
+            return Err(EngineError::TwoTableNames(table.name().into()));
+        }
+        if let Some(database) = database.as_mut() {
+            database.add(&table).map_err(EngineError::Database)?;
+        }
+        let table = Arc::new(table);
+        tables.push(table.clone());
+        Ok(table)
+    }
+
+    /// See [`Engine::query`](crate::Engine::query)
+    pub(crate) fn query(&self, sql: &str, dir: &Path, params: &[&str]) -> Result<Table, EngineError> {
+        let mut database = self.database.lock();
+        let database = match &mut *database {
+            Some(database) => database,
+            empty @ None => empty.insert(self.open_database()?),
+        };
+        database.query(sql, dir, params).map_err(EngineError::Database)
+    }
+
+    /// The database of the registry, with the tables; the caller holds the lock of `database`
+    fn open_database(&self) -> Result<Box<dyn TableDatabase>, EngineError> {
+        let opener = self.registry.table_database.as_ref().ok_or(EngineError::NoDatabase)?;
+        let mut database = (opener.open)().map_err(EngineError::Database)?;
+        for table in self.tables.read().iter() {
+            database.add(table).map_err(EngineError::Database)?;
+        }
+        Ok(database)
     }
 
     /// See [`Engine::table`](crate::Engine::table)

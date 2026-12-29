@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use crate::error::EngineError;
 use crate::latency::{self, LatencyMonitor};
 use crate::local::Local;
 use crate::node::{AnyNode, Node, NodeContext, NodeInfo, NodeResult, create};
-use crate::tables::{self, TableFormat, TableReader};
+use crate::tables::{self, TableDatabase, TableFormat, TableReader};
 use crate::{disruptor, lvc, symbol_subscriber};
 
 /// Registrations that don't fit together, e.g. two types with one ID
@@ -35,6 +36,20 @@ struct NodeType {
     factory: Factory,
 }
 
+/// Opens an empty database of a type
+type OpenDatabase = fn() -> Result<Box<dyn TableDatabase>, Box<dyn Error + Send + Sync>>;
+
+/// The database of the queries
+pub(crate) struct DatabaseType {
+    rust_type: TypeId,
+    name: &'static str,
+    pub open: OpenDatabase,
+}
+
+fn open<D: TableDatabase>() -> Result<Box<dyn TableDatabase>, Box<dyn Error + Send + Sync>> {
+    Ok(Box::new(D::open()?))
+}
+
 /// The types an engine can create from a config. [`Registry::collect`] has those the program registered with the
 /// `register_*!` macros; [`Registry::new`] only nodenative's own, for tests and explicit registration.
 pub struct Registry {
@@ -44,6 +59,7 @@ pub struct Registry {
     nodes: BTreeMap<String, NodeType>,
     /// By name: an entry names one, and errors list them in this order
     pub(crate) table_formats: BTreeMap<String, TableFormat>,
+    pub(crate) table_database: Option<DatabaseType>,
 }
 
 impl Default for Registry {
@@ -55,13 +71,14 @@ impl Default for Registry {
 impl Registry {
     /// Has nodenative's own types: [`MainSymbol`], `LatencyMsg`, the nodes [`LatencyMonitor`],
     /// [`MsgPrinter`](crate::MsgPrinter) and [`SymbolPublisher`](crate::SymbolPublisher), and the table formats `csv`,
-    /// `json` and `rows`
+    /// `json`, `rows`, and `parquet` and `sql`, which need a [database](Self::set_table_database)
     pub fn new() -> Self {
         let mut registry = Self {
             messages: vec![LatencyMsg::INFO],
             symbols: vec![MainSymbol::INFO],
             nodes: BTreeMap::new(),
             table_formats: BTreeMap::new(),
+            table_database: None,
         };
         registry.add_node::<LatencyMonitor>(latency::TYPE).expect("the first node type");
         registry.add_node::<crate::MsgPrinter>(crate::printer::TYPE).expect("a node type of its own");
@@ -71,6 +88,8 @@ impl Registry {
         registry.add_table_format("csv", tables::read_csv, &["delimiter"]).expect("the first table format");
         registry.add_table_format("json", tables::read_json, &[]).expect("a table format of its own");
         registry.add_table_format("rows", tables::read_rows, &[]).expect("a table format of its own");
+        registry.add_table_format("parquet", tables::read_parquet, &[]).expect("a table format of its own");
+        registry.add_table_format("sql", tables::read_sql, &[]).expect("a table format of its own");
         registry
     }
 
@@ -154,6 +173,19 @@ impl Registry {
         Ok(self)
     }
 
+    /// The database of [`Engine::query`](crate::Engine::query) and of the `sql` and `parquet` tables, which the first
+    /// query opens: DuckDB with `nodenative::duckdb::add_to()`. Refuses a second type.
+    pub fn set_table_database<D: TableDatabase>(&mut self) -> Result<&mut Self, RegistryError> {
+        let name = std::any::type_name::<D>();
+        if let Some(known) = &self.table_database
+            && known.rust_type != TypeId::of::<D>()
+        {
+            return Err(RegistryError(format!("two table databases, {} and {name}", known.name)));
+        }
+        self.table_database = Some(DatabaseType { rust_type: TypeId::of::<D>(), name, open: open::<D> });
+        Ok(self)
+    }
+
     /// A version of a message type, the newest for `None`
     pub fn message(&self, name: &str, version: Option<u32>) -> Result<&'static RecordInfo, EngineError> {
         find(&self.messages, "message", name, version)
@@ -225,6 +257,7 @@ impl fmt::Debug for Registry {
             .field("symbols", &names(&self.symbols))
             .field("nodes", &self.nodes.keys())
             .field("table_formats", &self.table_formats.keys())
+            .field("table_database", &self.table_database.as_ref().map(|database| database.name))
             .finish()
     }
 }
@@ -261,6 +294,17 @@ macro_rules! register_table_format {
             $crate::__private::Registration(|registry| {
                 registry.add_table_format($name, $reader, &[$($($option),*)?]).map(drop)
             })
+        }
+    };
+}
+
+/// Registers the database of the queries: `register_table_database!(Database);`. See
+/// [`Registry::set_table_database`].
+#[macro_export]
+macro_rules! register_table_database {
+    ($database:ty) => {
+        $crate::__private::inventory::submit! {
+            $crate::__private::Registration(|registry| registry.set_table_database::<$database>().map(drop))
         }
     };
 }

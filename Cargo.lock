@@ -915,7 +915,9 @@ name = "nodenative-duckdb"
 version = "0.1.0"
 dependencies = [
  "libduckdb-sys",
+ "nodenative-config",
  "nodenative-core",
+ "nodenative-engine",
  "thiserror",
 ]
 

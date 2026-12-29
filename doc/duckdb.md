@@ -3,7 +3,8 @@
 The crate `nodenative-duckdb` holds [tables](tables.md) in a database of [DuckDB](https://duckdb.org), and runs SQL over
 them: `Database::add()` puts a table in, and `Database::query()` gives the result of a query as a table. It is the C API
 of DuckDB 2.0.1, as in C++ nodenative: a database in memory, on one thread, that installs and loads no extension on its
-own. `nodenative` has it as `nodenative::duckdb`, with the feature `duckdb`, on by default.
+own. `nodenative` has it as `nodenative::duckdb`, with the feature `duckdb`, on by default. In an engine, it holds the
+tables of the config, and runs `Engine::query()` and the `sql` and `parquet` tables ([below](#in-the-engine)).
 
 ```rust
 use std::path::Path;
@@ -35,6 +36,35 @@ assert!(joined.is_null(1, 1)); // XPAR has no fee
 - **`params`** are the values of `$1`, `$2`...: texts that DuckDB casts to the types the query gives them. They are
   values, never SQL. Their count must be that of the query.
 - **One thread at a time**: the methods take `&mut self`. A `Database` is `Send`, not `Sync`.
+
+## In the engine
+
+`add_to(&mut registry)` makes DuckDB the database of the engines of a registry, and `Registry::collect()` does it too
+in a program that links the crate: through `nodenative` with the feature `duckdb`, or with `use nodenative_duckdb as
+_;`. The first query opens a `Database` with the engine's tables, and a table added later goes in too. The `sql` and
+`parquet` tables of the config are queries ([tables](tables.md#sql-and-parquet)):
+
+```rust
+use std::path::Path;
+
+use nodenative::config::parse_yaml;
+use nodenative::table::parse_csv;
+use nodenative::{Engine, Registry};
+
+let mut registry = Registry::new();
+nodenative::duckdb::add_to(&mut registry)?; // Registry::collect() has it too
+let mut engine = Engine::new(registry);
+engine.add_table(parse_csv("venues", "name,country\nXLON,GB\nXNYS,US\n", b',', "venues.csv")?)?;
+let config = "tables: [{ name: us, sql: \"SELECT name FROM venues WHERE country = 'US'\" }]";
+engine.configure(&parse_yaml(config, "engine.yaml")?)?;
+assert_eq!(engine.table("us")?.to_text(0, 0), "XNYS");
+let gb = engine.query("SELECT name FROM venues WHERE country = $1", Path::new(""), &["GB"])?;
+assert_eq!(gb.to_text(0, 0), "XLON");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`Engine::query()` runs on the engine's thread. A node gets a `Queries` from `ctx.queries()`, which runs them from any
+thread, one at a time, through a lock: queries are for the start and for tools, not for the path of messages.
 
 ## Types
 
@@ -120,7 +150,8 @@ fn main() {
 
 | C++ | Rust | Why |
 |---|---|---|
-| `TableDatabase`, which the engine makes: `Engine::query()`, `sql` and `parquet` tables | `Database` of the crate `nodenative-duckdb` | The engine's tables in it come next ([status](README.md#status)). |
+| `Registry::setTableDatabase(factory)`, called by a build with DuckDB | `Registry::set_table_database::<Database>()`: `add_to()`, or `Registry::collect()` when the program links the crate | The engine has no FFI: the crate of DuckDB registers itself, as the nodes of `nodenative-net` do. |
+| `engine().query()` from any thread | `Engine::query()` on the engine's thread; `ctx.queries()`, a `Queries` that any thread may use | An `Engine` stays on its thread. |
 | `-DNNATIVE_DUCKDB=ON` (by default) | The feature `duckdb` of `nodenative` (by default) | A program without it neither downloads nor links DuckDB. |
 | CMake downloads the library and checks its SHA-256 | `libduckdb-sys` downloads it from install.duckdb.org, without a check; `DUCKDB_LIB_DIR` takes one of the system | The archive of 2026-12-28 had the SHA-256 that GitHub gives for the release. |
 | A text that is not UTF-8 refused as it goes into DuckDB: `table bad, row 2, column s: ...`; the texts of a result not checked | No check going in: a `String` is UTF-8. The texts of a result are checked: `column s, row 2: a text that is not UTF-8` | DuckDB's texts are UTF-8 only if those that the C API wrote were, and a `&str` that is not is undefined behaviour in Rust. An ASCII text is checked inline: 10 to 20 ns a row of 3 texts ([benchmarks](benchmarks.md#duckdb)). |

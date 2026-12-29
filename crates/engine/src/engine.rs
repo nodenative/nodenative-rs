@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -254,20 +255,16 @@ impl Engine {
 
     // Tables
 
-    /// Adds a table of reference data, before the start. Any thread reads it, with [`table`](Self::table). Refuses a
-    /// table without a name, and a name that is there.
+    /// Adds a table of reference data, before the start. Any thread reads it, with [`table`](Self::table), and the
+    /// queries of [`query`](Self::query) under its name. Refuses a table without a name, a name that is there, and a
+    /// table that the database of the queries refuses, once a query opened it.
     pub fn add_table(&mut self, table: Table) -> Result<Arc<Table>, EngineError> {
         self.check_not_started(|| format!("table {}", table.name()))?;
         if table.name().is_empty() {
             return Err(EngineError::TableWithoutName);
         }
-        let mut tables = self.shared.tables.write();
-        if tables.iter().any(|known| known.name() == table.name()) {
-            return Err(EngineError::TwoTableNames(table.name().into()));
-        }
+        let table = self.shared.add_table(table)?;
         info!("table {}: {} rows, {} columns", table.name(), table.len(), table.columns().len());
-        let table = Arc::new(table);
-        tables.push(table.clone());
         Ok(table)
     }
 
@@ -286,6 +283,16 @@ impl Engine {
     /// The names of the tables, in the order they were added
     pub fn table_names(&self) -> Vec<String> {
         self.shared.tables.read().iter().map(|table| table.name().to_owned()).collect()
+    }
+
+    /// Runs a query of SQL over the tables, each a table of the database with its name, and files
+    /// (`read_parquet('ticks.parquet')`), and gives its result as a table without a name. The relative paths of the
+    /// files it reads are relative to `dir` (empty: the current folder). `params` are the values of `$1`, `$2`...:
+    /// texts that the database casts, never SQL. The database is that of the registry, DuckDB with
+    /// `nodenative-duckdb`: the first query opens it, with the tables. One query at a time; not on the path of
+    /// messages.
+    pub fn query(&self, sql: &str, dir: &Path, params: &[&str]) -> Result<Table, EngineError> {
+        self.shared.query(sql, dir, params)
     }
 
     // Messages

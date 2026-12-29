@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 
 use crate::error::EngineError;
 use crate::latency::{self, LatencyConfig, LatencyEntry, LatencyOptions};
-use crate::local::{Local, SymbolStores};
+use crate::local::{Local, Queries, SymbolStores};
 use crate::lvc::{LvcReader, RawLvcReader};
 use crate::registry::Registry;
 use crate::ring::{NodeRing, RingSlot};
@@ -510,6 +510,12 @@ impl<N: Node> NodeContext<'_, N> {
     /// A table of reference data of the config, by its name. Any thread reads it: it doesn't change.
     pub fn table(&self, name: &str) -> NodeResult<Arc<Table>> {
         self.local.shared.table(name).map_err(Into::into)
+    }
+
+    /// The queries of SQL over the tables, as [`Engine::query`](crate::Engine::query): now, or from any thread once
+    /// the node runs
+    pub fn queries(&self) -> Queries {
+        self.local.shared.queries()
     }
 
     /// Calls a method of the node again and again on its thread, from the end of the start until the stop, e.g. to read
