@@ -28,7 +28,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [kdb+](kdb.md) | The IPC of q: its messages read in place with every check, written, compressed as q does. The link to q, which never blocks its thread. |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [PostgreSQL](postgres.md) | The crate `nodenative-postgres`: the messages of logical replication, and the link of libpq (feature `libpq`) that never blocks its thread |
-| [Config](config.md) | Config files, interpolation, the command line |
+| [Config](config.md) | Config files, interpolation, JSON Schema, the command line |
 | [Benchmarks](benchmarks.md) | The numbers of each hot path in one place, most against C++, with links to the raw results |
 
 ## Crates
@@ -55,6 +55,7 @@ on `nodenative` only: the macros generate paths that start with `::nodenative`.
 | YAML 1.2 with positions | [saphyr-parser](https://docs.rs/saphyr-parser) |
 | JSON with comments | [jsonc-parser](https://docs.rs/jsonc-parser), of dprint and Deno |
 | Params as Rust types | [serde](https://serde.rs) |
+| JSON Schema of the config, drafts 4 to 2020-12 | [jsonschema](https://docs.rs/jsonschema), without its fetching of remote schemas |
 | Sockets that don't block, connected in the background | [socket2](https://docs.rs/socket2) |
 | The sockets that wake a thread that sleeps; the waits of a link to q before the start | [polling](https://docs.rs/polling) |
 | TLS, the authorities of the system | [rustls](https://docs.rs/rustls) with aws-lc-rs, [rustls-native-certs](https://docs.rs/rustls-native-certs) |
@@ -112,6 +113,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Registry, `register_*!` | done |
 | Nodes: context, phases, roles, `on_message_name` | done |
 | Config: YAML, JSON with comments, interpolation, durations | done |
+| JSON Schema of the config: `--schema FILE`, `doc/engine.schema.json`, `validate()` | done |
 | Latencies of the nodes, the LatencyMonitor, `LatencyMsg` | done |
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |
@@ -147,7 +149,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | kdb+: the IPC of q, in `nodenative-kdb`: messages read in place with every check, written, compressed as q does | done |
 | kdb+: the link to q, in `nodenative-kdb`: the login, ordered sends, the messages of q framed and expanded | done |
 | kdb+: the KdbPublisher and KdbSubscriber nodes | next |
-| JSON Schema of the config, shared memory | planned |
+| Shared memory | planned |
 
 Threads are different too: see [Threads](threads.md#different-from-the-c-version).
 

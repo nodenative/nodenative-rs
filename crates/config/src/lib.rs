@@ -5,6 +5,7 @@
 //! - [`Interpolation`]: `${env:HOME}` and other providers in the texts of a config
 //! - [`Value::to`]: any type with `serde::Deserialize`; its errors have the file, line and column
 //! - [`duration`]: `100ms`, `1.5s`
+//! - [`validate`]: a config against a JSON Schema, with the feature `schema`
 
 mod de;
 pub mod duration;
@@ -12,6 +13,8 @@ mod error;
 mod interpolation;
 mod json;
 mod scalar;
+#[cfg(feature = "schema")]
+mod schema;
 mod value;
 mod yaml;
 
@@ -21,6 +24,8 @@ pub use error::{ConfigError, Location};
 pub use interpolation::Interpolation;
 pub use json::parse_json;
 pub use scalar::scalar;
+#[cfg(feature = "schema")]
+pub use schema::validate;
 pub use value::{Entry, Kind, Value};
 pub use yaml::parse_yaml;
 

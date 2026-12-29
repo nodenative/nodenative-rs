@@ -1,5 +1,7 @@
+# yaml-language-server: $schema=../../../../doc/engine.schema.json
 # The config of main.rs:
 #   cargo run --example engine -- -c crates/nodenative/examples/engine/engine.yaml -i demo
+#   with --schema doc/engine.schema.json, it is checked against the schema first
 vars:
   venue: ${env:VENUE:-XLON}          # the environment variable VENUE, XLON without
 logging:
