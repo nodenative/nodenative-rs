@@ -247,6 +247,7 @@ impl Table {
     /// # Panics
     ///
     /// For a row or a column that is not there.
+    #[inline]
     pub fn cell(&self, row: usize, column: usize) -> Cell<'_> {
         let data = &self.data[column];
         if data.nulls[row] {

@@ -136,9 +136,12 @@ impl<'a> RowReader<'a> {
                 }
                 continue;
             }
-            let column = self.table.columns()[binding.column].name();
-            let path = format!("table {}, row {}, column {column}", self.table.name(), row + 1);
-            set_field(binding.field, record, binding.at, cell, &path, tables)?;
+            // The place only in an error: a text per cell made the rows 24 times slower in C++
+            set_field(binding.field, record, binding.at, cell, "", tables).map_err(|mut error| {
+                let column = self.table.columns()[binding.column].name();
+                error.path = format!("table {}, row {}, column {column}", self.table.name(), row + 1);
+                error
+            })?;
         }
         Ok(())
     }
@@ -158,7 +161,8 @@ impl Table {
 
 /// Sets the field at `at` from a cell that is not null, as C++ `setField*`: a text is parsed as in a CSV, a number
 /// must fit, a time or a duration is in nanoseconds in an integer field. A number is the ID of a symbol in a
-/// [`SymbolIdOf`](crate::SymbolIdOf), not checked against its table.
+/// [`SymbolIdOf`](crate::SymbolIdOf), not checked against its table. `path` is the place in the errors: the caller
+/// may give it there instead.
 fn set_field(
     field: &Field,
     record: &mut [u8],
@@ -232,18 +236,19 @@ fn set_field(
         (Cell::Float(value), _) => fail(path, format!("{} is not a duration", float_text(value))),
         (Cell::Timestamp(nanos) | Cell::Duration(nanos), _) => {
             let timestamp = matches!(cell, Cell::Timestamp(_));
-            let text = if timestamp { format_timestamp(nanos) } else { format_duration(nanos) };
+            // Only for a text field and the errors
+            let text = || if timestamp { format_timestamp(nanos) } else { format_duration(nanos) };
             match field.ty {
                 FieldType::Timestamp if timestamp => set_nanos(record, nanos),
                 FieldType::Duration if !timestamp => set_nanos(record, nanos),
-                FieldType::Timestamp => fail(path, format!("{text} is not a time")),
-                FieldType::Duration => fail(path, format!("{text} is not a duration")),
+                FieldType::Timestamp => fail(path, format!("{} is not a time", text())),
+                FieldType::Duration => fail(path, format!("{} is not a duration", text())),
                 FieldType::Int | FieldType::UInt => {
                     set_field(field, record, at, Cell::Int(nanos), path, tables)
                 }
-                FieldType::Text => store_text(record, at, size, &text, path),
-                FieldType::SymbolIdOf(_) => fail(path, format!("{text} is not the ID of a symbol")),
-                _ => fail(path, format!("{text} is not a number")),
+                FieldType::Text => store_text(record, at, size, &text(), path),
+                FieldType::SymbolIdOf(_) => fail(path, format!("{} is not the ID of a symbol", text())),
+                _ => fail(path, format!("{} is not a number", text())),
             }
         }
     }

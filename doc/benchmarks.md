@@ -11,6 +11,7 @@ here:
 - [LVC](#lvc): the latest value of a cell, written and read by several threads; [cycle caches](#cycle-cache) of its
   cells; [push or pull](#push-or-pull): one thread's table fed by a ring, against a cycle cache
 - [Symbols](#symbols): finding and adding symbols in a table
+- [Tables](#tables): a table of reference data loaded from a CSV, its cells read, its rows as records
 - [Latency](#latency): reading the clock, and recording a latency
 - [TCP relay](#tcp-relay): a message to another process and back, through a TcpSubscriber and a TcpPublisher, with
   symbols, with TLS, and over UDP; the announcements of UDP, the stage `send` of the publishers,
@@ -721,6 +722,52 @@ noise of the run. The fill is faster in 25 rounds of 30, by 4.5 ns, and its work
 Against C++ ([the table above](#symbols)), `intern_received_if_same()` of a known symbol with all its fields takes 54.7
 ns, 46.4 with LTO; `internRecordIfSame()` of C++ 55.9 and 51.1. It costs 6 to 10 ns more than a `get_index()` of the
 same symbol in Rust, 5 to 9 in C++: the record is copied into a key in the table's version, then hashed.
+## Tables
+
+The time per row of a table of reference data, in ns, and the bytes it holds per row:
+[table.rs](../crates/core/benches/table.rs) and `samples/table_benchmark.cpp` of nodenative, run in turns by
+[table.sh](../bench/table.sh). The design: [tables](tables.md#rows-as-records). A table of 200000 rows and 8 columns,
+loaded from the same CSV text in both: symbol (a text of 9 bytes), venue (4 bytes), note (41 bytes), price (float), qty
+(int), limit (int, null in one row of 10), active (bool) and traded (timestamp).
+
+| Case | C++ | Rust |
+|---|---:|---:|
+| csv: the text parsed, then `traded` converted to a timestamp | 2836 | 2256 |
+| scan: every cell, by row | 39.6 | 19.4 |
+| rows: `rows::<T>()`, each row into a record | 93.9 | 99.7 |
+| bytes per row | 137.2 | 201.6 |
+
+`bench/table.sh 7`, nodenative `0886f25` (its PR 102), 2026-12-28 16:15, load 2.5 to 3.5: indicative for differences
+of a few ns. The medians of 7 turns of 5 rounds each. Raw results:
+[2026-12-28-i9-9980HK-table-stores.tsv](../bench/results/2026-12-28-i9-9980HK-table-stores.tsv).
+
+C++ has cases that Rust doesn't have yet: `columns`, the sums by column with `cells<T>()` and the bits of `validity()`
+(6.8 ns), `schema` and `batch`, records back into a table with a `RecordSchema` (237 and 122 ns), and `add` and
+`query` with DuckDB. Rust holds more bytes: a text is a `String`, 24 bytes and an allocation of its own, another cell
+takes 8 bytes, and each cell has a `bool` for null. C++ keeps its cells by type since its PR 96.
+
+The scan is faster in Rust: one `cell()` gives the type and the value, where C++ calls `null()` and then the getter of
+the column's type. Tables are read when the engine starts, not on the hot path: the rows are within 6% of C++, inside
+the spread of the turns (93 to 111 ns in Rust, 92 to 99 in C++).
+
+### The place of an error
+
+`RowReader` gives the place of a wrong cell in its error: the table, the row and the column. It built that text for
+each cell, also when the cell was right. It now builds it only for an error, as C++ since its PR 98, and the text of a
+timestamp or a duration only for a text field or an error. Two more changes: an integer goes into its field with a
+copy of a known size for 1, 2, 4 and 8 bytes, not a call of `memmove`, and `Table::cell` is `#[inline]`, which the
+scan of the bench calls from another crate.
+
+| Case | C++ | Before | The place in errors only | Copies of a known size |
+|---|---:|---:|---:|---:|
+| rows | 92.1, 93.9 | 2145 | 100.5, 102.6 | 99.7 |
+| scan | 38.6, 39.6 | 21.9 | 21.7, 23.0 | 19.4 |
+
+Two runs of `bench/table.sh 7`, each with its C++, 2026-12-28, load 2.2 to 3.5:
+[2026-12-28-i9-9980HK-table-rows.tsv](../bench/results/2026-12-28-i9-9980HK-table-rows.tsv) (16:09, before and the
+place) and [2026-12-28-i9-9980HK-table-stores.tsv](../bench/results/2026-12-28-i9-9980HK-table-stores.tsv) (16:15, the
+place and the copies). The copies were faster in each of the 7 turns, by 0.3 to 14.8 ns for the rows and 1.2 to 6.9 ns
+for the scan.
 
 ## Latency
 

@@ -234,6 +234,21 @@ fn venues(csv: &str) -> Table {
 }
 
 #[test]
+fn the_place_of_an_error() {
+    // The place is made once a cell fails: its row and its column, past the first of each
+    let error = |csv: &str| venues(csv).rows::<VenueSym>().err().unwrap().to_string();
+    assert_eq!(
+        error("note,name,lot\nA,XNAS,100\nB,XLON,1\nC,XPAR,-1\n"),
+        "table venues, row 3, column lot: -1 is not an unsigned integer"
+    );
+    let long = "x".repeat(70);
+    assert_eq!(
+        error(&format!("lot,name\n1,XNAS\n2,{long}\n")),
+        "table venues, row 2, column name: a text of 70 bytes, at most 64"
+    );
+}
+
+#[test]
 fn symbols_from_a_table() {
     let store = SymbolStore::new(VenueSym::INFO, 4, &[]).unwrap();
     assert_eq!(add_symbols(&store, &venues("name,lot\nXNAS,100\nXLON,1\n"), None).unwrap(), 2);

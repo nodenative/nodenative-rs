@@ -1,0 +1,5 @@
+# ROUNDS=1 ROWS=20000 CASE=rows cargo bench -p nodenative-core --bench table, 2026-12-28 16:40, load 38.25 12.93 7.32, the command of bench/README.md checked right after its build
+table of 20000 rows, 8 columns: 4058448 bytes, 202.9 per row
+round 1: rows 360.6
+case         median        min        max   (ns per row)
+rows          360.6      360.6      360.6

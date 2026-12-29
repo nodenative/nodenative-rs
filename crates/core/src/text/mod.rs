@@ -105,8 +105,21 @@ pub(crate) fn store_int(
     if bits < 64 && !(-(1_i64 << (bits - 1))..1_i64 << (bits - 1)).contains(&value) {
         return fail(path, format!("{value} doesn't fit in {}", bytes(size)));
     }
-    record[at..at + size as usize].copy_from_slice(&value.to_le_bytes()[..size as usize]);
+    store_bits(record, at, size, value as u64);
     Ok(())
+}
+
+/// The low `size` bytes of `bits`: a copy of a known size for 1, 2, 4 and 8, not a call of `memmove`
+#[inline]
+fn store_bits(record: &mut [u8], at: usize, size: u32, bits: u64) {
+    let bytes = bits.to_le_bytes();
+    match size {
+        1 => record[at] = bytes[0],
+        2 => record[at..at + 2].copy_from_slice(&bytes[..2]),
+        4 => record[at..at + 4].copy_from_slice(&bytes[..4]),
+        8 => record[at..at + 8].copy_from_slice(&bytes),
+        _ => record[at..at + size as usize].copy_from_slice(&bytes[..size as usize]),
+    }
 }
 
 pub(crate) fn store_uint(
@@ -119,7 +132,7 @@ pub(crate) fn store_uint(
     if size < 8 && value >> (size * 8) != 0 {
         return fail(path, format!("{value} doesn't fit in {}", bytes(size)));
     }
-    record[at..at + size as usize].copy_from_slice(&value.to_le_bytes()[..size as usize]);
+    store_bits(record, at, size, value);
     Ok(())
 }
 
@@ -977,6 +990,26 @@ mod tests {
         // Miri makes powi inexact on purpose.
         assert_eq!(format_float(f64::from_bits((1023 - 1017) << 52)), "7.120236347223045e-307");
         assert_eq!(format_float(f32::from_bits((127 - 96) << 23)), "1.2621775e-29");
+    }
+
+    /// The sizes of the fields of Rust types, and another that a `Field` made by hand may have
+    #[test]
+    fn integers_of_each_size() {
+        let mut record = [0xAA_u8; 10];
+        store_int(&mut record, 1, 1, -2, "").unwrap();
+        store_uint(&mut record, 2, 2, 0x0102, "").unwrap();
+        assert_eq!(record[..5], [0xAA, 0xFE, 0x02, 0x01, 0xAA]);
+        store_int(&mut record, 0, 4, -2, "").unwrap();
+        assert_eq!(record[..5], [0xFE, 0xFF, 0xFF, 0xFF, 0xAA]);
+        store_uint(&mut record, 1, 8, 0x0102_0304_0506_0708, "").unwrap();
+        assert_eq!(record, [0xFE, 8, 7, 6, 5, 4, 3, 2, 1, 0xAA]);
+        store_uint(&mut record, 0, 3, 0x0A_0B0C, "").unwrap();
+        store_int(&mut record, 3, 3, -2, "").unwrap();
+        assert_eq!(record, [0x0C, 0x0B, 0x0A, 0xFE, 0xFF, 0xFF, 3, 2, 1, 0xAA]);
+        assert_eq!(
+            store_uint(&mut record, 0, 3, 1 << 24, "f").unwrap_err().to_string(),
+            "f: 16777216 doesn't fit in 3 bytes"
+        );
     }
 
     #[test]
