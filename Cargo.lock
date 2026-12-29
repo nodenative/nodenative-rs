@@ -1022,7 +1022,12 @@ dependencies = [
 name = "nodenative-postgres"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "nodenative-config",
+ "nodenative-engine",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

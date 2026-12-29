@@ -51,4 +51,6 @@ mod doc {
     mod http {}
     #[doc = include_str!("../../../doc/latency.md")]
     mod latency {}
+    #[doc = include_str!("../../../doc/postgres.md")]
+    mod postgres {}
 }

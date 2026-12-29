@@ -26,6 +26,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber: messages to other processes, also C++ ones, with TLS |
 | [HTTP](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3, TLS, plugins at paths, routes, users and roles, URI templates, static files, WebSockets, messages, LVCs and symbol tables as JSON, messages streamed to browsers |
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
+| [PostgreSQL](postgres.md) | The crate `nodenative-postgres`: the messages of logical replication, and the link of libpq (feature `libpq`) that never blocks its thread |
 | [Config](config.md) | Config files, interpolation, the command line |
 | [Benchmarks](benchmarks.md) | The numbers of each hot path in one place, most against C++, with links to the raw results |
 
@@ -131,7 +132,8 @@ records and of the descriptors of their arrays, and the rules for versions.
 | The plugin OAuth of the HTTP server: JWTs of an issuer, its keys of a URL or a file | done, without Ed448 keys |
 | The plugin KerberosAuth of the HTTP server: SPNEGO with the GSSAPI of MIT Kerberos, the feature `gssapi` | done |
 | PostgreSQL: the messages of logical replication (`pgoutput`) decoded, in `nodenative-postgres` | done |
-| PostgreSQL: the link of libpq, the text forms of values, the PgPublisher and PgSubscriber nodes | next |
+| PostgreSQL: the link of libpq, the feature `libpq`, a server of its own in the tests | done |
+| PostgreSQL: the text forms of values, the PgPublisher and PgSubscriber nodes | next |
 | Tables of reference data: csv, json, rows, parquet, sql, formats of the registry, `columns`, `types`; kept by column, `cells::<T>()`, `validity()`, `set_cells::<T>()` | done |
 | Rows of a table as records, symbol tables from a table | done, without symbols with arrays |
 | Records into a table: the columns of their type (`RecordSchema`), renamed, of other types, and paths through arrays and symbols (`FieldPath`) | done |
