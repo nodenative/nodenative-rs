@@ -246,7 +246,7 @@ fn measure(name: &str, mut publish: impl FnMut(u64)) {
     println!("{name}\t{:.2}\t{:.2}\t{:.2}", times[0], times[SAMPLES / 2], times[SAMPLES * 99 / 100]);
 }
 
-fn publish_orders<M: Order>(name: &str, publisher: &Publisher<M>) {
+fn publish_orders<M: Order>(name: &str, publisher: &Publisher<M, NoSymbol>) {
     let mut order = M::new(0);
     measure(name, |i| {
         order.set_id(i);

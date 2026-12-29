@@ -345,6 +345,12 @@ name other symbols (an option's underlying stock):
   its table. A message that names a symbol it can't map is dropped (`dropped()`): the publisher's table doesn't have
   it, or no table of the subscriber reads that table (logged at its Name frame). A symbol's field that it can't map is
   `SymbolId::UNDEFINED`, as is a field that is `UNDEFINED` at the publisher.
+- It counts, for each table of the publisher, the first indexes that have the same ID in its own table. A message whose
+  fields name only those, or `UNDEFINED`, is published as it came, without the copy: a comparison per field, which
+  stops at the first that fails. `translated()` counts the messages copied. A table that only the subscriber fills gets
+  the publisher's IDs when the symbols come in the order of their IDs, as from a feed whose table grows as it
+  publishes: each new symbol goes before its first message. A symbol of the subscriber's own, or one that comes before
+  a symbol with a smaller index, ends the count: the messages that name it, or a symbol after it, are copied.
 - Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
   other, and names `UNDEFINED` in the subscriber's table.
 - Only the fields that the publisher sent are translated. A field that its older version of the message doesn't have
@@ -353,6 +359,9 @@ name other symbols (an option's underlying stock):
   message Fills go to other processes by the symbols they name, and symbol type xref.Option is not activated". Without
   `symbols`, the IDs go as they are, as the indexes of the messages' symbols do. A subscriber with `symbols` drops the
   messages of a publisher without that name a symbol, and logs it once.
+
+A message with three fields takes the subscriber 23 ns more than one without (the copy, and a lookup per field), 8.5 ns
+when its tables have the publisher's IDs (a comparison per field) ([benchmarks](benchmarks.md#symbolidof-fields)).
 
 ## TLS
 

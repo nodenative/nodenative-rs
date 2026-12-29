@@ -137,13 +137,13 @@ fn publish(out: Out) {
 /// Publishes Fills and Baskets on stocks, Hops without symbol, Quotes on options, WeeklyFills on weekly options and
 /// Orders, from OUT: those of its `kinds`
 struct FeedNode {
-    fills: Option<Publisher<FillMsg>>,
-    baskets: Option<Publisher<Flex<BasketMsg>>>,
+    fills: Option<Publisher<FillMsg, StockSym>>,
+    baskets: Option<Publisher<Flex<BasketMsg>, StockSym>>,
     basket: RefCell<Box<Flex<BasketMsg>>>,
-    hops: Option<Publisher<HopMsg>>,
-    quotes: Option<Publisher<QuoteMsg>>,
-    weekly_fills: Option<Publisher<FillMsg>>,
-    orders: Option<Publisher<OrderMsg>>,
+    hops: Option<Publisher<HopMsg, NoSymbol>>,
+    quotes: Option<Publisher<QuoteMsg, OptionSym>>,
+    weekly_fills: Option<Publisher<FillMsg, WeeklySym>>,
+    orders: Option<Publisher<OrderMsg, NoSymbol>>,
 }
 
 impl Node for FeedNode {
@@ -169,7 +169,7 @@ impl FeedNode {
     fn poll(&self) -> bool {
         let Some(out) = OUT.lock().unwrap().pop_front() else { return false };
         let result = match out {
-            Out::Fill(symbol, fill) => self.fills.as_ref().unwrap().publish(symbol, &fill),
+            Out::Fill(symbol, fill) => self.fills.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &fill),
             Out::Basket(symbol, id, legs) => {
                 let mut basket = self.basket.borrow_mut();
                 basket.id = id;
@@ -178,11 +178,15 @@ impl FeedNode {
                 for leg in legs {
                     array.push(leg).unwrap();
                 }
-                self.baskets.as_ref().unwrap().publish(symbol, &basket)
+                self.baskets.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &basket)
             }
             Out::Hop(at) => self.hops.as_ref().unwrap().publish(SymbolId::UNDEFINED, &HopMsg { at }),
-            Out::Quote(symbol, price) => self.quotes.as_ref().unwrap().publish(symbol, &QuoteMsg { price }),
-            Out::WeeklyFill(symbol, fill) => self.weekly_fills.as_ref().unwrap().publish(symbol, &fill),
+            Out::Quote(symbol, price) => {
+                self.quotes.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &QuoteMsg { price })
+            }
+            Out::WeeklyFill(symbol, fill) => {
+                self.weekly_fills.as_ref().unwrap().publish(SymbolIdOf::new(symbol), &fill)
+            }
             Out::Order(qty) => self.orders.as_ref().unwrap().publish(SymbolId::UNDEFINED, &OrderMsg { qty }),
         };
         result.unwrap();
@@ -213,13 +217,13 @@ impl Node for CollectNode {
         let keep = |node: &Self, got| node.got.borrow_mut().push(got);
         if has("Fills") {
             ctx.subscribe::<_, StockSym>("Fills", move |node: &Self, symbol, fill: &FillMsg| {
-                keep(node, Got::Fill(symbol, *fill));
+                keep(node, Got::Fill(symbol.id, *fill));
             })?;
         }
         if has("Baskets") {
             ctx.subscribe::<_, StockSym>("Baskets", move |node: &Self, symbol, basket: &Flex<BasketMsg>| {
                 let legs = basket.array(BasketMsg::LEGS).iter().copied().collect();
-                keep(node, Got::Basket(symbol, basket.id, legs));
+                keep(node, Got::Basket(symbol.id, basket.id, legs));
             })?;
         }
         if has("Hops") {
@@ -229,7 +233,7 @@ impl Node for CollectNode {
         }
         if has("WeeklyFills") {
             ctx.subscribe::<_, WeeklySym>("WeeklyFills", move |node: &Self, symbol, fill: &FillMsg| {
-                keep(node, Got::WeeklyFill(symbol, *fill));
+                keep(node, Got::WeeklyFill(symbol.id, *fill));
             })?;
         }
         if has("Orders") {
@@ -471,6 +475,13 @@ impl Link {
         Self::of(tcp, FILLS, symbols(theirs), FILL_TYPES, symbols(ours), &tables(true))
     }
 
+    /// Fills, Baskets and Hops, with the tables of the symbols on each side; the subscriber's start empty: the
+    /// publisher fills them
+    fn same(tcp: bool) -> Self {
+        let symbols = Some("xref.Stock");
+        Self::connect(tcp, FILLS, symbols, FILL_TYPES, symbols, &tables(true), false)
+    }
+
     /// The messages and symbols of each side; `ours`: the tables of the subscriber
     fn of(
         tcp: bool,
@@ -479,6 +490,19 @@ impl Link {
         types: &str,
         their_symbols: Option<&str>,
         ours: &str,
+    ) -> Self {
+        Self::connect(tcp, messages, symbols, types, their_symbols, ours, true)
+    }
+
+    /// [`of`](Self::of), with another symbol first in the subscriber's tables if `other_ids`
+    fn connect(
+        tcp: bool,
+        messages: &str,
+        symbols: Option<&str>,
+        types: &str,
+        their_symbols: Option<&str>,
+        ours: &str,
+        other_ids: bool,
     ) -> Self {
         let sending = |params: &str| {
             format!(
@@ -503,7 +527,9 @@ impl Link {
             (started(&sending(&format!("address: '127.0.0.1:{port}', announce: 1h")), false), receiver)
         };
         let mut link = Self { tcp, sender, receiver };
-        others(&link.receiver);
+        if other_ids {
+            others(&link.receiver);
+        }
         if tcp {
             link.connected();
         }
@@ -524,6 +550,15 @@ impl Link {
             self.receiver.with_node("in", |node: &TcpSubscriber| (node.received(), node.dropped())).unwrap()
         } else {
             self.receiver.with_node("in", |node: &UdpSubscriber| (node.received(), node.dropped())).unwrap()
+        }
+    }
+
+    /// Messages the subscriber copied to give their fields its IDs
+    fn translated(&mut self) -> u64 {
+        if self.tcp {
+            self.receiver.with_node("in", |node: &TcpSubscriber| node.translated()).unwrap()
+        } else {
+            self.receiver.with_node("in", |node: &UdpSubscriber| node.translated()).unwrap()
         }
     }
 
@@ -606,6 +641,53 @@ fn translated() {
         let Got::Fill(_, last) = link.got()[1].clone() else { panic!("{what}: a fill") };
         assert_eq!(Some(last.legs[1].id), ours, "{what}");
         assert_ne!(last.legs[1].id, msft, "{what}");
+        assert_eq!(link.translated(), 3, "{what}: each message copied");
+        assert_eq!(errors(), Vec::<String>::new(), "{what}");
+    }
+}
+
+/// A subscriber whose tables only the publisher fills gets its IDs while the symbols come in the order of their IDs:
+/// the messages that name only those are published as they came, in the struct and in the elements. A symbol that
+/// comes before one with a smaller index ends the count: the messages that name it, or a symbol after it, are copied.
+#[test]
+fn same_ids() {
+    let _serial = serial();
+    for tcp in [true, false] {
+        let what = if tcp { "TCP" } else { "UDP" };
+        let mut link = Link::same(tcp);
+        let sender = &link.sender;
+        let (aapl, msft) = (stock(sender, "AAPL"), stock(sender, "MSFT"));
+        let call = option(sender, "AAPL C150", aapl, 150);
+        publish(Out::Fill(
+            aapl,
+            FillMsg { stock: id(msft), option: id(call), legs: [id(aapl), SymbolIdOf::default()], ..fill(1) },
+        ));
+        let legs = vec![
+            Leg { stock: id(msft), qty: 10 },
+            Leg { stock: SymbolIdOf::default(), qty: 20 },
+            Leg { stock: id(aapl), qty: 30 },
+        ];
+        publish(Out::Basket(aapl, 7, legs));
+        link.wait((2, 0));
+        assert_eq!(link.translated(), 0, "{what}: as they came");
+
+        let (ibm, goog) = (stock(&link.sender, "IBM"), stock(&link.sender, "GOOG"));
+        publish(Out::Fill(goog, FillMsg { stock: id(goog), ..fill(2) })); // before IBM, of a smaller index
+        publish(Out::Fill(aapl, FillMsg { stock: id(msft), ..fill(3) }));
+        publish(Out::Fill(ibm, FillMsg { stock: id(ibm), ..fill(4) }));
+        link.wait((5, 0));
+        assert_eq!(
+            link.texts(),
+            [
+                "AAPL: 1 MSFT AAPL C150/AAPL AAPL,-",
+                "AAPL: basket 7 MSFTx10 -x20 AAPLx30",
+                "GOOG: 2 GOOG - -,-",
+                "AAPL: 3 MSFT - -,-",
+                "IBM: 4 IBM - -,-"
+            ],
+            "{what}"
+        );
+        assert_eq!(link.translated(), 2, "{what}: GOOG and IBM have other IDs here");
         assert_eq!(errors(), Vec::<String>::new(), "{what}");
     }
 }

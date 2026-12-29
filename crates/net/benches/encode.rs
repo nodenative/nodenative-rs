@@ -7,10 +7,13 @@
 //! ```text
 //! cargo bench -p nodenative-net --bench encode
 //! ROUNDS=50 cargo bench -p nodenative-net --bench encode
+//! MODE=same cargo bench -p nodenative-net --bench encode
 //! ```
 //!
-//! Prints, for each message, the median of ROUNDS rounds (25) of 1000 messages, in ns per message. The machine must be
-//! idle: check `uptime`.
+//! Prints, for each message, the median of ROUNDS rounds (25) of 1000 messages, in ns per message. The subscriber's
+//! table of stocks has another symbol first, so that the IDs differ. With `MODE=same` (`same`, the second argument of
+//! the C++ program), it starts empty, and the messages name the symbols in the order of their IDs at first: its tables
+//! get the publisher's IDs. The machine must be idle: check `uptime`.
 
 use nodenative::config::parse_yaml;
 use nodenative::net::{BenchSource, BenchStream, TcpPublisher, UdpSubscriber, add_nodes};
@@ -57,8 +60,8 @@ const SYMBOLS: usize = 8;
 
 /// Declares the names that the TcpPublisher sends, and publishes nothing: the bench gives it the messages
 struct NamesNode {
-    _plain: Publisher<PlainMsg>,
-    _refs: Publisher<RefMsg>,
+    _plain: Publisher<PlainMsg, StockSym>,
+    _refs: Publisher<RefMsg, StockSym>,
 }
 
 impl Node for NamesNode {
@@ -112,6 +115,7 @@ fn median(values: &mut [u64]) -> f64 {
 fn main() {
     let rounds: usize =
         std::env::var("ROUNDS").map_or(25, |rounds| rounds.parse().expect("ROUNDS: a number"));
+    let same = std::env::var("MODE").is_ok_and(|mode| mode == "same");
     let mut out = engine(
         "  - { name: names, type: Names, thread: feed }
   - { name: node, type: TcpPublisher, thread: io, params: { listen: '127.0.0.1:0', messages: [Plain, Ref], symbols: \
@@ -136,7 +140,7 @@ fn main() {
             qty: i as u64,
             a: SymbolIdOf::new(stock_ids[(i + 1) % SYMBOLS]),
             b: SymbolIdOf::new(stock_ids[(i + 2) % SYMBOLS]),
-            c: SymbolIdOf::new(option_ids[(i + 3) % SYMBOLS]),
+            c: SymbolIdOf::new(option_ids[(if same { i } else { i + 3 }) % SYMBOLS]),
         })
         .collect();
 
@@ -145,8 +149,10 @@ fn main() {
          bench.Plain, Ref: bench.Ref }, symbols: bench.RefStock } }
 ",
     );
-    let other = StockSym { h: MainSymbol::new("OTHER").unwrap(), currency: 0, lot_size: 0 };
-    input.symbol_table::<StockSym>().unwrap().get_index(&other).unwrap(); // other IDs
+    if !same {
+        let other = StockSym { h: MainSymbol::new("OTHER").unwrap(), currency: 0, lot_size: 0 };
+        input.symbol_table::<StockSym>().unwrap().get_index(&other).unwrap(); // other IDs
+    }
 
     println!("{:<8} {:>16} {:>16}", "message", "encode (ns)", "read (ns)");
     let runs = [Records::of("plain", &plain), Records::of("refs", &refs)];
@@ -190,9 +196,15 @@ fn main() {
     for (run, (encoded, read)) in runs.iter().zip(&mut times) {
         println!("{:<8} {:>16.1} {:>16.1}", run.name, median(encoded), median(read));
     }
-    let (received, dropped) =
-        input.with_node("node", |node: &UdpSubscriber| (node.received(), node.dropped())).unwrap();
-    assert_eq!((received, dropped), (((rounds + 1) * MESSAGES * 2) as u64, 0), "received and dropped");
+    let counts = input
+        .with_node("node", |node: &UdpSubscriber| (node.received(), node.dropped(), node.translated()))
+        .unwrap();
+    let copied = if same { 0 } else { (rounds + 1) * MESSAGES }; // the messages with fields
+    assert_eq!(
+        counts,
+        (((rounds + 1) * MESSAGES * 2) as u64, 0, copied as u64),
+        "received, dropped and copied"
+    );
     out.stop().unwrap();
     input.stop().unwrap();
 }

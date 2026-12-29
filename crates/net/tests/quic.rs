@@ -13,8 +13,8 @@ use bytes::{Bytes, BytesMut};
 use nodenative::config::parse_yaml;
 use nodenative::net::{UdpPublisher, UdpSubscriber, add_nodes, wire};
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
-    message,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
+    SymbolIdOf, element, message,
 };
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{
@@ -98,8 +98,8 @@ struct FeedNode {
     levels: u32,
     symbols: Vec<SymbolId>,
     sent: Cell<u64>,
-    quotes: Publisher<QuoteMsg>,
-    books: Publisher<Flex<BookMsg>>,
+    quotes: Publisher<QuoteMsg, MainSymbol>,
+    books: Publisher<Flex<BookMsg>, MainSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
 }
 
@@ -134,7 +134,7 @@ impl FeedNode {
             at => at,
         };
         let symbol = self.symbols[at as usize];
-        self.quotes.publish(symbol, &QuoteMsg { seq }).unwrap();
+        self.quotes.publish(SymbolIdOf::new(symbol), &QuoteMsg { seq }).unwrap();
         if self.levels != 0 && seq.is_multiple_of(10) {
             let mut book = self.book.borrow_mut();
             book.clear();
@@ -142,7 +142,7 @@ impl FeedNode {
             for price in 0..self.levels {
                 book.array_mut(BookMsg::LEVELS).push(Level { price: i64::from(price) }).unwrap();
             }
-            self.books.publish(symbol, &book).unwrap();
+            self.books.publish(SymbolIdOf::new(symbol), &book).unwrap();
         }
         true
     }
@@ -165,7 +165,7 @@ impl Node for RecorderNode {
                 std::thread::sleep(Duration::from_millis(1));
             }
             HOLDING.store(false, Ordering::Release);
-            node.quotes.borrow_mut().push((quote.seq, symbol));
+            node.quotes.borrow_mut().push((quote.seq, symbol.id));
         })?;
         ctx.subscribe::<_, MainSymbol>("Books", |node: &Self, _, book: &Flex<BookMsg>| {
             let levels = book.array(BookMsg::LEVELS);

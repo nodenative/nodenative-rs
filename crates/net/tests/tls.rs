@@ -38,7 +38,7 @@ struct FeedParams {
 struct FeedNode {
     count: u64,
     sent: Cell<u64>,
-    quotes: Publisher<QuoteMsg>,
+    quotes: Publisher<QuoteMsg, NoSymbol>,
 }
 
 impl Node for FeedNode {

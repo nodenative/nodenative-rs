@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId, element,
-    message,
+    Engine, Flex, MainSymbol, Node, NodeContext, NodeResult, Publisher, Record, Registry, SymbolId,
+    SymbolIdOf, element, message,
 };
 use serde::Deserialize;
 
@@ -57,8 +57,8 @@ struct FeedParams {
 struct FeedNode {
     params: FeedParams,
     sent: Cell<u64>,
-    quotes: Publisher<QuoteMsg>,
-    books: Publisher<Flex<BookMsg>>,
+    quotes: Publisher<QuoteMsg, MainSymbol>,
+    books: Publisher<Flex<BookMsg>, MainSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
 }
 
@@ -87,7 +87,9 @@ impl FeedNode {
                 if self.params.ticks.is_empty() { quotes.collect() } else { ticks.collect() };
             for (seq, &(at, levels)) in ticks.iter().enumerate() {
                 let seq = seq as u64;
-                self.quotes.publish(symbol(at), &QuoteMsg { seq, bid: 10 * seq as i64 }).unwrap();
+                self.quotes
+                    .publish(SymbolIdOf::new(symbol(at)), &QuoteMsg { seq, bid: 10 * seq as i64 })
+                    .unwrap();
                 if levels != 0 {
                     let mut book = self.book.borrow_mut();
                     book.clear();
@@ -95,7 +97,7 @@ impl FeedNode {
                     for price in 0..levels {
                         book.array_mut(BookMsg::LEVELS).push(Level { price: price as i64 }).unwrap();
                     }
-                    self.books.publish(symbol(at), &book).unwrap();
+                    self.books.publish(SymbolIdOf::new(symbol(at)), &book).unwrap();
                 }
             }
             self.sent.set(1);
@@ -104,7 +106,7 @@ impl FeedNode {
         }
         if !self.params.gated && sent < self.params.quotes {
             let at = SymbolId(self.params.first + sent % self.params.spread.unwrap_or(4));
-            self.quotes.publish(at, &QuoteMsg { seq: sent, bid: 10 * sent as i64 }).unwrap();
+            self.quotes.publish(SymbolIdOf::new(at), &QuoteMsg { seq: sent, bid: 10 * sent as i64 }).unwrap();
             self.sent.set(sent + 1);
             return true;
         }
@@ -130,18 +132,15 @@ struct KeepNode {
 impl Node for KeepNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let params: KeepParams = ctx.params()?;
-        ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, symbol: SymbolId, quote: &QuoteMsg| {
+        ctx.subscribe::<_, MainSymbol>("Quotes", |node: &Self, symbol, quote: &QuoteMsg| {
             assert_eq!(quote.bid, 10 * quote.seq as i64, "a whole message");
-            node.got.borrow_mut().push(("Quotes", symbol.0, quote.seq, Vec::new()));
+            node.got.borrow_mut().push(("Quotes", symbol.id.0, quote.seq, Vec::new()));
         })?;
         if params.books {
-            ctx.subscribe::<_, MainSymbol>(
-                "Books",
-                |node: &Self, symbol: SymbolId, book: &Flex<BookMsg>| {
-                    let levels = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
-                    node.got.borrow_mut().push(("Books", symbol.0, book.seq, levels));
-                },
-            )?;
+            ctx.subscribe::<_, MainSymbol>("Books", |node: &Self, symbol, book: &Flex<BookMsg>| {
+                let levels = book.array(BookMsg::LEVELS).iter().map(|level| level.price).collect();
+                node.got.borrow_mut().push(("Books", symbol.id.0, book.seq, levels));
+            })?;
         }
         Ok(Self::default())
     }

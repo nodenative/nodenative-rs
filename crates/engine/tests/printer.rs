@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use nodenative::config::parse_yaml;
 use nodenative::{
     Engine, Flex, MainSymbol, MsgPrinter, NoSymbol, Node, NodeContext, NodeResult, Publisher, Record,
-    Registry, SymbolId, element, message,
+    Registry, SymbolId, SymbolIdOf, element, message,
 };
 
 #[message("trading.Order", version = 1)]
@@ -39,9 +39,9 @@ struct OpaqueMsg {
 
 /// Publishes Orders, BookUS and Status
 struct FeedNode {
-    orders: Publisher<OrderMsg>,
-    books: Publisher<Flex<BookMsg>>,
-    status: Publisher<OpaqueMsg>,
+    orders: Publisher<OrderMsg, MainSymbol>,
+    books: Publisher<Flex<BookMsg>, MainSymbol>,
+    status: Publisher<OpaqueMsg, NoSymbol>,
 }
 
 impl Node for FeedNode {
@@ -57,11 +57,11 @@ impl Node for FeedNode {
 impl FeedNode {
     fn order(&self, symbol: SymbolId, id: u64) {
         let order = OrderMsg { order_id: id, price: id as i64 * 10, qty: 3, _pad0: 0 };
-        self.orders.publish(symbol, &order).unwrap();
+        self.orders.publish(SymbolIdOf::new(symbol), &order).unwrap();
     }
 
     fn book(&self, symbol: SymbolId) {
-        self.books.publish(symbol, &book()).unwrap();
+        self.books.publish(SymbolIdOf::new(symbol), &book()).unwrap();
     }
 
     fn status(&self) {

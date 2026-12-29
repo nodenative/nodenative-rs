@@ -228,28 +228,31 @@ fn fits(info: &RecordInfo, capacities: &[u32; MAX_ARRAYS], message: RawRecord<'_
     })
 }
 
-/// Publishes messages of type `M` under one message name. Clones are cheap, and publish the same way.
-pub struct Publisher<M: ?Sized> {
+/// Publishes messages of type `M` about symbols of type `S` under one message name. Clones are cheap, and publish the
+/// same way.
+pub struct Publisher<M: ?Sized, S: ?Sized> {
     route: Rc<Route>,
-    _message: PhantomData<fn(&M)>,
+    _message: PhantomData<fn(&M, &S)>,
 }
 
-impl<M: Message + ?Sized> Publisher<M> {
+impl<M: Message + ?Sized, S: MsgSymbol + ?Sized> Publisher<M, S> {
     /// Calls the subscribers of this thread before it returns, in the order they were added. Doesn't allocate.
+    /// `symbol` is a [`SymbolIdOf<S>`](crate::SymbolIdOf): the ID of another table, or of another level of this one,
+    /// doesn't compile. About [`NoSymbol`](crate::NoSymbol), a [`SymbolId`]: `UNDEFINED`, or any number.
     #[inline]
-    pub fn publish(&self, symbol: SymbolId, message: &M) -> Result<(), PublishError> {
+    pub fn publish(&self, symbol: S::Id, message: &M) -> Result<(), PublishError> {
         // Dispatcher::publisher() checked that the route has the layout of M
-        self.route.publish(symbol, message.raw())
+        self.route.publish(S::to_symbol_id(symbol), message.raw())
     }
 }
 
-impl<M: ?Sized> Clone for Publisher<M> {
+impl<M: ?Sized, S: ?Sized> Clone for Publisher<M, S> {
     fn clone(&self) -> Self {
         Self { route: self.route.clone(), _message: PhantomData }
     }
 }
 
-impl<M: ?Sized> fmt::Debug for Publisher<M> {
+impl<M: ?Sized, S: ?Sized> fmt::Debug for Publisher<M, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Publisher({})", self.route.info)
     }
@@ -406,16 +409,17 @@ impl Dispatcher {
     }
 
     /// Calls `handler` for each message, in the version `M`, about symbols of type `S` ([`NoSymbol`](crate::NoSymbol)
-    /// for none): `subscribe::<BookMsg, StockSym>(node, handler)`. The dispatcher keeps `node` as its subscriber.
+    /// for none): `subscribe::<BookMsg, StockSym>(node, handler)`. The handler takes the symbol as
+    /// [`S::Id`](MsgSymbol::Id), a [`SymbolIdOf<S>`](crate::SymbolIdOf). The dispatcher keeps `node` as its subscriber.
     pub fn subscribe<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
         &self,
         node: Option<&str>,
-        handler: impl Fn(SymbolId, &M) + 'static,
+        handler: impl Fn(S::Id, &M) + 'static,
     ) -> Result<(), DispatchError> {
         self.check(M::INFO, node)?;
         self.add_subscriber(Endpoint::new(node, M::INFO, S::msg_symbols(), true), move |symbol, raw| {
             // SAFETY: the subscriber is registered with M::INFO, so it gets records that read as it
-            handler(symbol, unsafe { M::from_raw(raw) });
+            handler(S::from_symbol_id(symbol), unsafe { M::from_raw(raw) });
         });
         Ok(())
     }
@@ -461,7 +465,7 @@ impl Dispatcher {
     pub fn publisher<M: Message + ?Sized, S: MsgSymbol + ?Sized>(
         &self,
         node: Option<&str>,
-    ) -> Result<Publisher<M>, DispatchError> {
+    ) -> Result<Publisher<M, S>, DispatchError> {
         Ok(Publisher {
             route: self.add_route(Endpoint::new(node, M::INFO, S::msg_symbols(), true), false)?,
             _message: PhantomData,

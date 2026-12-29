@@ -242,6 +242,18 @@ first version of the benches (the counts are not in `bench/results`):
 | book of 10 levels, 1 subscriber | 163 | 164 | 185 | 199 |
 | book v1, a v1 and a v2 subscriber (copy) | 997 | 974 | 905 | 924 |
 
+### Typed publishers
+
+A `Publisher<M, S>` takes `SymbolIdOf<S>`, and a handler gets it ([symbols of a
+message](nodes.md#symbols-of-a-message)). Neither costs anything: [codegen.rs](../crates/nodenative/benches/codegen.rs),
+the mirror of `msg_publisher_codegen.cpp` of nodenative, has a publish about a stock and one about no symbol, which
+takes a `SymbolId`, and a handler of each. `python3 bench/codegen.py` compiles it to assembly with the release profile
+and compares each pair. LLVM keeps one function of each: the code is the same, 6 instructions for the publish (a jump to
+the route's) and 6 for the call of the handler. `SymbolIdOf<S>` is 8 bytes, passed in a register like the `SymbolId`. To
+check the script, a conversion that does something about no symbol (`SymbolId(id.0 ^ 2)`) gave 7 instructions against 6
+in both pairs. rustc 1.100.1, x86_64-apple-darwin:
+[2026-12-28-i9-9980HK-codegen-typed-publisher.txt](../bench/results/2026-12-28-i9-9980HK-codegen-typed-publisher.txt).
+
 ## Rings
 
 The time of a frame of 32 bytes through a ring of 1024 slots, in ns. The sizes and the cases are the same in both, and
@@ -1079,6 +1091,40 @@ of `RandomState` per message (the table of what a stream sent was made there whe
 128 bytes of array descriptors cleared and copied per message, for messages without arrays. The table is now made where
 the first symbol of a table goes, and a descriptor is read when a field in the elements of its array comes.
 
+With the same IDs (`MODE=same`: the subscriber's tables start empty, and the messages first name the symbols in the
+order of their IDs), a message with 3 fields is published as it came: a comparison per field, no copy, no lookup
+([SymbolIdOf fields](network.md#symbolidof-fields)). `ROUNDS=200 bench/encode.sh 15` in both modes ran C++ (`0886f25`,
+`-O2`), Rust before (`5cd649b`, with the mode of the bench) and Rust after in turns, the Rust builds with functions and
+loops aligned to 64, 2026-12-28 15:13, load 2.9 (5.9 over 5 minutes: indicative): [other
+IDs](../bench/results/2026-12-28-i9-9980HK-encode-same-ids-final-other.tsv), [same
+IDs](../bench/results/2026-12-28-i9-9980HK-encode-same-ids-final-same.tsv). Medians of the 15 turns, in ns per read of a
+message with 3 fields:
+
+| | Rust before | Rust after | C++ |
+|---|---:|---:|---:|
+| other IDs | 48.2 | 48.6 | 45.0 |
+| same IDs | 44.3 | 35.1 | 35.5 |
+
+The reads without fields, whose code didn't change, moved by -1.7 ns (other IDs) and +1.8 (same IDs) from before to
+after: the spread of the turns. Before it, five designs of the check, and none, ran with before in turns (read of the
+message with 3 fields: [designs](../bench/results/2026-12-28-i9-9980HK-encode-same-ids-designs.tsv), loads 2.4 to 4.7):
+
+| Design | Other IDs | Same IDs | Before: other, same |
+|---|---:|---:|---:|
+| The check in `handle_message`, inline | 48.6 | 33.6 | 40.8, 42.2 |
+| The check and the copy out of line (`with_our_ids`) | 43.7 | 35.4 | 40.8, 42.2 |
+| Out of line, skipped while no map of the publisher has the same IDs | 41.5 | 37.1 | 41.9, 41.4 |
+| The limit of each field kept per name, instead of its map | 42.7 | 33.5 | 42.1, 41.6 |
+| The struct's IDs in one list with their limits (kept) | 41.3 | 32.0 | 42.1, 41.6 |
+| No check, the message as it came (wrong: what the check costs) | 43.0 | 28.4 | 42.1, 41.6 |
+
+Inline, the check cost the messages with other IDs 8 ns; out of line, 2 to 3; skipped while no map of the publisher has
+the same IDs, nothing. The count of each field's map kept per name, instead of the map looked up per field, took 2.3 ns
+from the same IDs (39.1 to 36.8 in its run); the struct's IDs in one list, without the loop over the places that checks
+the sizes of an older version, 1.5 more. With 3 fields the check costs 3.6 ns over none. Fields in the elements of an
+array take the loop over the places, with the count of each field. C++ checks with a flat list of the fields' offsets
+too, and also copies with it.
+
 The announcement of [announce.rs](../crates/net/benches/announce.rs) ([Symbols of another
 level](#symbols-of-another-level)), before (`1c782be`) and after, aligned builds, in turns, 5 rounds: its first run was
 slower after in 5 rounds of 5, 1850 against 1752 µs
@@ -1855,6 +1901,7 @@ On an idle machine (check `uptime` before and after), from the root of the repos
 
 ```bash
 cargo bench -p nodenative --bench dispatcher           # Dispatcher; CASE=book: the cases with this text
+python3 bench/codegen.py                               # Typed publishers: the same instructions as untyped
 cargo bench -p nodenative-channel --bench ring         # Rings
 cargo bench -p nodenative-channel --bench lvc          # LVC
 cargo bench -p nodenative-channel --bench lvc_cycle    # Cycle cache

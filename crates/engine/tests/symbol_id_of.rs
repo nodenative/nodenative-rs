@@ -32,7 +32,7 @@ struct FillMsg {
 
 /// Publishes Fills, for the printer
 struct FillFeed {
-    _fills: Publisher<FillMsg>,
+    _fills: Publisher<FillMsg, RefStockSym>,
 }
 
 impl Node for FillFeed {

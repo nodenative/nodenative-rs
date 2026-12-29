@@ -9,8 +9,8 @@ use common::*;
 use std::sync::Arc;
 
 use nodenative::{
-    DispatchError, Dispatcher, Flex, MainSymbol, Message, MsgSymbols, NoSymbol, PublishError, Publisher,
-    RawRecord, Record, SymbolId, SymbolStore, element, message, symbol,
+    DispatchError, Dispatcher, Flex, MainSymbol, Message, MsgSymbol, MsgSymbols, NoSymbol, PublishError,
+    Publisher, RawRecord, Record, SymbolId, SymbolIdOf, SymbolStore, element, message, symbol,
 };
 
 /// The symbol of a message, its content, and where it was
@@ -347,7 +347,7 @@ fn capacities() {
 fn nested_conversions() {
     // A handler publishes again: each converted message keeps its own memory
     let orders = Dispatcher::of::<OrderV2Msg>("Orders", &[]).unwrap();
-    let old: Publisher<OrderMsg> = orders.publisher::<_, NoSymbol>(None).unwrap();
+    let old: Publisher<OrderMsg, NoSymbol> = orders.publisher::<_, NoSymbol>(None).unwrap();
     let seen = Rc::new(RefCell::new(Vec::new()));
     let deepest = Rc::new(Cell::new(Ok(())));
     let (publisher, keep, result) = (old.clone(), seen.clone(), deepest.clone());
@@ -604,6 +604,38 @@ fn symbols_of_publishers_and_subscribers() {
     status.subscribe_raw(None, MsgSymbols::Any, |_, _| ()).unwrap();
     assert_eq!(status.symbols(), Ok(MsgSymbols::None));
     status.start().unwrap();
+}
+
+#[test]
+fn ids_of_the_symbol_type() {
+    let book = Dispatcher::of::<BoolMsg>("Book", &[]).unwrap();
+    let got = Rc::new(RefCell::new(Vec::new()));
+    let keep = got.clone();
+    book.subscribe::<BoolMsg, StockSym>(None, move |stock: SymbolIdOf<StockSym>, _| {
+        keep.borrow_mut().push(stock.id)
+    })
+    .unwrap();
+    let keep = got.clone();
+    book.subscribe::<BoolMsg, MainSymbol>(None, move |symbol, _| keep.borrow_mut().push(symbol.id)).unwrap();
+    let options = book.publisher::<BoolMsg, OptionSym>(None).unwrap();
+    book.start().unwrap();
+    options.publish(SymbolIdOf::new(SymbolId(3)), &BoolMsg::default()).unwrap();
+    assert_eq!(*got.borrow(), [SymbolId(3), SymbolId(3)], "one ID at every level");
+
+    let status = Dispatcher::of::<BoolMsg>("Status", &[]).unwrap();
+    let keep = got.clone();
+    status
+        .subscribe::<BoolMsg, NoSymbol>(None, move |symbol: SymbolId, _| keep.borrow_mut().push(symbol))
+        .unwrap();
+    let publisher = status.publisher::<BoolMsg, NoSymbol>(None).unwrap();
+    status.start().unwrap();
+    publisher.publish(SymbolId(42), &BoolMsg::default()).unwrap();
+    publisher.publish(SymbolId::UNDEFINED, &BoolMsg::default()).unwrap();
+    assert_eq!(got.borrow()[2..], [SymbolId(42), SymbolId::UNDEFINED], "any number about no symbol");
+
+    assert_eq!(StockSym::from_symbol_id(SymbolId(5)), SymbolIdOf::<StockSym>::new(SymbolId(5)));
+    assert_eq!(StockSym::to_symbol_id(SymbolIdOf::new(SymbolId(5))), SymbolId(5));
+    assert_eq!(NoSymbol::from_symbol_id(SymbolId(5)), SymbolId(5));
 }
 
 #[test]

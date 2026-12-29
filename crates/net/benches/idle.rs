@@ -23,7 +23,7 @@ struct TickMsg {
 
 /// Publishes nothing: the name `Ticks` exists, and the publisher sends it
 struct SourceNode {
-    _ticks: Publisher<TickMsg>,
+    _ticks: Publisher<TickMsg, NoSymbol>,
 }
 
 impl Node for SourceNode {

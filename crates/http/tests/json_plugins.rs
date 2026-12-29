@@ -89,7 +89,7 @@ impl Node for Recorder {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         ctx.subscribe::<_, MainSymbol>("Orders", |_: &Self, symbol, order: &OrderMsg| {
             let thread = std::thread::current().id();
-            ORDERS.lock().unwrap().push((symbol, order.order_id, order.qty, thread));
+            ORDERS.lock().unwrap().push((symbol.id, order.order_id, order.qty, thread));
         })?;
         Ok(Self)
     }

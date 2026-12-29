@@ -6,7 +6,7 @@ use std::rc::Rc;
 use nodenative::config::{Value, parse_yaml};
 use nodenative::{
     Dispatcher, Engine, Flex, MainSymbol, MsgSymbols, NoSymbol, Node, NodeContext, NodeResult, PublishError,
-    Publisher, Registry, SymbolId, element, message, symbol,
+    Publisher, Registry, SymbolId, SymbolIdOf, element, message, symbol,
 };
 use serde::Deserialize;
 
@@ -102,7 +102,7 @@ impl Node for RecordingNode {
 /// Publishes the status of its venue when it starts publishing
 struct StatusNode {
     venue: SymbolId,
-    status: Publisher<BoolMsg>,
+    status: Publisher<BoolMsg, MainSymbol>,
 }
 
 #[derive(Deserialize)]
@@ -121,7 +121,7 @@ impl Node for StatusNode {
         })
     }
     fn start_publish(&self) -> NodeResult {
-        Ok(self.status.publish(self.venue, &BoolMsg { value: 1 })?)
+        Ok(self.status.publish(SymbolIdOf::new(self.venue), &BoolMsg { value: 1 })?)
     }
 }
 
@@ -148,8 +148,8 @@ impl Node for WatchNode {
 }
 
 impl WatchNode {
-    fn on_status(&self, symbol: SymbolId, status: &BoolMsg) {
-        self.received.borrow_mut().push((symbol, status.value));
+    fn on_status(&self, symbol: SymbolIdOf<MainSymbol>, status: &BoolMsg) {
+        self.received.borrow_mut().push((symbol.id, status.value));
     }
 }
 
@@ -295,7 +295,10 @@ fn dropping_the_engine_stops_it_and_frees_the_nodes() {
     drop(engine);
     assert!(phases().ends_with("Recording:stop_receive"));
     assert_eq!(Rc::strong_count(&watch), 1, "no cycle keeps the node");
-    assert_eq!(publisher.publish(SymbolId(0), &BoolMsg::default()), Err(PublishError::NotStarted));
+    assert_eq!(
+        publisher.publish(SymbolIdOf::new(SymbolId(0)), &BoolMsg::default()),
+        Err(PublishError::NotStarted)
+    );
 }
 
 const STATUS: &str = "

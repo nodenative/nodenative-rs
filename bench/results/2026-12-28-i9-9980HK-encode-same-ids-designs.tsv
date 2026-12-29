@@ -1,0 +1,469 @@
+# encode.rs, read of a message with 3 SymbolIdOf fields (refs), ns per message, the median of the rounds of each program
+# run; MODE other (the subscriber has its own symbol first) and same (its tables get the publisher's IDs). The designs
+# of the check, in turns, each run:
+# same-turns: functions aligned to 64 (-align-all-functions=6); before = 5cd649b, inline = the check in handle_message and translated() out of line, outline = both in with_our_ids(), out of line; 7 turns of ROUNDS=25; 14:44, load 2.9
+# same-turns-loops: functions and loops aligned to 64 (-align-all-functions=6 -align-loops=64), as all the runs below; the same three designs; 7 turns of ROUNDS=25; 14:52, load 2.7
+# same-turns-flag15: before, outline, and flag = outline that skips the check while no map of the source has the same IDs; 15 turns of ROUNDS=25; 14:55, load 2.4
+# same-nocheck: MODE=same only: before, flag, and nocheck = flag without the check once a map has the same IDs (wrong, the cost of the check); the second number is plain; 15 turns of ROUNDS=200; 15:00, load 4.4
+# same-limits: before, flag, limits = the same of the map of each field kept per name (no lookup of the map per field), nocheck; 15 turns of ROUNDS=200; 15:03, load 4.5 to 4.7: indicative
+# same-flat: before, limits, flat = limits with the IDs of the struct in one list with their limits (kept), nocheck; 15 turns of ROUNDS=200; 15:06, load 3.2
+run	mode	build	turn	read_ns	plain_read_ns
+same-turns	other	before	1	52.9	
+same-turns	other	inline	1	55.2	
+same-turns	other	outline	1	43.5	
+same-turns	other	before	2	41.9	
+same-turns	other	inline	2	46.1	
+same-turns	other	outline	2	43.1	
+same-turns	other	before	3	40.0	
+same-turns	other	inline	3	46.0	
+same-turns	other	outline	3	42.0	
+same-turns	other	before	4	40.6	
+same-turns	other	inline	4	48.0	
+same-turns	other	outline	4	44.9	
+same-turns	other	before	5	42.8	
+same-turns	other	inline	5	47.8	
+same-turns	other	outline	5	43.2	
+same-turns	other	before	6	41.1	
+same-turns	other	inline	6	46.4	
+same-turns	other	outline	6	42.9	
+same-turns	other	before	7	41.1	
+same-turns	other	inline	7	47.2	
+same-turns	other	outline	7	42.6	
+same-turns	same	before	1	39.9	
+same-turns	same	inline	1	33.8	
+same-turns	same	outline	1	36.4	
+same-turns	same	before	2	41.5	
+same-turns	same	inline	2	33.5	
+same-turns	same	outline	2	36.6	
+same-turns	same	before	3	40.8	
+same-turns	same	inline	3	33.9	
+same-turns	same	outline	3	35.9	
+same-turns	same	before	4	40.0	
+same-turns	same	inline	4	36.2	
+same-turns	same	outline	4	36.7	
+same-turns	same	before	5	40.0	
+same-turns	same	inline	5	34.7	
+same-turns	same	outline	5	36.5	
+same-turns	same	before	6	39.1	
+same-turns	same	inline	6	34.0	
+same-turns	same	outline	6	36.4	
+same-turns	same	before	7	40.1	
+same-turns	same	inline	7	33.7	
+same-turns	same	outline	7	36.4	
+same-turns-loops	other	before	1	48.3	23.1
+same-turns-loops	other	inline	1	52.8	22.6
+same-turns-loops	other	outline	1	41.8	22.8
+same-turns-loops	other	before	2	38.3	23.1
+same-turns-loops	other	inline	2	47.7	23.7
+same-turns-loops	other	outline	2	42.5	23.2
+same-turns-loops	other	before	3	39.3	23.7
+same-turns-loops	other	inline	3	47.3	23.6
+same-turns-loops	other	outline	3	44.9	23.9
+same-turns-loops	other	before	4	40.8	23.7
+same-turns-loops	other	inline	4	48.7	24.3
+same-turns-loops	other	outline	4	43.5	23.8
+same-turns-loops	other	before	5	41.0	23.7
+same-turns-loops	other	inline	5	48.6	23.7
+same-turns-loops	other	outline	5	44.3	24.3
+same-turns-loops	other	before	6	41.3	23.7
+same-turns-loops	other	inline	6	47.3	23.6
+same-turns-loops	other	outline	6	43.7	23.9
+same-turns-loops	other	before	7	39.6	23.7
+same-turns-loops	other	inline	7	50.4	23.5
+same-turns-loops	other	outline	7	43.9	23.7
+same-turns-loops	same	before	1	42.2	23.7
+same-turns-loops	same	inline	1	33.6	23.6
+same-turns-loops	same	outline	1	35.2	23.7
+same-turns-loops	same	before	2	39.6	23.6
+same-turns-loops	same	inline	2	33.3	25.4
+same-turns-loops	same	outline	2	34.5	23.2
+same-turns-loops	same	before	3	38.7	23.2
+same-turns-loops	same	inline	3	32.5	23.6
+same-turns-loops	same	outline	3	37.0	27.6
+same-turns-loops	same	before	4	44.7	41.7
+same-turns-loops	same	inline	4	38.8	25.5
+same-turns-loops	same	outline	4	37.1	24.9
+same-turns-loops	same	before	5	43.9	24.9
+same-turns-loops	same	inline	5	40.7	24.9
+same-turns-loops	same	outline	5	36.7	25.0
+same-turns-loops	same	before	6	43.1	24.8
+same-turns-loops	same	inline	6	35.1	23.7
+same-turns-loops	same	outline	6	35.2	23.8
+same-turns-loops	same	before	7	40.6	23.9
+same-turns-loops	same	inline	7	32.7	27.3
+same-turns-loops	same	outline	7	35.4	23.2
+same-turns-flag15	other	before	1	48.5	
+same-turns-flag15	other	outline	1	44.5	
+same-turns-flag15	other	flag	1	41.4	
+same-turns-flag15	other	before	2	39.2	
+same-turns-flag15	other	outline	2	43.5	
+same-turns-flag15	other	flag	2	43.8	
+same-turns-flag15	other	before	3	41.8	
+same-turns-flag15	other	outline	3	44.2	
+same-turns-flag15	other	flag	3	41.1	
+same-turns-flag15	other	before	4	40.5	
+same-turns-flag15	other	outline	4	43.3	
+same-turns-flag15	other	flag	4	41.2	
+same-turns-flag15	other	before	5	39.3	
+same-turns-flag15	other	outline	5	43.8	
+same-turns-flag15	other	flag	5	41.4	
+same-turns-flag15	other	before	6	43.3	
+same-turns-flag15	other	outline	6	51.9	
+same-turns-flag15	other	flag	6	49.0	
+same-turns-flag15	other	before	7	48.1	
+same-turns-flag15	other	outline	7	49.1	
+same-turns-flag15	other	flag	7	40.3	
+same-turns-flag15	other	before	8	40.4	
+same-turns-flag15	other	outline	8	43.3	
+same-turns-flag15	other	flag	8	42.3	
+same-turns-flag15	other	before	9	42.6	
+same-turns-flag15	other	outline	9	43.7	
+same-turns-flag15	other	flag	9	41.5	
+same-turns-flag15	other	before	10	43.1	
+same-turns-flag15	other	outline	10	43.3	
+same-turns-flag15	other	flag	10	41.4	
+same-turns-flag15	other	before	11	39.4	
+same-turns-flag15	other	outline	11	43.6	
+same-turns-flag15	other	flag	11	41.5	
+same-turns-flag15	other	before	12	41.9	
+same-turns-flag15	other	outline	12	43.2	
+same-turns-flag15	other	flag	12	42.8	
+same-turns-flag15	other	before	13	39.5	
+same-turns-flag15	other	outline	13	43.4	
+same-turns-flag15	other	flag	13	41.4	
+same-turns-flag15	other	before	14	48.2	
+same-turns-flag15	other	outline	14	47.5	
+same-turns-flag15	other	flag	14	48.9	
+same-turns-flag15	other	before	15	68.9	
+same-turns-flag15	other	outline	15	53.6	
+same-turns-flag15	other	flag	15	51.3	
+same-turns-flag15	same	before	1	47.1	
+same-turns-flag15	same	outline	1	37.0	
+same-turns-flag15	same	flag	1	39.0	
+same-turns-flag15	same	before	2	41.1	
+same-turns-flag15	same	outline	2	36.9	
+same-turns-flag15	same	flag	2	37.0	
+same-turns-flag15	same	before	3	41.4	
+same-turns-flag15	same	outline	3	35.2	
+same-turns-flag15	same	flag	3	37.1	
+same-turns-flag15	same	before	4	45.3	
+same-turns-flag15	same	outline	4	35.2	
+same-turns-flag15	same	flag	4	36.8	
+same-turns-flag15	same	before	5	41.9	
+same-turns-flag15	same	outline	5	35.0	
+same-turns-flag15	same	flag	5	36.6	
+same-turns-flag15	same	before	6	39.3	
+same-turns-flag15	same	outline	6	35.3	
+same-turns-flag15	same	flag	6	36.9	
+same-turns-flag15	same	before	7	40.8	
+same-turns-flag15	same	outline	7	34.4	
+same-turns-flag15	same	flag	7	35.9	
+same-turns-flag15	same	before	8	43.4	
+same-turns-flag15	same	outline	8	34.6	
+same-turns-flag15	same	flag	8	36.7	
+same-turns-flag15	same	before	9	39.4	
+same-turns-flag15	same	outline	9	35.3	
+same-turns-flag15	same	flag	9	36.2	
+same-turns-flag15	same	before	10	38.5	
+same-turns-flag15	same	outline	10	35.2	
+same-turns-flag15	same	flag	10	37.1	
+same-turns-flag15	same	before	11	39.3	
+same-turns-flag15	same	outline	11	42.1	
+same-turns-flag15	same	flag	11	45.1	
+same-turns-flag15	same	before	12	53.6	
+same-turns-flag15	same	outline	12	35.3	
+same-turns-flag15	same	flag	12	37.2	
+same-turns-flag15	same	before	13	39.5	
+same-turns-flag15	same	outline	13	40.2	
+same-turns-flag15	same	flag	13	44.5	
+same-turns-flag15	same	before	14	50.1	
+same-turns-flag15	same	outline	14	43.2	
+same-turns-flag15	same	flag	14	45.9	
+same-turns-flag15	same	before	15	49.5	
+same-turns-flag15	same	outline	15	43.0	
+same-turns-flag15	same	flag	15	47.0	
+same-nocheck	same	before	1	51.9	27.6
+same-nocheck	same	flag	1	42.9	27.4
+same-nocheck	same	nocheck	1	31.9	27.7
+same-nocheck	same	before	2	45.3	27.6
+same-nocheck	same	flag	2	43.7	28.2
+same-nocheck	same	nocheck	2	36.4	27.9
+same-nocheck	same	before	3	50.9	27.5
+same-nocheck	same	flag	3	43.2	27.7
+same-nocheck	same	nocheck	3	31.4	27.7
+same-nocheck	same	before	4	43.6	24.8
+same-nocheck	same	flag	4	38.8	24.5
+same-nocheck	same	nocheck	4	27.9	24.5
+same-nocheck	same	before	5	40.5	24.8
+same-nocheck	same	flag	5	38.3	24.9
+same-nocheck	same	nocheck	5	28.3	24.9
+same-nocheck	same	before	6	41.3	25.3
+same-nocheck	same	flag	6	37.2	24.3
+same-nocheck	same	nocheck	6	28.4	24.9
+same-nocheck	same	before	7	43.6	24.8
+same-nocheck	same	flag	7	40.3	25.0
+same-nocheck	same	nocheck	7	29.6	26.8
+same-nocheck	same	before	8	46.1	27.6
+same-nocheck	same	flag	8	42.4	25.5
+same-nocheck	same	nocheck	8	28.5	25.5
+same-nocheck	same	before	9	42.0	24.8
+same-nocheck	same	flag	9	38.8	26.9
+same-nocheck	same	nocheck	9	31.4	27.7
+same-nocheck	same	before	10	46.1	27.5
+same-nocheck	same	flag	10	43.3	27.8
+same-nocheck	same	nocheck	10	31.5	27.3
+same-nocheck	same	before	11	50.7	27.8
+same-nocheck	same	flag	11	42.9	27.7
+same-nocheck	same	nocheck	11	31.7	27.7
+same-nocheck	same	before	12	51.4	27.4
+same-nocheck	same	flag	12	42.9	27.8
+same-nocheck	same	nocheck	12	31.8	27.6
+same-nocheck	same	before	13	48.1	27.7
+same-nocheck	same	flag	13	42.6	27.4
+same-nocheck	same	nocheck	13	30.4	26.1
+same-nocheck	same	before	14	41.5	25.6
+same-nocheck	same	flag	14	37.8	24.5
+same-nocheck	same	nocheck	14	28.5	23.9
+same-nocheck	same	before	15	41.6	26.6
+same-nocheck	same	flag	15	41.4	23.8
+same-nocheck	same	nocheck	15	27.3	23.8
+same-limits	other	before	1	41.0	
+same-limits	other	flag	1	43.8	
+same-limits	other	limits	1	42.7	
+same-limits	other	nocheck	1	44.9	
+same-limits	other	before	2	41.1	
+same-limits	other	flag	2	43.6	
+same-limits	other	limits	2	49.2	
+same-limits	other	nocheck	2	45.5	
+same-limits	other	before	3	42.8	
+same-limits	other	flag	3	43.6	
+same-limits	other	limits	3	46.7	
+same-limits	other	nocheck	3	49.5	
+same-limits	other	before	4	46.3	
+same-limits	other	flag	4	49.1	
+same-limits	other	limits	4	48.0	
+same-limits	other	nocheck	4	48.6	
+same-limits	other	before	5	44.6	
+same-limits	other	flag	5	47.3	
+same-limits	other	limits	5	46.4	
+same-limits	other	nocheck	5	48.2	
+same-limits	other	before	6	45.2	
+same-limits	other	flag	6	47.9	
+same-limits	other	limits	6	47.6	
+same-limits	other	nocheck	6	49.5	
+same-limits	other	before	7	42.7	
+same-limits	other	flag	7	43.7	
+same-limits	other	limits	7	43.9	
+same-limits	other	nocheck	7	47.5	
+same-limits	other	before	8	46.0	
+same-limits	other	flag	8	46.1	
+same-limits	other	limits	8	47.6	
+same-limits	other	nocheck	8	49.5	
+same-limits	other	before	9	47.0	
+same-limits	other	flag	9	49.9	
+same-limits	other	limits	9	49.6	
+same-limits	other	nocheck	9	49.1	
+same-limits	other	before	10	47.2	
+same-limits	other	flag	10	49.0	
+same-limits	other	limits	10	48.2	
+same-limits	other	nocheck	10	50.7	
+same-limits	other	before	11	48.7	
+same-limits	other	flag	11	47.9	
+same-limits	other	limits	11	46.7	
+same-limits	other	nocheck	11	50.7	
+same-limits	other	before	12	47.8	
+same-limits	other	flag	12	50.3	
+same-limits	other	limits	12	49.4	
+same-limits	other	nocheck	12	49.9	
+same-limits	other	before	13	45.6	
+same-limits	other	flag	13	48.9	
+same-limits	other	limits	13	49.3	
+same-limits	other	nocheck	13	49.7	
+same-limits	other	before	14	45.7	
+same-limits	other	flag	14	47.4	
+same-limits	other	limits	14	47.9	
+same-limits	other	nocheck	14	46.9	
+same-limits	other	before	15	46.0	
+same-limits	other	flag	15	47.1	
+same-limits	other	limits	15	47.7	
+same-limits	other	nocheck	15	44.4	
+same-limits	same	before	1	40.9	
+same-limits	same	flag	1	37.9	
+same-limits	same	limits	1	33.5	
+same-limits	same	nocheck	1	27.9	
+same-limits	same	before	2	42.1	
+same-limits	same	flag	2	37.3	
+same-limits	same	limits	2	35.7	
+same-limits	same	nocheck	2	27.9	
+same-limits	same	before	3	43.9	
+same-limits	same	flag	3	43.0	
+same-limits	same	limits	3	36.9	
+same-limits	same	nocheck	3	31.3	
+same-limits	same	before	4	46.5	
+same-limits	same	flag	4	39.1	
+same-limits	same	limits	4	35.3	
+same-limits	same	nocheck	4	27.7	
+same-limits	same	before	5	40.4	
+same-limits	same	flag	5	38.4	
+same-limits	same	limits	5	33.5	
+same-limits	same	nocheck	5	28.4	
+same-limits	same	before	6	40.2	
+same-limits	same	flag	6	38.6	
+same-limits	same	limits	6	36.6	
+same-limits	same	nocheck	6	30.5	
+same-limits	same	before	7	43.7	
+same-limits	same	flag	7	41.3	
+same-limits	same	limits	7	37.5	
+same-limits	same	nocheck	7	32.0	
+same-limits	same	before	8	45.1	
+same-limits	same	flag	8	39.1	
+same-limits	same	limits	8	36.9	
+same-limits	same	nocheck	8	29.2	
+same-limits	same	before	9	45.9	
+same-limits	same	flag	9	42.5	
+same-limits	same	limits	9	36.8	
+same-limits	same	nocheck	9	31.3	
+same-limits	same	before	10	44.6	
+same-limits	same	flag	10	39.0	
+same-limits	same	limits	10	36.4	
+same-limits	same	nocheck	10	30.4	
+same-limits	same	before	11	43.7	
+same-limits	same	flag	11	40.8	
+same-limits	same	limits	11	36.0	
+same-limits	same	nocheck	11	27.7	
+same-limits	same	before	12	43.0	
+same-limits	same	flag	12	37.9	
+same-limits	same	limits	12	38.1	
+same-limits	same	nocheck	12	31.5	
+same-limits	same	before	13	51.1	
+same-limits	same	flag	13	43.0	
+same-limits	same	limits	13	38.3	
+same-limits	same	nocheck	13	32.1	
+same-limits	same	before	14	49.5	
+same-limits	same	flag	14	43.5	
+same-limits	same	limits	14	39.9	
+same-limits	same	nocheck	14	31.5	
+same-limits	same	before	15	47.1	
+same-limits	same	flag	15	43.6	
+same-limits	same	limits	15	40.2	
+same-limits	same	nocheck	15	30.7	
+same-flat	other	before	1	50.1	
+same-flat	other	limits	1	41.0	
+same-flat	other	flat	1	40.5	
+same-flat	other	nocheck	1	42.5	
+same-flat	other	before	2	39.4	
+same-flat	other	limits	2	52.2	
+same-flat	other	flat	2	49.5	
+same-flat	other	nocheck	2	50.5	
+same-flat	other	before	3	39.1	
+same-flat	other	limits	3	41.4	
+same-flat	other	flat	3	48.9	
+same-flat	other	nocheck	3	42.0	
+same-flat	other	before	4	42.4	
+same-flat	other	limits	4	40.7	
+same-flat	other	flat	4	42.5	
+same-flat	other	nocheck	4	42.0	
+same-flat	other	before	5	38.5	
+same-flat	other	limits	5	40.8	
+same-flat	other	flat	5	41.0	
+same-flat	other	nocheck	5	43.0	
+same-flat	other	before	6	40.8	
+same-flat	other	limits	6	47.2	
+same-flat	other	flat	6	48.6	
+same-flat	other	nocheck	6	43.4	
+same-flat	other	before	7	40.0	
+same-flat	other	limits	7	40.8	
+same-flat	other	flat	7	41.0	
+same-flat	other	nocheck	7	43.0	
+same-flat	other	before	8	40.4	
+same-flat	other	limits	8	40.6	
+same-flat	other	flat	8	41.2	
+same-flat	other	nocheck	8	41.7	
+same-flat	other	before	9	46.8	
+same-flat	other	limits	9	42.7	
+same-flat	other	flat	9	44.6	
+same-flat	other	nocheck	9	44.6	
+same-flat	other	before	10	52.3	
+same-flat	other	limits	10	50.8	
+same-flat	other	flat	10	50.9	
+same-flat	other	nocheck	10	45.4	
+same-flat	other	before	11	42.3	
+same-flat	other	limits	11	44.2	
+same-flat	other	flat	11	40.6	
+same-flat	other	nocheck	11	42.8	
+same-flat	other	before	12	42.1	
+same-flat	other	limits	12	43.0	
+same-flat	other	flat	12	41.0	
+same-flat	other	nocheck	12	42.3	
+same-flat	other	before	13	42.1	
+same-flat	other	limits	13	40.9	
+same-flat	other	flat	13	41.3	
+same-flat	other	nocheck	13	47.7	
+same-flat	other	before	14	52.1	
+same-flat	other	limits	14	47.2	
+same-flat	other	flat	14	43.1	
+same-flat	other	nocheck	14	50.3	
+same-flat	other	before	15	38.9	
+same-flat	other	limits	15	43.7	
+same-flat	other	flat	15	41.2	
+same-flat	other	nocheck	15	49.5	
+same-flat	same	before	1	42.1	
+same-flat	same	limits	1	32.1	
+same-flat	same	flat	1	29.2	
+same-flat	same	nocheck	1	26.5	
+same-flat	same	before	2	41.1	
+same-flat	same	limits	2	31.9	
+same-flat	same	flat	2	30.8	
+same-flat	same	nocheck	2	26.6	
+same-flat	same	before	3	41.2	
+same-flat	same	limits	3	33.5	
+same-flat	same	flat	3	33.4	
+same-flat	same	nocheck	3	26.6	
+same-flat	same	before	4	40.8	
+same-flat	same	limits	4	33.3	
+same-flat	same	flat	4	33.4	
+same-flat	same	nocheck	4	33.1	
+same-flat	same	before	5	54.2	
+same-flat	same	limits	5	34.9	
+same-flat	same	flat	5	36.5	
+same-flat	same	nocheck	5	33.2	
+same-flat	same	before	6	49.2	
+same-flat	same	limits	6	40.0	
+same-flat	same	flat	6	36.5	
+same-flat	same	nocheck	6	28.4	
+same-flat	same	before	7	44.8	
+same-flat	same	limits	7	32.7	
+same-flat	same	flat	7	29.8	
+same-flat	same	nocheck	7	27.3	
+same-flat	same	before	8	41.6	
+same-flat	same	limits	8	32.0	
+same-flat	same	flat	8	29.2	
+same-flat	same	nocheck	8	29.8	
+same-flat	same	before	9	41.0	
+same-flat	same	limits	9	38.0	
+same-flat	same	flat	9	32.0	
+same-flat	same	nocheck	9	29.1	
+same-flat	same	before	10	53.5	
+same-flat	same	limits	10	40.8	
+same-flat	same	flat	10	34.6	
+same-flat	same	nocheck	10	28.4	
+same-flat	same	before	11	46.5	
+same-flat	same	limits	11	33.6	
+same-flat	same	flat	11	36.5	
+same-flat	same	nocheck	11	33.1	
+same-flat	same	before	12	47.7	
+same-flat	same	limits	12	34.4	
+same-flat	same	flat	12	36.7	
+same-flat	same	nocheck	12	29.7	
+same-flat	same	before	13	39.5	
+same-flat	same	limits	13	34.2	
+same-flat	same	flat	13	30.7	
+same-flat	same	nocheck	13	26.9	
+same-flat	same	before	14	41.5	
+same-flat	same	limits	14	32.1	
+same-flat	same	flat	14	30.5	
+same-flat	same	nocheck	14	27.2	
+same-flat	same	before	15	38.7	
+same-flat	same	limits	15	32.6	
+same-flat	same	flat	15	29.2	
+same-flat	same	nocheck	15	27.2	

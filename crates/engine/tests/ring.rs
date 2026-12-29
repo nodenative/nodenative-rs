@@ -41,8 +41,8 @@ struct FeedParams {
 struct FeedNode {
     params: FeedParams,
     sent: Cell<u64>,
-    orders: Publisher<OrderMsg>,
-    books: Publisher<Flex<BookMsg>>,
+    orders: Publisher<OrderMsg, NoSymbol>,
+    books: Publisher<Flex<BookMsg>, NoSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
 }
 

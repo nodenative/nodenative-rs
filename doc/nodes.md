@@ -5,7 +5,7 @@ config lists.
 
 ```rust
 use std::cell::Cell;
-use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, message, register_node};
+use nodenative::{MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolIdOf, message, register_node};
 
 #[message("md.Trade", version = 1)]
 struct TradeMsg { price: i64, qty: u64 }
@@ -21,7 +21,7 @@ struct Params {
 struct RiskNode {
     params: Params,
     qty: Cell<u64>,
-    position: Publisher<PositionMsg>,
+    position: Publisher<PositionMsg, MainSymbol>,
 }
 
 impl Node for RiskNode {
@@ -33,7 +33,7 @@ impl Node for RiskNode {
 }
 
 impl RiskNode {
-    fn on_trade(&self, symbol: SymbolId, trade: &TradeMsg) {
+    fn on_trade(&self, symbol: SymbolIdOf<MainSymbol>, trade: &TradeMsg) {
         self.qty.set(self.qty.get() + trade.qty);
         if self.qty.get() <= self.params.limit {
             let _ = self.position.publish(symbol, &PositionMsg { qty: self.qty.get() });
@@ -59,7 +59,7 @@ nodes:
 | `name()`, `info()` | the name of the node, and its whole entry of the config |
 | `params::<P>()` | its `params`, as a type with `serde::Deserialize` |
 | `publish_name(role, default)`, `subscribe_name(...)` | the message name the config gives to a role of the node. Without a default (`None`) the config must have it. A role of the config that the node never asks for fails the start. |
-| `publisher::<M, S>(name, capacities)` | a `Publisher<M>`, with the capacities the node needs for each array. `S` is the symbol type of the messages, see [Symbols of a message](#symbols-of-a-message). |
+| `publisher::<M, S>(name, capacities)` | a `Publisher<M, S>`, with the capacities the node needs for each array. `S` is the symbol type of the messages, see [Symbols of a message](#symbols-of-a-message). |
 | `subscribe::<M, S>(name, Self::method)` | calls the method for each message; a closure works too. `M` can be `_`: the method gives it. |
 | `symbol_table::<S>()` | a [symbol table](symbols.md) of the config |
 | `poll(Self::method)` | calls the method in each turn of the thread, see [Pollers](#pollers) |
@@ -79,6 +79,71 @@ A message comes with the `SymbolId` of the symbol it is about, an index in a [sy
 and subscriber names the symbol type, so that the IDs mean the same symbols for all:
 `ctx.publisher::<BookMsg, StockSym>("Book", &[])`, `ctx.subscribe::<_, StockSym>("Book", Self::on_book)`. `NoSymbol`
 is for a message about no symbol, whose `SymbolId` is `SymbolId::UNDEFINED` or a number of its own.
+
+The compiler checks the symbols a node publishes: `Publisher<BookMsg, StockSym>::publish()` takes a `BookMsg` and a
+`SymbolIdOf<StockSym>`, the ID of a symbol of that table. A handler gets the symbol the same way: `fn on_book(&self,
+stock: SymbolIdOf<StockSym>, book: &BookMsg)`, and `stock.id` is its `SymbolId`. A handler that gets a stock publishes
+about it as it is. About `NoSymbol`, both take a `SymbolId`: `UNDEFINED`, or any number. `MsgSymbol::Id` is the type
+that each takes. It costs nothing: the same instructions ([benchmarks](benchmarks.md#typed-publishers)).
+
+A `SymbolId` doesn't compile; one from `get_index()` is made an ID of its table explicitly,
+`SymbolIdOf::new(stocks.get_index(&key)?)`:
+
+```rust,compile_fail
+# use nodenative::{Dispatcher, MainSymbol, SymbolId, message, symbol};
+# #[message("md.Book", version = 1)]
+# struct BookMsg { bid: i64 }
+# #[symbol("ms.Stock", version = 1)]
+# struct StockSym { #[parent] h: MainSymbol, lot: u64 }
+let book = Dispatcher::of::<BookMsg>("Book", &[])?;
+let publisher = book.publisher::<BookMsg, StockSym>(None)?;
+publisher.publish(SymbolId(7), &BookMsg { bid: 1 })?; // expected `SymbolIdOf<StockSym>`
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Nor does the ID of another table, or of another level of this one:
+
+```rust,compile_fail
+# use nodenative::{Dispatcher, MainSymbol, SymbolId, SymbolIdOf, message, symbol};
+# #[message("md.Book", version = 1)]
+# struct BookMsg { bid: i64 }
+# #[symbol("ms.Stock", version = 1)]
+# struct StockSym { #[parent] h: MainSymbol, lot: u64 }
+let book = Dispatcher::of::<BookMsg>("Book", &[])?;
+let publisher = book.publisher::<BookMsg, StockSym>(None)?;
+let venue: SymbolIdOf<MainSymbol> = SymbolIdOf::new(SymbolId(7));
+publisher.publish(venue, &BookMsg { bid: 1 })?; // expected `SymbolIdOf<StockSym>`
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Nor a handler that takes a `SymbolId` about a symbol type:
+
+```rust,compile_fail
+# use nodenative::{Dispatcher, MainSymbol, SymbolId, message, symbol};
+# #[message("md.Book", version = 1)]
+# struct BookMsg { bid: i64 }
+# #[symbol("ms.Stock", version = 1)]
+# struct StockSym { #[parent] h: MainSymbol, lot: u64 }
+let book = Dispatcher::of::<BookMsg>("Book", &[])?;
+book.subscribe::<BookMsg, StockSym>(None, |stock: SymbolId, _| println!("{stock}"))?; // takes `SymbolIdOf<StockSym>`
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The same, with the types of the table:
+
+```rust
+# use nodenative::{Dispatcher, MainSymbol, SymbolId, SymbolIdOf, message, symbol};
+# #[message("md.Book", version = 1)]
+# struct BookMsg { bid: i64 }
+# #[symbol("ms.Stock", version = 1)]
+# struct StockSym { #[parent] h: MainSymbol, lot: u64 }
+let book = Dispatcher::of::<BookMsg>("Book", &[])?;
+book.subscribe::<BookMsg, StockSym>(None, |stock: SymbolIdOf<StockSym>, _| println!("{}", stock.id))?;
+let publisher = book.publisher::<BookMsg, StockSym>(None)?;
+book.start()?;
+publisher.publish(SymbolIdOf::new(SymbolId(7)), &BookMsg { bid: 1 })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 After `init`, the start checks each message name, and fails with every name whose nodes don't fit together:
 

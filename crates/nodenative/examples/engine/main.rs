@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use nodenative::{
-    MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolId, SymbolTable, message, register_message,
+    MainSymbol, Node, NodeContext, NodeResult, Publisher, SymbolIdOf, SymbolTable, message, register_message,
     register_node,
 };
 use serde::Deserialize;
@@ -22,8 +22,8 @@ register_message!(StatusMsg);
 
 /// Publishes the status of the venue of its params when it starts publishing
 struct StatusNode {
-    venue: SymbolId,
-    status: Publisher<StatusMsg>,
+    venue: SymbolIdOf<MainSymbol>,
+    status: Publisher<StatusMsg, MainSymbol>,
 }
 
 #[derive(Deserialize)]
@@ -35,7 +35,8 @@ struct StatusParams {
 impl Node for StatusNode {
     fn new(ctx: &mut NodeContext<'_, Self>) -> NodeResult<Self> {
         let params: StatusParams = ctx.params()?;
-        let venue = ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new(&params.venue)?)?;
+        let venue =
+            SymbolIdOf::new(ctx.symbol_table::<MainSymbol>()?.get_index(&MainSymbol::new(&params.venue)?)?);
         let status = ctx.publisher::<_, MainSymbol>(&ctx.publish_name("status", None)?, &[])?;
         Ok(Self { venue, status })
     }
@@ -60,11 +61,11 @@ impl Node for PrinterNode {
 }
 
 impl PrinterNode {
-    fn on_status(&self, venue: SymbolId, status: &StatusMsg) {
+    fn on_status(&self, venue: SymbolIdOf<MainSymbol>, status: &StatusMsg) {
         info!(
             node = self.name,
             "{} is {}",
-            self.venues.at(venue),
+            self.venues.at(venue.id),
             if status.up != 0 { "up" } else { "down" }
         );
     }

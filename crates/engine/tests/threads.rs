@@ -65,8 +65,8 @@ struct FeedParams {
 struct FeedNode {
     params: FeedParams,
     sent: Cell<u64>,
-    orders: Publisher<OrderV2Msg>,
-    books: Publisher<Flex<BookMsg>>,
+    orders: Publisher<OrderV2Msg, NoSymbol>,
+    books: Publisher<Flex<BookMsg>, NoSymbol>,
     book: RefCell<Box<Flex<BookMsg>>>,
     _not_send: Rc<()>,
 }
@@ -138,7 +138,7 @@ struct StrategyNode {
     orders: RefCell<Vec<u64>>,
     books: RefCell<Vec<(u64, usize)>>,
     wrong: Cell<u64>,
-    ack: Option<Publisher<OrderMsg>>,
+    ack: Option<Publisher<OrderMsg, NoSymbol>>,
     panic: bool,
 }
 

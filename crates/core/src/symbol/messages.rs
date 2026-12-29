@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::record::{Record, RecordInfo};
-use crate::symbol::{Symbol, SymbolStore};
+use crate::symbol::{Symbol, SymbolId, SymbolIdOf, SymbolStore};
 
 /// The symbol type of messages about no symbol: `ctx.publisher::<StatusMsg, NoSymbol>("Status", &[])`. Their
 /// [`SymbolId`](crate::SymbolId) is `UNDEFINED`, or a number of their own that is not the ID of a symbol.
@@ -18,19 +18,53 @@ pub enum NoSymbol {}
     note = "name a type declared with `#[symbol]`, or `NoSymbol` for messages about no symbol"
 )]
 pub trait MsgSymbol {
+    /// The ID of a symbol of this type, as a [`Publisher`](crate::Publisher) and the handlers of a subscriber take it:
+    /// [`SymbolIdOf<Self>`](crate::SymbolIdOf), checked by the compiler. A [`SymbolId`] for [`NoSymbol`]: any number.
+    type Id: Copy + fmt::Debug;
+
     /// What a publisher or subscriber that names this type names
     fn msg_symbols() -> MsgSymbols;
+
+    /// The ID that the dispatcher carries
+    fn to_symbol_id(id: Self::Id) -> SymbolId;
+
+    /// A [`SymbolId`] of this type's table as an [`Id`](Self::Id): `StockSym::from_symbol_id(stocks.get_index(&key)?)`
+    fn from_symbol_id(symbol: SymbolId) -> Self::Id;
 }
 
 impl<S: Symbol + ?Sized> MsgSymbol for S {
+    type Id = SymbolIdOf<S>;
+
     fn msg_symbols() -> MsgSymbols {
         MsgSymbols::Type(<S as Record>::INFO)
+    }
+
+    #[inline(always)]
+    fn to_symbol_id(id: SymbolIdOf<S>) -> SymbolId {
+        id.id
+    }
+
+    #[inline(always)]
+    fn from_symbol_id(symbol: SymbolId) -> SymbolIdOf<S> {
+        SymbolIdOf::new(symbol)
     }
 }
 
 impl MsgSymbol for NoSymbol {
+    type Id = SymbolId;
+
     fn msg_symbols() -> MsgSymbols {
         MsgSymbols::None
+    }
+
+    #[inline(always)]
+    fn to_symbol_id(id: SymbolId) -> SymbolId {
+        id
+    }
+
+    #[inline(always)]
+    fn from_symbol_id(symbol: SymbolId) -> SymbolId {
+        symbol
     }
 }
 

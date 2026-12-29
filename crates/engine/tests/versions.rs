@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
 use nodenative::{
-    Engine, LvcReader, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, message,
+    Engine, LvcReader, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf,
+    message,
 };
 use serde::Deserialize;
 
@@ -37,7 +38,7 @@ impl OrderV2Msg {
 
 /// Publishes Orders in version 1, when a test asks
 struct FeedNode {
-    orders: Publisher<OrderMsg>,
+    orders: Publisher<OrderMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -48,7 +49,9 @@ impl Node for FeedNode {
 
 impl FeedNode {
     fn order(&self, symbol: u64, order_id: u64) {
-        self.orders.publish(SymbolId(symbol), &OrderMsg { order_id, qty: 1, _pad0: 0 }).unwrap();
+        self.orders
+            .publish(SymbolIdOf::new(SymbolId(symbol)), &OrderMsg { order_id, qty: 1, _pad0: 0 })
+            .unwrap();
     }
 }
 

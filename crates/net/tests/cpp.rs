@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use nodenative::config::parse_yaml;
 use nodenative::net::{TcpPublisher, TcpSubscriber, UdpPublisher, UdpSubscriber, add_nodes};
 use nodenative::{
-    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolTable, message,
+    Engine, MainSymbol, Node, NodeContext, NodeResult, Publisher, Registry, SymbolId, SymbolIdOf,
+    SymbolTable, message,
 };
 
 mod common;
@@ -44,7 +45,7 @@ struct FeedNode {
     sent: Cell<u32>,
     go: Cell<bool>,
     limit: Cell<u32>,
-    statuses: Publisher<StatusMsg>,
+    statuses: Publisher<StatusMsg, MainSymbol>,
 }
 
 impl Node for FeedNode {
@@ -72,7 +73,7 @@ impl FeedNode {
         let up = self.sent.get() + 1;
         self.sent.set(up);
         let symbol = self.venues.find(&venue(up)).unwrap();
-        self.statuses.publish(symbol, &StatusMsg { up, _pad0: 0 }).unwrap();
+        self.statuses.publish(SymbolIdOf::new(symbol), &StatusMsg { up, _pad0: 0 }).unwrap();
         true
     }
 }
@@ -92,7 +93,10 @@ impl Node for CheckNode {
         ctx.subscribe::<_, MainSymbol>("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
             let next = node.count.get() + 1;
             node.count.set(next);
-            if status.up != next || node.venues.get(symbol) != Some(&venue(next)) || symbol == SymbolId(0) {
+            if status.up != next
+                || node.venues.get(symbol.id) != Some(&venue(next))
+                || symbol.id == SymbolId(0)
+            {
                 node.wrong.set(node.wrong.get() + 1);
             }
         })?;
@@ -115,7 +119,7 @@ impl Node for LatestNode {
         venues.get_index(&MainSymbol::new("X")?)?;
         ctx.subscribe::<_, MainSymbol>("VenueStatus", |node: &Self, symbol, status: &StatusMsg| {
             node.count.set(node.count.get() + 1);
-            if node.venues.get(symbol) != Some(&venue(status.up)) {
+            if node.venues.get(symbol.id) != Some(&venue(status.up)) {
                 node.wrong.set(node.wrong.get() + 1);
             }
             node.last[(status.up % 7) as usize].set(status.up);

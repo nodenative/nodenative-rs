@@ -86,7 +86,7 @@ impl<T: Symbol + ?Sized> Feed<T> {
 
 /// Publishes StatusMsg, which is not a symbol
 struct StatusFeed {
-    _status: Publisher<StatusMsg>,
+    _status: Publisher<StatusMsg, NoSymbol>,
 }
 
 impl Node for StatusFeed {

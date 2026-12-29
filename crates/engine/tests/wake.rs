@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use nodenative::config::parse_yaml;
 use nodenative::{
     Engine, MainSymbol, MsgSymbols, Node, NodeContext, NodeResult, NodeRing, Publisher, Registry, RingStart,
-    SymbolId, message,
+    SymbolId, SymbolIdOf, message,
 };
 
 #[message("test.Tick", version = 1)]
@@ -27,7 +27,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Publishes ticks: from `publish()` on the engine's thread, or from its poller up to `ASKED` on another thread
 struct FeedNode {
-    ticks: Publisher<TickMsg>,
+    ticks: Publisher<TickMsg, MainSymbol>,
     sent: Cell<u64>,
 }
 
@@ -42,7 +42,7 @@ impl FeedNode {
     fn publish(&self) {
         let seq = self.sent.get();
         self.sent.set(seq + 1);
-        self.ticks.publish(SymbolId(seq % 4), &TickMsg { seq }).unwrap();
+        self.ticks.publish(SymbolIdOf::new(SymbolId(seq % 4)), &TickMsg { seq }).unwrap();
     }
 
     fn poll(&self) -> bool {
