@@ -238,6 +238,15 @@ fn texts_of_the_header() {
     assert_eq!(names, ["symbols", "lvc", "disruptor", "conflated disruptor"]);
 }
 
+/// The cache line of the C++ version, whose reader refuses the segments of another
+#[test]
+fn the_cache_line_of_the_cpp_version() {
+    let line = if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) { 128 } else { 64 };
+    assert_eq!(CACHE_LINE, line);
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(CACHE_LINE, 64);
+}
+
 #[test]
 fn files_that_are_not_segments() {
     let dir = dir("not");

@@ -7,14 +7,15 @@ use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crossbeam_utils::CachePadded;
-
 use crate::header::set_text;
 use crate::{MappedFile, ShmError, ShmHeader, ShmKind, ShmState};
 
-/// The cache line of this program: the containers of the payloads are aligned to it. 128 bytes on x86-64 and arm64,
-/// as `CachePadded`; the C++ version uses 64 on x86-64.
-pub const CACHE_LINE: u32 = align_of::<CachePadded<u8>>() as u32;
+/// The cache line of the segments: the containers of the payloads are aligned to it, and a reader refuses a segment
+/// of another. 128 bytes on Apple's arm64, 64 elsewhere, as `util::CacheLineSize` of the C++ version, whose tools then
+/// read the segments of this one. In a process, `CachePadded` aligns to 128 bytes on x86-64 too, for the prefetch of
+/// pairs of lines; between processes, the layout of C++ wins.
+pub const CACHE_LINE: u32 =
+    if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) { 128 } else { 64 };
 
 const FOLDER_PREFIX: &str = "nodenative.";
 const LOCK_FILE: &str = "lock";

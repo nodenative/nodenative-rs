@@ -1372,7 +1372,6 @@ dependencies = [
 name = "nodenative-shm"
 version = "0.1.0"
 dependencies = [
- "crossbeam-utils",
  "memmap2",
  "nodenative",
  "nodenative-core",

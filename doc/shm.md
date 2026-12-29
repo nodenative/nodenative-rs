@@ -105,5 +105,4 @@ assert!(list_shared_memory(&dir).is_empty());
 
 | C++ | Rust | Why |
 |---|---|---|
-| `util::CacheLineSize`: 64 bytes on x86-64, 128 on Apple's arm64 | 128 bytes on x86-64 and arm64, as `CachePadded` | Containers are aligned to it, and a reader checks it: on x86-64, a tool of one version refuses the segments of the other. The folders, the locks and the headers are the same: the tools of each list the instances of the other, and an instance runs in one process, of either. |
 | `MappedFile::close()` removes its file | It removes it only while its path still names it | A segment that another of the same name replaced keeps it. |
