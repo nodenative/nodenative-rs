@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nodenative::config::parse_yaml;
@@ -518,6 +518,57 @@ fn messages_of_an_older_version() {
     let tally = Tally { quotes: 1000, seqs: 1000 * 1001 / 2, asks, ..Tally::default() };
     assert_eq!(got(&mut b), tally, "asks set by upgrade(), with the version of the publisher");
     assert_eq!(counts(&mut b), (1000, 0, 0, 0, 1));
+}
+
+/// What every thread logged, from the first call of [`logged()`] on
+static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct LogWriter;
+
+impl Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The lines logged since the last call
+fn logged() -> String {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let subscriber =
+            tracing_subscriber::fmt().with_writer(|| LogWriter).with_ansi(false).without_time().finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    });
+    String::from_utf8(std::mem::take(&mut *LOG.lock().unwrap())).unwrap()
+}
+
+/// No publisher: the connect is refused, on Windows after about 2 s, as it sends the SYN again. Windows took the
+/// connect that went on for one made, and the subscriber failed at once with `WSAENOTCONN`, not `refused`: a
+/// publisher on another host, which takes longer than a turn of the thread to answer, was never reached.
+#[test]
+fn no_publisher() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for sleeps in [false, true] {
+        logged();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let config = subscribing(port, "Tally", QUOTES_AND_BOOKS);
+        let mut b = engine(1, &if sleeps { slow("net", config) } else { config });
+        let failed = format!("can't connect to 127.0.0.1:{port}: ");
+        let mut log = String::new();
+        wait_for("a refused connect", || {
+            log += &logged();
+            log.contains(&failed)
+        });
+        let line = log.lines().find(|line| line.contains(&failed)).unwrap();
+        assert!(line.contains("refused"), "{line}");
+        assert_eq!((counts(&mut b).4, subscriber(&mut b, |node| node.connected())), (0, false));
+        b.stop().unwrap();
+    }
 }
 
 #[test]
