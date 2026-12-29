@@ -1,0 +1,49 @@
+# The shm bench, CASE=fills, before (shm-symbols 3ad50aa: a fill copies the whole slot into the SymbolMirror)
+# and after (only the words of the fields it fills), both built with every function and loop aligned to 64
+# bytes, in turns, the order swapped each round, 11 rounds, from 2026-12-29 13:29; load: the 1-minute
+# load at the start of each round
+build	round	load	case	fastest	median	p99
+before	1	2.58	get_index that fills the levels a parent added	62.36	74.20	136.43
+before	1	2.58	get_index that fills the levels a parent added, in shared memory	65.10	80.30	117.70
+after	1	2.58	get_index that fills the levels a parent added	58.11	59.41	108.10
+after	1	2.58	get_index that fills the levels a parent added, in shared memory	62.26	79.60	114.74
+after	2	2.58	get_index that fills the levels a parent added	59.13	59.42	115.51
+after	2	2.58	get_index that fills the levels a parent added, in shared memory	61.11	78.83	187.31
+before	2	2.58	get_index that fills the levels a parent added	59.29	74.41	194.03
+before	2	2.58	get_index that fills the levels a parent added, in shared memory	78.49	82.10	121.07
+before	3	2.69	get_index that fills the levels a parent added	61.45	65.01	113.66
+before	3	2.69	get_index that fills the levels a parent added, in shared memory	76.14	81.71	117.16
+after	3	2.69	get_index that fills the levels a parent added	65.01	71.58	110.50
+after	3	2.69	get_index that fills the levels a parent added, in shared memory	63.61	78.60	143.06
+after	4	2.69	get_index that fills the levels a parent added	57.71	58.95	137.55
+after	4	2.69	get_index that fills the levels a parent added, in shared memory	61.99	79.45	137.00
+before	4	2.69	get_index that fills the levels a parent added	59.86	72.42	108.18
+before	4	2.69	get_index that fills the levels a parent added, in shared memory	75.58	81.52	118.61
+before	5	2.69	get_index that fills the levels a parent added	57.28	58.21	86.91
+before	5	2.69	get_index that fills the levels a parent added, in shared memory	63.25	79.20	127.19
+after	5	2.69	get_index that fills the levels a parent added	57.89	69.16	154.48
+after	5	2.69	get_index that fills the levels a parent added, in shared memory	61.48	79.65	114.19
+after	6	2.69	get_index that fills the levels a parent added	58.16	67.54	102.81
+after	6	2.69	get_index that fills the levels a parent added, in shared memory	70.10	79.22	143.96
+before	6	2.69	get_index that fills the levels a parent added	58.77	62.40	86.21
+before	6	2.69	get_index that fills the levels a parent added, in shared memory	62.71	78.96	117.66
+before	7	2.69	get_index that fills the levels a parent added	58.44	66.23	113.54
+before	7	2.69	get_index that fills the levels a parent added, in shared memory	77.73	81.92	139.01
+after	7	2.69	get_index that fills the levels a parent added	70.31	71.87	112.39
+after	7	2.69	get_index that fills the levels a parent added, in shared memory	65.08	79.44	125.47
+after	8	2.69	get_index that fills the levels a parent added	57.87	60.60	129.61
+after	8	2.69	get_index that fills the levels a parent added, in shared memory	62.54	78.18	159.07
+before	8	2.69	get_index that fills the levels a parent added	58.78	66.73	136.34
+before	8	2.69	get_index that fills the levels a parent added, in shared memory	63.26	81.21	140.58
+before	9	2.69	get_index that fills the levels a parent added	58.84	72.46	101.28
+before	9	2.69	get_index that fills the levels a parent added, in shared memory	65.11	80.52	122.20
+after	9	2.69	get_index that fills the levels a parent added	58.80	72.47	117.41
+after	9	2.69	get_index that fills the levels a parent added, in shared memory	65.47	79.13	117.33
+after	10	2.69	get_index that fills the levels a parent added	71.47	74.73	118.70
+after	10	2.69	get_index that fills the levels a parent added, in shared memory	75.57	79.34	120.81
+before	10	2.69	get_index that fills the levels a parent added	58.79	63.90	109.16
+before	10	2.69	get_index that fills the levels a parent added, in shared memory	64.36	80.08	176.52
+before	11	2.69	get_index that fills the levels a parent added	58.97	65.63	105.93
+before	11	2.69	get_index that fills the levels a parent added, in shared memory	64.58	80.51	154.87
+after	11	2.69	get_index that fills the levels a parent added	57.52	68.29	120.52
+after	11	2.69	get_index that fills the levels a parent added, in shared memory	61.69	77.57	128.65

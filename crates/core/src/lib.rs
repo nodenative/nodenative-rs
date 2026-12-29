@@ -30,8 +30,8 @@ pub use record::{
 };
 pub use symbol::{
     Interned, MainSymbol, MsgSymbol, MsgSymbols, NameTooLong, NoSymbol, Symbol, SymbolArrays, SymbolChange,
-    SymbolChanges, SymbolError, SymbolHeader, SymbolId, SymbolIdOf, SymbolKey, SymbolStore, SymbolTable,
-    SymbolTables, TableFull,
+    SymbolChanges, SymbolError, SymbolHeader, SymbolId, SymbolIdOf, SymbolKey, SymbolMirror, SymbolStore,
+    SymbolTable, SymbolTables, TableFull,
 };
 
 /// For the code the macros generate

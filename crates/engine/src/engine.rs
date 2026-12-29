@@ -259,7 +259,8 @@ impl Engine {
     // Symbols
 
     /// Activates a symbol type of the registry: room for `capacity` symbols, each with the capacities `max_dims` for
-    /// its arrays. `version` is the one of the config, `None` for the newest.
+    /// its arrays. `version` is the one of the config, `None` for the newest. With [shared
+    /// memory](Self::share_memory), the table copies its symbols into the segment `symbols.<type>`.
     pub fn add_symbol_table(
         &mut self,
         name: &str,
@@ -273,7 +274,11 @@ impl Engine {
         if symbols.iter().any(|store| store.info().id == info.id) {
             return Err(EngineError::TwoTables(info.name));
         }
-        let store = Arc::new(SymbolStore::new(info, capacity, max_dims)?);
+        let mut store = SymbolStore::new(info, capacity, max_dims)?;
+        if let Some(memory) = &self.shm {
+            store.set_mirror(nodenative_shm::symbol_segment(memory, &store)?)?;
+        }
+        let store = Arc::new(store);
         symbols.push(store.clone());
         Ok(store)
     }

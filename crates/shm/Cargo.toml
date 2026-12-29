@@ -21,8 +21,13 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32
 libc.workspace = true
 
 [dev-dependencies]
+bytemuck.workspace = true
 # The macros of the records of the tests, whose paths start with ::nodenative
 nodenative = { path = "../nodenative" }
+
+[[bench]]
+name = "shm"
+harness = false
 
 [lints]
 workspace = true

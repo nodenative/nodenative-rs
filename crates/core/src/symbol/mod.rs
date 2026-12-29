@@ -4,6 +4,7 @@ mod changes;
 mod key;
 mod main_symbol;
 mod messages;
+mod mirror;
 mod store;
 mod symbol_id_of;
 mod table;
@@ -17,6 +18,7 @@ pub use changes::{SymbolChange, SymbolChanges};
 pub use key::SymbolKey;
 pub use main_symbol::{MainSymbol, NameTooLong};
 pub use messages::{MsgSymbol, MsgSymbols, NoSymbol};
+pub use mirror::SymbolMirror;
 pub use store::{Interned, SymbolStore, TableFull};
 pub use symbol_id_of::{SymbolIdOf, SymbolTables};
 pub use table::SymbolTable;
@@ -88,4 +90,15 @@ pub enum SymbolError {
     Newer { view: String, table: String },
     #[error("{table} tells its symbols apart with the identity of {identity}, {view} with another")]
     Identity { table: &'static str, identity: &'static str, view: &'static str },
+    #[error(
+        "symbol table {table} has room for {capacity} symbols of {slot_size} bytes, its mirror for \
+         {mirror_capacity} of {mirror_slot_size}"
+    )]
+    Mirror {
+        table: &'static str,
+        capacity: u64,
+        slot_size: usize,
+        mirror_capacity: u64,
+        mirror_slot_size: usize,
+    },
 }

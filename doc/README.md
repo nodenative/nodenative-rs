@@ -29,7 +29,7 @@ The publish path is built for low latency: no allocation, no lock, no copy when 
 | [Latency](latency.md) | Latencies measured by the nodes, logged and published by the LatencyMonitor |
 | [PostgreSQL](postgres.md) | The crate `nodenative-postgres`: the messages of logical replication, and the link of libpq (feature `libpq`) that never blocks its thread |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the command line |
-| [Shared memory](shm.md) | The folder of an instance, its lock and its segments, which tools and other processes read |
+| [Shared memory](shm.md) | The folder of an instance, its lock, its segments and its symbol tables, which tools and other processes read |
 | [Benchmarks](benchmarks.md) | The numbers of each hot path in one place, most against C++, with links to the raw results |
 
 ## Crates
@@ -116,7 +116,7 @@ records and of the descriptors of their arrays, and the rules for versions.
 | Nodes: context, phases, roles, `on_message_name` | done |
 | Config: YAML, JSON with comments, interpolation, durations | done |
 | JSON Schema of the config: `--schema FILE`, `doc/engine.schema.json`, `validate()` | done |
-| Shared memory: the folder of an instance, its lock, segments with the header of the C++ version | done; symbol tables, LVC and Disruptor nodes, the tool next |
+| Shared memory: the folder of an instance, its lock, segments with the header of the C++ version, symbol tables | done; LVC and Disruptor nodes, the tool next |
 | Latencies of the nodes, the LatencyMonitor, `LatencyMsg` | done |
 | `run()`: command line, log, signals | done |
 | Text forms of records (`NN_FIELDS`): pretty print, JSON, CSV | done |

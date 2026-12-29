@@ -7,6 +7,8 @@
 //! [`ShmSegment`]: a file of the folder, a [`ShmHeader`] and a payload, which the engine writes; [`ShmReader`] maps
 //! one read only.
 //!
+//! [`symbol_segment`]: the segment where a symbol table copies its symbols; [`ShmSymbols`] reads one.
+//!
 //! [`list_shared_memory`], [`find_shared_memory`] and [`shared_memory_running`]: the instances of a folder, as tools
 //! see them.
 //!
@@ -17,6 +19,7 @@ mod error;
 mod file;
 mod header;
 mod memory;
+mod symbols;
 
 pub use error::ShmError;
 pub use file::MappedFile;
@@ -25,3 +28,4 @@ pub use memory::{
     CACHE_LINE, SharedMemory, ShmInstance, ShmReader, ShmSegment, find_shared_memory, list_shared_memory,
     shared_memory_running,
 };
+pub use symbols::{ShmSymbols, symbol_segment};

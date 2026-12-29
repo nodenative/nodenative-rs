@@ -1,0 +1,113 @@
+bench	program	case	fastest	median	p99
+shm	cpp-lto	get_index of a new symbol	43.36	44.54	48.08
+shm	cpp-lto	get_index that fills the levels a parent added	48.02	51.57	79.14
+shm	cpp-lto	get_index of a new symbol, in shared memory	40.73	46.43	67.15
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	47.68	49.48	89.78
+shm	rust	get_index of a new symbol	32.38	37.57	119.45
+shm	rust	get_index that fills the levels a parent added	64.38	77.57	186.11
+shm	rust	get_index of a new symbol, in shared memory	38.63	41.99	102.13
+shm	rust	get_index that fills the levels a parent added, in shared memory	64.53	68.87	101.85
+shm	rust-lto	get_index of a new symbol	28.42	28.70	35.79
+shm	rust-lto	get_index that fills the levels a parent added	57.77	60.73	73.88
+shm	rust-lto	get_index of a new symbol, in shared memory	31.95	36.17	82.53
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	62.77	68.46	162.03
+shm	cpp	get_index of a new symbol	45.31	45.41	54.17
+shm	cpp	get_index that fills the levels a parent added	50.82	53.44	57.36
+shm	cpp	get_index of a new symbol, in shared memory	40.15	43.00	77.37
+shm	cpp	get_index that fills the levels a parent added, in shared memory	47.81	50.26	73.60
+shm	rust	get_index of a new symbol	32.94	33.01	54.89
+shm	rust	get_index that fills the levels a parent added	59.69	73.25	89.04
+shm	rust	get_index of a new symbol, in shared memory	37.09	41.39	83.66
+shm	rust	get_index that fills the levels a parent added, in shared memory	65.14	67.82	137.81
+shm	rust-lto	get_index of a new symbol	27.93	28.09	42.63
+shm	rust-lto	get_index that fills the levels a parent added	56.80	60.02	97.14
+shm	rust-lto	get_index of a new symbol, in shared memory	33.21	36.39	64.23
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	61.56	73.94	134.49
+shm	cpp	get_index of a new symbol	46.21	46.39	54.12
+shm	cpp	get_index that fills the levels a parent added	51.62	54.28	61.64
+shm	cpp	get_index of a new symbol, in shared memory	39.39	45.04	74.88
+shm	cpp	get_index that fills the levels a parent added, in shared memory	46.72	48.98	90.99
+shm	cpp-lto	get_index of a new symbol	49.37	50.11	61.18
+shm	cpp-lto	get_index that fills the levels a parent added	58.97	60.66	79.10
+shm	cpp-lto	get_index of a new symbol, in shared memory	42.31	48.19	58.95
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	48.29	52.91	86.29
+shm	rust-lto	get_index of a new symbol	27.72	28.47	49.53
+shm	rust-lto	get_index that fills the levels a parent added	54.60	56.91	122.05
+shm	rust-lto	get_index of a new symbol, in shared memory	31.10	34.60	71.07
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	60.25	67.76	100.69
+shm	cpp	get_index of a new symbol	40.77	51.07	70.49
+shm	cpp	get_index that fills the levels a parent added	46.87	48.65	71.99
+shm	cpp	get_index of a new symbol, in shared memory	40.95	44.49	83.86
+shm	cpp	get_index that fills the levels a parent added, in shared memory	47.84	58.63	66.89
+shm	cpp-lto	get_index of a new symbol	40.34	49.31	56.67
+shm	cpp-lto	get_index that fills the levels a parent added	47.74	52.66	83.10
+shm	cpp-lto	get_index of a new symbol, in shared memory	45.07	58.13	98.81
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	58.50	70.49	111.36
+shm	rust	get_index of a new symbol	31.48	39.26	58.45
+shm	rust	get_index that fills the levels a parent added	56.95	58.01	133.49
+shm	rust	get_index of a new symbol, in shared memory	36.31	59.86	96.40
+shm	rust	get_index that fills the levels a parent added, in shared memory	78.97	83.00	95.52
+shm	cpp	get_index of a new symbol	39.53	50.63	53.92
+shm	cpp	get_index that fills the levels a parent added	45.14	46.07	66.69
+shm	cpp	get_index of a new symbol, in shared memory	39.79	50.53	99.10
+shm	cpp	get_index that fills the levels a parent added, in shared memory	48.36	62.38	103.19
+shm	cpp-lto	get_index of a new symbol	42.66	52.90	57.64
+shm	cpp-lto	get_index that fills the levels a parent added	50.70	51.11	58.42
+shm	cpp-lto	get_index of a new symbol, in shared memory	43.02	53.17	54.92
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	59.63	63.10	90.58
+shm	rust	get_index of a new symbol	32.42	39.56	41.40
+shm	rust	get_index that fills the levels a parent added	58.67	59.78	91.02
+shm	rust	get_index of a new symbol, in shared memory	43.28	60.47	96.34
+shm	rust	get_index that fills the levels a parent added, in shared memory	78.75	83.32	119.63
+shm	rust-lto	get_index of a new symbol	32.11	37.45	37.94
+shm	rust-lto	get_index that fills the levels a parent added	54.92	57.14	125.90
+shm	rust-lto	get_index of a new symbol, in shared memory	32.96	44.04	92.15
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	60.13	63.26	144.54
+shm	cpp-lto	get_index of a new symbol	39.83	42.74	63.49
+shm	cpp-lto	get_index that fills the levels a parent added	46.91	59.40	68.21
+shm	cpp-lto	get_index of a new symbol, in shared memory	40.22	43.35	79.93
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	47.32	49.34	66.08
+shm	rust	get_index of a new symbol	32.17	32.23	79.05
+shm	rust	get_index that fills the levels a parent added	58.12	58.67	83.42
+shm	rust	get_index of a new symbol, in shared memory	44.98	58.78	90.26
+shm	rust	get_index that fills the levels a parent added, in shared memory	78.78	82.98	88.59
+shm	rust-lto	get_index of a new symbol	33.14	35.98	37.34
+shm	rust-lto	get_index that fills the levels a parent added	53.91	71.39	176.29
+shm	rust-lto	get_index of a new symbol, in shared memory	39.07	54.54	101.33
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	75.01	80.09	116.74
+shm	cpp	get_index of a new symbol	39.94	52.95	55.69
+shm	cpp	get_index that fills the levels a parent added	44.91	46.35	60.46
+shm	cpp	get_index of a new symbol, in shared memory	40.76	52.05	77.53
+shm	cpp	get_index that fills the levels a parent added, in shared memory	46.73	49.78	80.56
+shm	rust	get_index of a new symbol	32.17	40.20	51.86
+shm	rust	get_index that fills the levels a parent added	58.19	58.82	97.98
+shm	rust	get_index of a new symbol, in shared memory	36.61	44.36	111.13
+shm	rust	get_index that fills the levels a parent added, in shared memory	78.89	83.49	135.48
+shm	rust-lto	get_index of a new symbol	34.97	36.05	37.01
+shm	rust-lto	get_index that fills the levels a parent added	55.32	56.07	77.31
+shm	rust-lto	get_index of a new symbol, in shared memory	35.69	54.02	83.64
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	74.45	79.75	285.23
+shm	cpp	get_index of a new symbol	41.42	52.56	58.13
+shm	cpp	get_index that fills the levels a parent added	45.07	46.82	60.74
+shm	cpp	get_index of a new symbol, in shared memory	45.94	62.84	101.05
+shm	cpp	get_index that fills the levels a parent added, in shared memory	47.50	60.59	138.63
+shm	cpp-lto	get_index of a new symbol	42.69	49.92	52.98
+shm	cpp-lto	get_index that fills the levels a parent added	48.39	50.95	73.58
+shm	cpp-lto	get_index of a new symbol, in shared memory	49.60	52.60	74.97
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	59.28	62.41	94.87
+shm	rust-lto	get_index of a new symbol	29.11	35.69	36.55
+shm	rust-lto	get_index that fills the levels a parent added	56.07	56.80	68.29
+shm	rust-lto	get_index of a new symbol, in shared memory	32.57	57.74	92.00
+shm	rust-lto	get_index that fills the levels a parent added, in shared memory	75.51	80.07	119.49
+shm	cpp	get_index of a new symbol	39.87	51.01	71.81
+shm	cpp	get_index that fills the levels a parent added	45.94	46.51	74.09
+shm	cpp	get_index of a new symbol, in shared memory	40.86	43.78	74.37
+shm	cpp	get_index that fills the levels a parent added, in shared memory	46.77	49.80	76.78
+shm	cpp-lto	get_index of a new symbol	40.98	41.12	50.21
+shm	cpp-lto	get_index that fills the levels a parent added	46.91	48.64	83.85
+shm	cpp-lto	get_index of a new symbol, in shared memory	39.99	49.06	98.84
+shm	cpp-lto	get_index that fills the levels a parent added, in shared memory	48.30	50.21	77.40
+shm	rust	get_index of a new symbol	33.54	34.40	79.20
+shm	rust	get_index that fills the levels a parent added	59.05	61.92	93.55
+shm	rust	get_index of a new symbol, in shared memory	38.28	41.48	77.46
+shm	rust	get_index that fills the levels a parent added, in shared memory	62.68	66.24	212.61
